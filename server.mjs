@@ -215,7 +215,7 @@ async function handle(req, res) {
       const submission = {
         id, dir, ts: Date.now(), sessionId: sid,
         message: String(b.message || ''), model: b.model || null, camera: b.camera || null,
-        annotations: b.annotations || [], images,
+        annotations: b.annotations || [], planes: b.planes || [], section: b.section || null, images,
       };
       await fsp.writeFile(path.join(dir, 'markup.json'), JSON.stringify({ ...submission, images: images.map(i => ({ ...i })) }, null, 2));
       hub.messages.push({ from: 'you', sessionId: sid, sessionName: hub.sessions.get(sid)?.name, text: submission.message, count: submission.annotations.length, ts: Date.now() });
@@ -366,6 +366,12 @@ function openViewerWindow() {
   spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [url], { detached: true, stdio: 'ignore' }).unref();
 }
 
+function planeDef(d = {}) {
+  if (d.type === 'offset') return `offset ${d.distance} mm from ${d.ref}`;
+  if (d.type === 'face') return `on a face of ${d.body || 'the model'} at (${(d.point || []).join(', ')}), face normal (${(d.faceNormal || []).join(', ')})${d.distance ? `, offset ${d.distance} mm` : ''}`;
+  return 'base plane through the model origin';
+}
+
 // Turn a submission into MCP content: readable summary, JSON, then images.
 async function submissionContent(s, includeImages = true) {
   const f = (v) => v.map(n => +n.toFixed(2)).join(', ');
@@ -381,11 +387,26 @@ async function submissionContent(s, includeImages = true) {
     else if (a.type === 'measure') lines.push(`${head} from (${f(a.points[0])}) to (${f(a.points[1])}) = ${a.length.toFixed(2)} mm${note}`);
     else if (a.type === 'arrow') lines.push(`${head} from (${f(a.points[0])}) to (${f(a.points[1])}), length ${a.length.toFixed(2)} mm, direction (${f(a.direction)})${note}`);
     else if (a.type === 'stroke') lines.push(`${head} freehand, ${a.points.length} pts, centroid (${f(a.centroid)}), bbox min (${f(a.bbox.min)}) max (${f(a.bbox.max)}), avg normal (${f(a.normal)})${note}`);
+    else if (a.type === 'sketch') {
+      const p = a.plane;
+      lines.push(`${head.replace(/ on body "[^"]*"/, '')} on plane "${p.name}" (origin (${f(p.origin)}), normal (${f(p.normal)}), u (${f(p.u)}), v (${f(p.v)}); ${planeDef(p.definition)})${note}`);
+      for (const e of a.entities) {
+        if (e.type === 'line') lines.push(`    line (${f(e.a)}) → (${f(e.b)}) uv, ${e.length.toFixed(2)} mm; 3D (${f(e.a3)}) → (${f(e.b3)})`);
+        else if (e.type === 'rect') lines.push(`    rectangle ${e.width.toFixed(2)} × ${e.height.toFixed(2)} mm, corners (${f(e.corner1)}) / (${f(e.corner2)}) uv, centre (${f(e.center)}) uv; 3D corners ${e.corners3.map(c => `(${f(c)})`).join(' ')}`);
+        else if (e.type === 'circle') lines.push(`    circle Ø${e.diameter.toFixed(2)} mm at (${f(e.center)}) uv; 3D centre (${f(e.center3)})`);
+        else lines.push(`    freehand curve, ${e.points.length} pts (uv), from (${f(e.points[0])}) to (${f(e.points.at(-1))})`);
+      }
+    }
     else lines.push(`${head}${note}`);
   }
+  if (s.planes?.length) {
+    lines.push('', 'Reference planes the user created (sketch uv → 3D: origin + u·U + v·V):');
+    for (const p of s.planes) lines.push(`  "${p.name}": origin (${f(p.origin)}), normal (${f(p.normal)}), ${planeDef(p.definition)}`);
+  }
+  if (s.section) lines.push('', `Section view was ON: cut on "${s.section.plane}" at offset ${s.section.offset} mm (point (${f(s.section.point)}), plane normal (${f(s.section.planeNormal)})), material kept ${s.section.keptSide}. The screenshots show the cut.`);
   lines.push('', 'Colour meanings: red = remove/cut, green = add material, blue = change/move, amber = note/question.');
   lines.push(`Images: ${s.images.map(i => i.name).join(', ') || 'none'} (numbered badges match the # above). Files: ${s.dir}`);
-  lines.push('', 'Full data (stroke points decimated):', '```json', JSON.stringify({ message: s.message, camera: s.camera, annotations: s.annotations }), '```');
+  lines.push('', 'Full data (stroke points decimated):', '```json', JSON.stringify({ message: s.message, camera: s.camera, annotations: s.annotations, planes: s.planes, section: s.section }), '```');
   const content = [{ type: 'text', text: lines.join('\n') }];
   if (includeImages) {
     for (const img of s.images) {

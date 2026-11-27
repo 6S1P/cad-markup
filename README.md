@@ -30,6 +30,35 @@ browser pane so it sits beside the chat. Otherwise it opens as its own window.
    - **F** fit, **X** X-ray, **Ctrl+Z** undo, **Del** deletes the selected mark
 3. Write what you want and press **Send to Claude** (Ctrl+Enter).
 
+### Mouse and view (SolidWorks style)
+
+| Action | Mouse / key |
+| --- | --- |
+| Rotate (about the point under the cursor) | middle-drag |
+| Pan | Ctrl + middle-drag, or right-drag |
+| Zoom | wheel (about the cursor), or Shift + middle-drag |
+| Roll | Alt + middle-drag, Alt + ←/→ |
+| Standard views | Ctrl+1 Front · 2 Back · 3 Left · 4 Right · 5 Top · 6 Bottom · 7 Iso · 8 Normal to |
+| Rotate 15° / 90° | arrow keys / Shift + arrows |
+
+The gear in the top bar switches to a **Trackpad** scheme (left-drag rotates) and can reverse the wheel.
+
+### Section view
+
+**Section** in the top bar cuts the model on any plane. Pick the plane, drag the offset, flip the side.
+Cut faces are filled orange. Picking and drawing ignore the part that's cut away, so you can mark up the inside.
+
+### Reference planes and sketches
+
+- **Plane** button: create a plane offset from Front / Top / Right or another plane, or on a face you click.
+  Planes are listed in the **Planes** panel. Tick to show, click to select, then sketch or use Normal To.
+- **Sketch** (S): sketch on the selected plane, or click a plane or face to sketch on. The view turns normal to
+  the plane. Tools: **L** line (click to chain, double-click / right-click / Esc to end), **R** rectangle,
+  **C** circle, **P** freehand. Snaps to the grid (Alt to bypass), to sketch points, and to horizontal or vertical.
+  Live dimensions are shown. Press **✓** (Enter) to finish or **✗** to discard.
+- Sketches are marks like any other, with a number, a colour and a note, and can be edited again later. Claude receives
+  each entity in plane coordinates (u, v) and in model 3D (mm), plus each plane's definition.
+
 ## Which session receives it
 
 Each Claude Code session that has the server configured shows up in the **Send to** menu.

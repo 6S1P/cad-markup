@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { CadControls } from './cadcontrols.js';
+import { initFeatures } from './features.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -22,10 +23,10 @@ const INTENTS = [
   { id: 'note', label: 'Note', color: '#f5a524' },
 ];
 const intentOf = (id) => INTENTS.find(i => i.id === id) || INTENTS[3];
-const TYPE_LABEL = { pin: 'Pin', stroke: 'Stroke', arrow: 'Arrow', measure: 'Measure' };
+const TYPE_LABEL = { pin: 'Pin', stroke: 'Stroke', arrow: 'Arrow', measure: 'Measure', sketch: 'Sketch' };
 const HINTS = {
-  orbit: 'Drag to orbit · right-drag to pan · scroll to zoom · click a mark to select',
-  pen: 'Draw on the surface · drag off the model to orbit',
+  orbit: 'Middle-drag rotate · Ctrl+middle pan · scroll zoom · Ctrl+1–7 views · click a mark to select',
+  pen: 'Draw on the surface · middle-drag to rotate',
   pin: 'Click the surface to pin a note',
   arrow: 'Drag from the surface to show a direction (click for a normal arrow)',
   measure: 'Click the first point',
@@ -68,11 +69,21 @@ const key = new THREE.DirectionalLight(0xffffff, 1.8);
 key.position.set(0.6, 1, 0.8);
 camera.add(key); // light follows the view, like a CAD viewer
 
-const controls = new OrbitControls(camera, canvas);
-controls.enableDamping = true;
-controls.dampingFactor = 0.12;
-controls.screenSpacePanning = true;
-controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
+const controls = new CadControls(camera, canvas, { pick: (x, y) => pickWorldAt(x, y) });
+const prefs = loadPrefs();
+controls.scheme = prefs.scheme; controls.reverseWheel = prefs.reverseWheel;
+function loadPrefs() {
+  try { return { scheme: 'solidworks', reverseWheel: false, ...JSON.parse(localStorage.getItem('cadsketch.prefs') || '{}') }; }
+  catch { return { scheme: 'solidworks', reverseWheel: false }; }
+}
+function savePrefs() { try { localStorage.setItem('cadsketch.prefs', JSON.stringify(prefs)); } catch { /* private mode */ } }
+// rotation-centre marker (SolidWorks shows one while you rotate)
+const pivotMarker = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), new THREE.MeshBasicMaterial({ color: 0xd9774b, depthTest: false, transparent: true, opacity: 0.85 }));
+pivotMarker.renderOrder = 999; pivotMarker.visible = false; scene.add(pivotMarker);
+controls.addEventListener('pivot', (e) => {
+  pivotMarker.visible = !!e.point;
+  if (e.point) { pivotMarker.position.copy(e.point); pivotMarker.scale.setScalar(state.size * 0.006); }
+});
 
 const modelRoot = new THREE.Group();   // model space (mm, file's own axes)
 const partsGroup = new THREE.Group();
@@ -153,6 +164,7 @@ async function showModel(model, { keepMarkup = false } = {}) {
     $('#empty').hidden = true;
     buildGrid();
     buildPartsPanel(objects);
+    features?.onModelLoaded();
     setView('iso', false);
     toast(`Loaded ${model.title}`);
     updateHint();
@@ -181,6 +193,7 @@ function niceStep(x) { const p = 10 ** Math.floor(Math.log10(x)); return [1, 2, 
 function buildPartsPanel(objects) {
   const list = $('#partsList'); list.innerHTML = '';
   $('#partsPanel').hidden = objects.length < 2;
+  $('#partsPanel').classList.toggle('collapsed', objects.length > 8);   // long lists start folded
   $('#partsCount').textContent = objects.length;
   objects.forEach(o => {
     const li = document.createElement('li');
@@ -196,42 +209,57 @@ $('#partsToggle').onclick = () => $('#partsPanel').classList.toggle('collapsed')
 const tmpV = new THREE.Vector3();
 function viewDirLocal(name) {
   const zUp = state.model?.up !== 'y';
-  const d = {
+  const d = {   // SolidWorks standard views (Ctrl+1..7)
     iso: zUp ? [1, -1, 0.85] : [1, 0.85, 1],
-    top: zUp ? [0, -0.0001, 1] : [0, 1, 0.0001],
+    top: zUp ? [0, 0, 1] : [0, 1, 0],
+    bottom: zUp ? [0, 0, -1] : [0, -1, 0],
     front: zUp ? [0, -1, 0] : [0, 0, 1],
+    back: zUp ? [0, 1, 0] : [0, 0, -1],
     right: [1, 0, 0],
+    left: [-1, 0, 0],
   }[name] || [1, -1, 0.85];
   return new THREE.Vector3(...d).normalize();
 }
 function localDirToWorld(v) { return v.clone().applyQuaternion(modelRoot.quaternion); }
 
-function frame(box, dirWorld, animate = true) {
+/** Model "up" and a fallback up for views that look straight along it, in world space. */
+function upFor(dirWorld) {
+  const zUp = state.model?.up !== 'y';
+  const modelUp = localDirToWorld(new THREE.Vector3(...(zUp ? [0, 0, 1] : [0, 1, 0])));
+  if (Math.abs(dirWorld.dot(modelUp)) < 0.98) return modelUp;
+  return localDirToWorld(new THREE.Vector3(...(zUp ? [0, 1, 0] : [0, 0, -1]))).multiplyScalar(Math.sign(dirWorld.dot(modelUp)) || 1);
+}
+
+function frame(box, dirWorld, animate = true, upWorld = null) {
   const center = box.getCenter(new THREE.Vector3());
   const radius = box.getBoundingSphere(new THREE.Sphere()).radius || 50;
   const fov = THREE.MathUtils.degToRad(camera.fov);
   const fit = Math.min(fov, 2 * Math.atan(Math.tan(fov / 2) * camera.aspect));
   const dist = radius / Math.sin(fit / 2) * 1.08;
   const pos = center.clone().addScaledVector(dirWorld, dist);
-  camera.near = Math.max(dist / 1000, 0.01); camera.far = dist * 100; camera.updateProjectionMatrix();
-  if (!animate) { camera.position.copy(pos); controls.target.copy(center); controls.update(); return; }
-  tween(camera.position.clone(), controls.target.clone(), pos, center);
+  const up = upWorld || upFor(dirWorld);
+  const quat = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().lookAt(pos, center, up));
+  if (!animate) { camera.position.copy(pos); controls.target.copy(center); camera.quaternion.copy(quat); camera.up.copy(up); controls._clip(); return; }
+  tween(pos, center, quat, up);
 }
 let tweenRaf = 0;
-function tween(p0, t0, p1, t1, ms = 380) {
+function tween(p1, t1, q1, up1, ms = 420) {
   cancelAnimationFrame(tweenRaf);
+  const p0 = camera.position.clone(), t0 = controls.target.clone(), q0 = camera.quaternion.clone();
   const start = performance.now();
   const step = (now) => {
     const k = Math.min(1, (now - start) / ms), e = 1 - Math.pow(1 - k, 3);
-    camera.position.lerpVectors(p0, p1, e); controls.target.lerpVectors(t0, t1, e); controls.update();
-    if (k < 1) tweenRaf = requestAnimationFrame(step);
+    camera.position.lerpVectors(p0, p1, e); controls.target.lerpVectors(t0, t1, e);
+    camera.quaternion.slerpQuaternions(q0, q1, e);
+    controls._clip();
+    if (k < 1) tweenRaf = requestAnimationFrame(step); else camera.up.copy(up1);
   };
   tweenRaf = requestAnimationFrame(step);
 }
 function setView(name, animate = true) {
   if (!state.model) return;
   const box = new THREE.Box3().setFromObject(partsGroup);
-  if (name === 'fit') return frame(box, camera.position.clone().sub(controls.target).normalize(), animate);
+  if (name === 'fit') return frame(box, camera.position.clone().sub(controls.target).normalize(), animate, camera.up.clone());
   frame(box, localDirToWorld(viewDirLocal(name)), animate);
 }
 document.querySelectorAll('[data-view]').forEach(b => b.onclick = () => setView(b.dataset.view));
@@ -258,9 +286,25 @@ function visibleMeshes() {
   return out;
 }
 const invRoot = new THREE.Matrix4();
+let features = null;   // planes / section view / sketching (features.js), set up below
+/** First model hit along the current ray that isn't cut away by the section view. */
+function firstVisibleHit() {
+  const clip = features?.clipPlane();
+  raycaster.firstHitOnly = !clip;
+  const hits = raycaster.intersectObjects(visibleMeshes(), false);
+  raycaster.firstHitOnly = true;
+  return clip ? hits.find(h => clip.distanceToPoint(h.point) >= -1e-4) : hits[0];
+}
+/** World point under a screen position (camera rotate/zoom centre). */
+function pickWorldAt(clientX, clientY) {
+  if (!state.model) return null;
+  setRay({ clientX, clientY });
+  const hit = firstVisibleHit();
+  return hit ? hit.point.clone() : (features?.pickPlaneWorld(raycaster.ray) || null);
+}
 function pickSurface(ev) {
   setRay(ev);
-  const hit = raycaster.intersectObjects(visibleMeshes(), false)[0];
+  const hit = firstVisibleHit();
   if (!hit) return null;
   const nWorld = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
   if (nWorld.dot(raycaster.ray.direction) > 0) nWorld.negate();
@@ -326,7 +370,8 @@ function buildAnnoObject(a) {
     obj = new THREE.Group();
     const tip = off(a.points[0], a.normals[0], 6);
     obj.add(makeLine([a.points[0], tip], color, 2), dot(tip, color, state.size * 0.006));
-  } else if (a.type === 'arrow') obj = arrowObj(off(a.points[0], a.normals[0]), a.points[1], color);
+  } else if (a.type === 'sketch') obj = features.buildSketchObject(a, color);
+  else if (a.type === 'arrow') obj = arrowObj(off(a.points[0], a.normals[0]), a.points[1], color);
   else if (a.type === 'measure') {
     obj = new THREE.Group();
     const p = [off(a.points[0], a.normals[0]), off(a.points[1], a.normals[1])];
@@ -339,6 +384,7 @@ function anchorOf(a) {
   if (a.type === 'pin') return off(a.points[0], a.normals[0], 6);
   if (a.type === 'arrow') return a.points[1].clone();
   if (a.type === 'measure') return a.points[0].clone().add(a.points[1]).multiplyScalar(0.5);
+  if (a.type === 'sketch') return a.points[0].clone();
   return off(a.points[0], a.normals[0], 2);
 }
 function labelText(a, n) { return a.type === 'measure' ? `${n} · ${a.points[0].distanceTo(a.points[1]).toFixed(2)} mm` : String(n); }
@@ -383,6 +429,7 @@ function clearMarkup() {
 // ───────────────────────── Side list ─────────────────────────
 const ICON_FOCUS = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M3 9V3h6M21 9V3h-6M3 15v6h6M21 15v6h-6"/></svg>';
 const ICON_DEL = '<svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></svg>';
+const ICON_EDIT = '<svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4Z"/></svg>';
 
 function renderList() {
   const list = $('#markList'); list.innerHTML = '';
@@ -397,8 +444,11 @@ function renderList() {
     li.className = 'mark' + (state.selected === a.id ? ' sel' : '');
     li.style.setProperty('--c', it.color);
     li.dataset.id = a.id;
-    const meta = [it.label, a.body, a.type === 'arrow' ? `${a.points[0].distanceTo(a.points[1]).toFixed(1)} mm` : a.type === 'measure' ? `${a.points[0].distanceTo(a.points[1]).toFixed(2)} mm` : null].filter(Boolean).join(' · ');
-    li.innerHTML = `<div class="mark-top"><span class="badge" style="--c:${it.color}">${n}</span><span class="mark-type">${TYPE_LABEL[a.type]}</span><span class="mark-meta" title="${escapeHtml(meta)}">${escapeHtml(meta)}</span><span class="mark-actions"><button class="icon-btn" data-act="focus" title="Zoom to">${ICON_FOCUS}</button><button class="icon-btn" data-act="del" title="Delete">${ICON_DEL}</button></span></div><textarea rows="1" placeholder="${a.type === 'pin' ? 'What should change here?' : 'Add a note (optional)'}"></textarea>`;
+    const meta = [it.label, a.type === 'sketch' ? `on ${a.plane.name} · ${features.describeEntities(a.entities)}` : a.body,
+      a.type === 'arrow' ? `${a.points[0].distanceTo(a.points[1]).toFixed(1)} mm` : a.type === 'measure' ? `${a.points[0].distanceTo(a.points[1]).toFixed(2)} mm` : null].filter(Boolean).join(' · ');
+    const editBtn = a.type === 'sketch' ? `<button class="icon-btn" data-act="edit" title="Edit sketch">${ICON_EDIT}</button>` : '';
+    li.innerHTML = `<div class="mark-top"><span class="badge" style="--c:${it.color}">${n}</span><span class="mark-type">${TYPE_LABEL[a.type]}</span><span class="mark-meta" title="${escapeHtml(meta)}">${escapeHtml(meta)}</span><span class="mark-actions">${editBtn}<button class="icon-btn" data-act="focus" title="Zoom to">${ICON_FOCUS}</button><button class="icon-btn" data-act="del" title="Delete">${ICON_DEL}</button></span></div><textarea rows="1" placeholder="${a.type === 'pin' ? 'What should change here?' : 'Add a note (optional)'}"></textarea>`;
+    li.querySelector('[data-act=edit]')?.addEventListener('click', (e) => { e.stopPropagation(); features.editSketch(a); });
     const ta = li.querySelector('textarea');
     ta.value = a.note;
     ta.oninput = () => { a.note = ta.value; autosize(ta); };
@@ -472,8 +522,9 @@ let downAt = null;
 let focusNoteOnUp = null;
 
 stage.addEventListener('pointerdown', (ev) => {
-  if (ev.target.closest('.toolbar, .parts, .badge')) return;
+  if (ev.target.closest('.toolbar, .parts, .badge, .panel, .confirm-corner')) return;
   downAt = { x: ev.clientX, y: ev.clientY };
+  if (features?.onPointerDown(ev)) { consume(ev); return; }   // sketch mode / picking a face for a plane
   if (ev.button !== 0 || !state.model || state.tool === 'orbit') return;
 
   if (state.tool === 'erase') {
@@ -515,6 +566,7 @@ function consume(ev) {
 }
 
 window.addEventListener('pointermove', (ev) => {
+  features?.onPointerMove(ev);
   if (!drawing) return;
   const color = intentOf(drawing.intent).color;
   if (drawing.type === 'stroke') {
@@ -539,8 +591,10 @@ window.addEventListener('pointermove', (ev) => {
   }
 });
 
+canvas.addEventListener('dblclick', (ev) => features?.onDblClick(ev));
 window.addEventListener('pointerup', (ev) => {
   const moved = downAt ? Math.hypot(ev.clientX - downAt.x, ev.clientY - downAt.y) : 99;
+  if (features?.onPointerUp(ev)) { controls.enabled = true; downAt = null; return; }
   if (drawing) {
     const d = drawing; drawing = null;
     if (d.live) { annoGroup.remove(d.live); disposeObj(d.live); }
@@ -568,8 +622,21 @@ window.addEventListener('keydown', (ev) => {
   const typing = /^(TEXTAREA|INPUT|SELECT)$/.test(document.activeElement?.tagName);
   if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); send(); return; }
   if (typing) { if (ev.key === 'Escape') document.activeElement.blur(); return; }
+  if (features?.onKeyDown(ev)) { ev.preventDefault(); return; }
   const k = ev.key.toLowerCase();
   if ((ev.ctrlKey || ev.metaKey) && k === 'z') { ev.preventDefault(); const a = state.annos.at(-1); if (a) removeAnno(a); return; }
+  // SolidWorks view shortcuts: Ctrl+1 front, 2 back, 3 left, 4 right, 5 top, 6 bottom, 7 isometric, 8 normal to
+  const views = { 1: 'front', 2: 'back', 3: 'left', 4: 'right', 5: 'top', 6: 'bottom', 7: 'iso' };
+  if ((ev.ctrlKey || ev.metaKey) && views[k]) { ev.preventDefault(); setView(views[k]); return; }
+  if ((ev.ctrlKey || ev.metaKey) && k === '8') { ev.preventDefault(); features?.normalToSelected(); return; }
+  // SolidWorks: arrow keys rotate the view 15 degrees (Shift = 90), Alt+left/right rolls
+  if (ev.key.startsWith('Arrow') && state.model) {
+    ev.preventDefault();
+    const deg = ev.shiftKey ? 90 : 15, px = THREE.MathUtils.degToRad(deg) / controls.rotateSpeed;
+    if (ev.altKey && (k === 'arrowleft' || k === 'arrowright')) controls.roll(THREE.MathUtils.degToRad(k === 'arrowleft' ? deg : -deg));
+    else controls.rotate(k === 'arrowleft' ? -px : k === 'arrowright' ? px : 0, k === 'arrowup' ? -px : k === 'arrowdown' ? px : 0, controls.target);
+    return;
+  }
   if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
   const map = { v: 'orbit', p: 'pen', n: 'pin', a: 'arrow', m: 'measure', e: 'erase' };
   if (map[k]) setTool(map[k]);
@@ -577,6 +644,7 @@ window.addEventListener('keydown', (ev) => {
   else if (k === 'f') setView('fit');
   else if (k === 'x') $('#xray').click();
   else if (k === 'escape') { cancelPendingMeasure(); select(null); }
+  else if (k === 'l' || k === 'r' || k === 'c' || k === 's') features?.shortcut(k);
   else if ((k === 'delete' || k === 'backspace') && state.selected) { const a = state.annos.find(x => x.id === state.selected); if (a) removeAnno(a); }
 });
 
@@ -613,6 +681,7 @@ function serialize() {
     const it = intentOf(a.intent);
     const base = { n: i + 1, type: a.type, intent: it.label.toLowerCase(), color: it.color, note: a.note.trim(), body: a.body || null };
     if (a.type === 'pin') return { ...base, point: r3(a.points[0]), normal: r3(a.normals[0]) };
+    if (a.type === 'sketch') return features.serializeSketch(a, base);
     if (a.type === 'measure') return { ...base, points: a.points.map(r3), length: a.points[0].distanceTo(a.points[1]) };
     if (a.type === 'arrow') {
       const d = a.points[1].clone().sub(a.points[0]);
@@ -651,17 +720,17 @@ function composite() {
 function roundRect(ctx, x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); }
 
 function captureViews() {
-  const saved = { p: camera.position.clone(), t: controls.target.clone(), near: camera.near, far: camera.far };
+  const saved = { p: camera.position.clone(), t: controls.target.clone(), q: camera.quaternion.clone(), up: camera.up.clone(), near: camera.near, far: camera.far };
   cancelAnimationFrame(tweenRaf);
   const shots = [];
-  const shoot = (name, caption) => { controls.update(); renderer.render(scene, camera); shots.push({ name, caption, dataUrl: composite() }); };
+  const shoot = (name, caption) => { renderer.render(scene, camera); shots.push({ name, caption, dataUrl: composite() }); };
   shoot('view-current', 'Exactly what the user was looking at when they pressed Send.');
   const modelBox = new THREE.Box3().setFromObject(partsGroup);
   if (state.annos.length) {
     const box = new THREE.Box3(); state.annos.forEach(a => box.expandByObject(a.obj));
     if (box.getSize(tmpV).length() < modelBox.getSize(new THREE.Vector3()).length() * 0.6) {
       box.expandByScalar(state.size * 0.05);
-      frame(box, saved.p.clone().sub(saved.t).normalize(), false);
+      frame(box, saved.p.clone().sub(saved.t).normalize(), false, saved.up);
       shoot('view-closeup', 'Zoomed in on the marked area from the same direction.');
     }
     // Overview from the side the marks face.
@@ -672,8 +741,9 @@ function captureViews() {
     frame(modelBox, n, false);
     shoot('view-overview', 'Whole model, seen from the side the marks are on.');
   }
-  camera.position.copy(saved.p); controls.target.copy(saved.t); camera.near = saved.near; camera.far = saved.far;
-  camera.updateProjectionMatrix(); controls.update(); renderer.render(scene, camera);
+  camera.position.copy(saved.p); controls.target.copy(saved.t); camera.quaternion.copy(saved.q); camera.up.copy(saved.up);
+  camera.near = saved.near; camera.far = saved.far;
+  camera.updateProjectionMatrix(); renderer.render(scene, camera);
   return shots;
 }
 
@@ -682,6 +752,7 @@ async function send() {
   const target = state.target;
   if (!target) return toast('No Claude session is connected. Start Claude Code with CAD Sketch enabled.');
   if (!message && !state.annos.length) return toast('Draw something or write a message first.');
+  features?.finishSketch();   // a sketch still open counts as part of the markup
   const btn = $('#sendBtn'); btn.disabled = true;
   try {
     const invR = invRoot.copy(modelRoot.matrixWorld).invert();
@@ -690,6 +761,8 @@ async function send() {
       model: state.model && { id: state.model.id, title: state.model.title, up: state.model.up || 'z', units: 'mm', parts: state.model.parts.map(p => p.name) },
       camera: { position: r3(camera.position.clone().applyMatrix4(invR)), target: r3(controls.target.clone().applyMatrix4(invR)) },
       annotations: serialize(),
+      planes: features?.serializePlanes() || [],
+      section: features?.serializeSection() || null,
       images: state.model ? captureViews() : [],
     };
     const r = await fetch('/api/submit', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
@@ -786,6 +859,13 @@ function toast(text, ms = 2600) {
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), ms);
 }
 
+features = initFeatures({
+  THREE, scene, camera, controls, renderer, canvas, stage, modelRoot, partsGroup, annoGroup, state, prefs, savePrefs,
+  makeLine, dot, intentOf, addAnno, attach, renderList, removeAnno, toast, frame, setView, localDirToWorld,
+  visibleMeshes, pickSurface, setRay, raycaster, escapeHtml, setTool, updateHint, r3, decimate,
+  CSS2DObject,
+});
+renderer.localClippingEnabled = true;
 setTool('orbit');
 renderList();
-window.__cadsketch = { state, setView, send, camera, controls, scene }; // for debugging
+window.__cadsketch = { state, setView, send, camera, controls, scene, get features() { return features; } }; // for debugging

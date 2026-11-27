@@ -34,6 +34,21 @@
         <span class="sep"></span>
         <button class="chip toggle" id="xray" title="See-through (X)">X-ray</button>
         <button class="chip toggle on" id="edges" title="Edges">Edges</button>
+        <button class="chip toggle" id="sectionBtn" title="Section view">Section</button>
+        <span class="sep"></span>
+        <div class="settings-wrap">
+          <button class="chip icon" id="settingsBtn" title="Mouse &amp; view settings" aria-haspopup="true">
+            <svg viewBox="0 0 24 24" width="16" height="16"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Zm7.4-2.5.1-1-.1-1 2-1.6-2-3.4-2.4 1a7.6 7.6 0 0 0-1.7-1L15 3.5h-4l-.4 2.5c-.6.3-1.2.6-1.7 1l-2.4-1-2 3.4 2 1.6-.1 1 .1 1-2 1.6 2 3.4 2.4-1c.5.4 1.1.7 1.7 1l.4 2.5h4l.4-2.5c.6-.3 1.2-.6 1.7-1l2.4 1 2-3.4-2-1.6Z" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+          </button>
+          <div class="popover panel" id="settingsPop" hidden>
+            <div class="pop-title">Mouse</div>
+            <label class="radio"><input type="radio" name="scheme" value="solidworks"> SolidWorks <span class="muted">middle-drag rotate · Ctrl+middle pan</span></label>
+            <label class="radio"><input type="radio" name="scheme" value="trackpad"> Trackpad <span class="muted">left-drag rotate · Shift+left pan</span></label>
+            <label class="check"><input type="checkbox" id="reverseWheel"> Reverse wheel zoom</label>
+            <div class="pop-title">Shortcuts</div>
+            <div class="muted small keys">Ctrl+1 Front · 2 Back · 3 Left · 4 Right · 5 Top · 6 Bottom · 7 Iso · 8 Normal to<br>Arrows rotate 15° (Shift 90°) · Alt+←/→ roll · F fit<br>Sketch: L line · R rectangle · C circle · P freehand · Esc stop</div>
+          </div>
+        </div>
       </div>
       <div class="target">
         <span class="dot" id="statusDot"></span>
@@ -55,12 +70,42 @@
         <button class="tool" data-tool="measure" title="Measure two points (M)"><svg viewBox="0 0 24 24"><path d="M3 15 15 3l6 6L9 21l-6-6Zm4 0 2 2m1-5 2 2m1-5 2 2" fill="none" stroke-width="1.8" stroke-linecap="round"/></svg><kbd>M</kbd></button>
         <button class="tool" data-tool="erase" title="Erase markup (E)"><svg viewBox="0 0 24 24"><path d="m16 3 5 5-10 10H6l-3-3L16 3Zm-6 15h11" fill="none" stroke-width="1.8" stroke-linejoin="round"/></svg><kbd>E</kbd></button>
         <div class="divider"></div>
+        <button class="tool" data-feature="plane" title="Reference plane"><svg viewBox="0 0 24 24"><path d="M3 16 9 6h12l-6 10H3Z" fill="none" stroke-width="1.8" stroke-linejoin="round"/><path d="M9 6v4m6 6v4" fill="none" stroke-width="1.4" stroke-dasharray="2 2"/></svg></button>
+        <button class="tool" data-feature="sketch" title="Sketch on the selected plane (S)"><svg viewBox="0 0 24 24"><path d="M3 17 8 9h13l-5 8H3Z" fill="none" stroke-width="1.6" stroke-linejoin="round"/><path d="m9 15 3-4 3 2" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><kbd>S</kbd></button>
+        <div class="divider"></div>
         <div class="swatches" id="swatches"></div>
       </nav>
 
-      <div class="parts" id="partsPanel" hidden>
-        <button class="parts-head" id="partsToggle">Bodies <span id="partsCount"></span></button>
-        <ul id="partsList"></ul>
+      <!-- SolidWorks-style property manager (plane / section options) -->
+      <div class="panel pm" id="pm" hidden></div>
+
+      <!-- Sketch mode command bar -->
+      <div class="panel sketchbar" id="sketchbar" hidden>
+        <span class="sk-title" id="skTitle">Sketch</span>
+        <button class="sk-tool" data-sk="line" title="Line (L)"><svg viewBox="0 0 24 24"><path d="M5 19 19 5" stroke-width="2" stroke-linecap="round"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="5" r="2"/></svg>Line</button>
+        <button class="sk-tool" data-sk="rect" title="Corner rectangle (R)"><svg viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" fill="none" stroke-width="2"/></svg>Rectangle</button>
+        <button class="sk-tool" data-sk="circle" title="Circle (C)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke-width="2"/><circle cx="12" cy="12" r="1.5"/></svg>Circle</button>
+        <button class="sk-tool" data-sk="free" title="Freehand (P)"><svg viewBox="0 0 24 24"><path d="M3 17c3-6 5 2 8-4s5 3 10-5" fill="none" stroke-width="2" stroke-linecap="round"/></svg>Freehand</button>
+        <span class="sep"></span>
+        <label class="check small"><input type="checkbox" id="skSnap" checked> Snap <span id="skStep" class="muted"></span></label>
+        <button class="sk-tool" id="skUndo" title="Undo last entity (Ctrl+Z)">Undo</button>
+      </div>
+
+      <!-- SolidWorks confirmation corner -->
+      <div class="confirm-corner" id="confirmCorner" hidden>
+        <button id="ccOk" title="OK (Enter)"><svg viewBox="0 0 24 24" width="22" height="22"><path d="m4 12 5 5L20 6" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+        <button id="ccCancel" title="Cancel (Esc)"><svg viewBox="0 0 24 24" width="22" height="22"><path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg></button>
+      </div>
+
+      <div class="tree-col">
+        <div class="parts" id="planesPanel" hidden>
+          <button class="parts-head" id="planesToggle">Planes <span id="planesCount"></span></button>
+          <ul id="planesList"></ul>
+        </div>
+        <div class="parts" id="partsPanel" hidden>
+          <button class="parts-head" id="partsToggle">Bodies <span id="partsCount"></span></button>
+          <ul id="partsList"></ul>
+        </div>
       </div>
 
       <div class="hint" id="hint"></div>
