@@ -102,6 +102,19 @@ function deliver(sessionId, submission) {
   broadcast('state');
 }
 
+// Keep local copies small: models are re-exported from CAD on demand, so only the newest few are kept.
+const KEEP_MODELS = Number(process.env.CAD_SKETCH_KEEP_MODELS || 3);
+const KEEP_SUBMISSIONS = Number(process.env.CAD_SKETCH_KEEP_SUBMISSIONS || 30);
+async function pruneDir(dir, keep) {
+  try {
+    const names = (await fsp.readdir(dir, { withFileTypes: true })).filter(d => d.isDirectory()).map(d => d.name).sort();  // ISO timestamps sort by age
+    for (const n of names.slice(0, Math.max(0, names.length - keep))) {
+      if (hub.model && hub.model.id === n) continue;
+      await fsp.rm(path.join(dir, n), { recursive: true, force: true });
+    }
+  } catch { /* nothing to prune */ }
+}
+
 function safeJoin(root, rel) {
   const p = path.normalize(path.join(root, rel));
   return p.startsWith(root) ? p : null;
@@ -151,6 +164,7 @@ async function handle(req, res) {
       if (!parts.length) throw new Error('no parts given');
       hub.model = { id, title: b.title || parts[0].name, up: b.up || 'z', units: 'mm', parts, sessionId: b.sessionId, ts: Date.now() };
       await fsp.writeFile(path.join(dir, 'model.json'), JSON.stringify(hub.model, null, 2));
+      await pruneDir(path.join(DATA, 'models'), KEEP_MODELS);
       broadcast('model', hub.model);
       return sendJson(res, 200, { model: hub.model, viewers: hub.sse.size });
     }
@@ -218,6 +232,7 @@ async function handle(req, res) {
         annotations: b.annotations || [], planes: b.planes || [], section: b.section || null, images,
       };
       await fsp.writeFile(path.join(dir, 'markup.json'), JSON.stringify({ ...submission, images: images.map(i => ({ ...i })) }, null, 2));
+      await pruneDir(path.join(DATA, 'submissions'), KEEP_SUBMISSIONS);
       hub.messages.push({ from: 'you', sessionId: sid, sessionName: hub.sessions.get(sid)?.name, text: submission.message, count: submission.annotations.length, ts: Date.now() });
       const waiting = (hub.waiters.get(sid) || []).length > 0;
       deliver(sid, submission);
