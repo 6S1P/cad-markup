@@ -1,0 +1,519 @@
+#!/usr/bin/env node
+// CAD Sketch â€” MCP bridge + local hub.
+//
+// Every Claude Code session that has this MCP server configured spawns one copy
+// of this process (stdio). The first copy also becomes the "hub": a tiny HTTP
+// server on 127.0.0.1 that serves the 3D markup app and routes submissions to
+// the session the user picks in the app. Later copies find the hub and just
+// register their session with it. If the hub process exits, the next tool call
+// from any session takes over the port.
+
+import http from 'node:http';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { z } from 'zod';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PORT = Number(process.env.CAD_SKETCH_PORT || 4317);
+const HOST = '127.0.0.1';
+const BASE = `http://${HOST}:${PORT}`;
+const DATA = process.env.CAD_SKETCH_DATA || path.join(__dirname, 'data');
+const PUBLIC = path.join(__dirname, 'public');
+const APP_ID = 'cad-sketch';
+const log = (...a) => console.error('[cad-sketch]', ...a); // never stdout (MCP uses it)
+
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ Hub â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+const hub = {
+  sessions: new Map(),   // id -> {id, name, cwd, lastSeen, waiting}
+  queues: new Map(),     // sessionId -> [submission]
+  waiters: new Map(),    // sessionId -> [{res, timer}]
+  sse: new Set(),
+  model: null,           // {id, title, up, units, parts:[{name,url,format}], sessionId, ts}
+  messages: [],          // [{from:'claude'|'you', sessionId, text, ts}]
+  latest: new Map(),     // sessionId -> last submission
+};
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg',
+  '.svg': 'image/svg+xml', '.stl': 'model/stl', '.obj': 'text/plain',
+  '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json', '.3mf': 'model/3mf',
+};
+
+function sendJson(res, code, obj) {
+  res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+  res.end(JSON.stringify(obj));
+}
+
+async function readBody(req, limit = 80 * 1024 * 1024) {
+  const chunks = []; let n = 0;
+  for await (const c of req) { n += c.length; if (n > limit) throw new Error('body too large'); chunks.push(c); }
+  const s = Buffer.concat(chunks).toString('utf8');
+  return s ? JSON.parse(s) : {};
+}
+
+function liveSessions() {
+  const now = Date.now();
+  for (const [id, s] of hub.sessions) if (now - s.lastSeen > 45_000) hub.sessions.delete(id);
+  return [...hub.sessions.values()].map(s => ({
+    id: s.id, name: s.name, cwd: s.cwd,
+    waiting: (hub.waiters.get(s.id) || []).length > 0,
+    queued: (hub.queues.get(s.id) || []).length,
+  }));
+}
+
+function publicState() {
+  return { sessions: liveSessions(), model: hub.model, messages: hub.messages.slice(-100) };
+}
+
+function broadcast(type, data = {}) {
+  const msg = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
+  for (const res of hub.sse) res.write(msg);
+}
+
+function upsertSession({ id, name, cwd }) {
+  const prev = hub.sessions.get(id);
+  hub.sessions.set(id, { id, name: name || prev?.name || 'Claude session', cwd: cwd || prev?.cwd || '', lastSeen: Date.now() });
+  if (!prev || prev.name !== name) broadcast('state');
+}
+
+function deliver(sessionId, submission) {
+  hub.latest.set(sessionId, submission);
+  const waiters = hub.waiters.get(sessionId) || [];
+  if (waiters.length) {
+    const w = waiters.shift();
+    clearTimeout(w.timer);
+    sendJson(w.res, 200, { submission });
+    submission.deliveredAt = Date.now();
+  } else {
+    const q = hub.queues.get(sessionId) || [];
+    q.push(submission);
+    hub.queues.set(sessionId, q);
+  }
+  broadcast('state');
+}
+
+function safeJoin(root, rel) {
+  const p = path.normalize(path.join(root, rel));
+  return p.startsWith(root) ? p : null;
+}
+
+async function serveFile(res, file) {
+  try {
+    const st = await fsp.stat(file);
+    if (!st.isFile()) throw new Error('not file');
+    res.writeHead(200, { 'content-type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'content-length': st.size, 'cache-control': 'no-store' });
+    fs.createReadStream(file).pipe(res);
+  } catch { res.writeHead(404); res.end('not found'); }
+}
+
+async function handle(req, res) {
+  const url = new URL(req.url, BASE);
+  const p = url.pathname;
+
+  // Only accept requests from this machine's app/bridges (Host header check
+  // blocks DNS-rebinding from random web pages).
+  const host = (req.headers.host || '').split(':')[0];
+  if (!['127.0.0.1', 'localhost'].includes(host)) { res.writeHead(403); return res.end(); }
+
+  try {
+    // â”€â”€ bridge API â”€â”€
+    if (p === '/api/ping') return sendJson(res, 200, { app: APP_ID, pid: process.pid });
+
+    if (p === '/api/sessions/heartbeat' && req.method === 'POST') {
+      upsertSession(await readBody(req));
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (p === '/api/show' && req.method === 'POST') {
+      const b = await readBody(req);
+      const id = new Date().toISOString().replace(/[:.]/g, '-') + '-' + crypto.randomBytes(2).toString('hex');
+      const dir = path.join(DATA, 'models', id);
+      await fsp.mkdir(dir, { recursive: true });
+      const parts = [];
+      for (const [i, part] of (b.parts || []).entries()) {
+        const src = path.resolve(part.path);
+        const ext = path.extname(src).toLowerCase();
+        if (!['.stl', '.obj', '.glb', '.gltf', '.3mf'].includes(ext)) throw new Error(`unsupported format: ${src}`);
+        const fname = `${i}${ext}`;
+        await fsp.copyFile(src, path.join(dir, fname));
+        parts.push({ name: part.name || path.basename(src, ext), url: `/models/${id}/${fname}`, format: ext.slice(1) });
+      }
+      if (!parts.length) throw new Error('no parts given');
+      hub.model = { id, title: b.title || parts[0].name, up: b.up || 'z', units: 'mm', parts, sessionId: b.sessionId, ts: Date.now() };
+      await fsp.writeFile(path.join(dir, 'model.json'), JSON.stringify(hub.model, null, 2));
+      broadcast('model', hub.model);
+      return sendJson(res, 200, { model: hub.model, viewers: hub.sse.size });
+    }
+
+    if (p === '/api/wait') {
+      const sid = url.searchParams.get('session');
+      const timeout = Math.min(Number(url.searchParams.get('timeout') || 600), 3600) * 1000;
+      const q = hub.queues.get(sid) || [];
+      if (q.length) { const s = q.shift(); s.deliveredAt = Date.now(); broadcast('state'); return sendJson(res, 200, { submission: s }); }
+      const list = hub.waiters.get(sid) || [];
+      const w = { res, timer: setTimeout(() => {
+        const l = hub.waiters.get(sid) || []; const i = l.indexOf(w); if (i >= 0) l.splice(i, 1);
+        sendJson(res, 200, { timeout: true }); broadcast('state');
+      }, timeout) };
+      list.push(w); hub.waiters.set(sid, list);
+      req.on('close', () => { const l = hub.waiters.get(sid) || []; const i = l.indexOf(w); if (i >= 0) { l.splice(i, 1); clearTimeout(w.timer); broadcast('state'); } });
+      broadcast('state');
+      return;
+    }
+
+    if (p === '/api/latest') {
+      const sid = url.searchParams.get('session');
+      const q = hub.queues.get(sid) || [];
+      if (q.length) { const s = q.shift(); s.deliveredAt = Date.now(); broadcast('state'); return sendJson(res, 200, { submission: s, fresh: true }); }
+      return sendJson(res, 200, { submission: hub.latest.get(sid) || null, fresh: false });
+    }
+
+    if (p === '/api/reply' && req.method === 'POST') {
+      const b = await readBody(req);
+      const m = { from: 'claude', sessionId: b.sessionId, sessionName: hub.sessions.get(b.sessionId)?.name, text: String(b.text || ''), ts: Date.now() };
+      hub.messages.push(m); broadcast('message', m);
+      return sendJson(res, 200, { ok: true, viewers: hub.sse.size });
+    }
+
+    // â”€â”€ app API â”€â”€
+    if (p === '/api/state') return sendJson(res, 200, publicState());
+
+    if (p === '/events') {
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
+      res.write(`event: hello\ndata: {}\n\n`);
+      hub.sse.add(res);
+      const ka = setInterval(() => res.write(': ka\n\n'), 20_000);
+      req.on('close', () => { clearInterval(ka); hub.sse.delete(res); });
+      return;
+    }
+
+    if (p === '/api/submit' && req.method === 'POST') {
+      const b = await readBody(req);
+      const sid = b.target;
+      if (!hub.sessions.has(sid)) return sendJson(res, 409, { error: 'That Claude session is no longer connected.' });
+      const id = new Date().toISOString().replace(/[:.]/g, '-');
+      const dir = path.join(DATA, 'submissions', id);
+      await fsp.mkdir(dir, { recursive: true });
+      const images = [];
+      for (const img of b.images || []) {
+        const m = /^data:(image\/(png|jpeg));base64,(.*)$/s.exec(img.dataUrl || '');
+        if (!m) continue;
+        const file = path.join(dir, `${img.name.replace(/[^\w-]/g, '_')}.${m[2] === 'jpeg' ? 'jpg' : 'png'}`);
+        await fsp.writeFile(file, Buffer.from(m[3], 'base64'));
+        images.push({ name: img.name, path: file, mimeType: m[1], caption: img.caption || '' });
+      }
+      const submission = {
+        id, dir, ts: Date.now(), sessionId: sid,
+        message: String(b.message || ''), model: b.model || null, camera: b.camera || null,
+        annotations: b.annotations || [], images,
+      };
+      await fsp.writeFile(path.join(dir, 'markup.json'), JSON.stringify({ ...submission, images: images.map(i => ({ ...i })) }, null, 2));
+      hub.messages.push({ from: 'you', sessionId: sid, sessionName: hub.sessions.get(sid)?.name, text: submission.message, count: submission.annotations.length, ts: Date.now() });
+      const waiting = (hub.waiters.get(sid) || []).length > 0;
+      deliver(sid, submission);
+      return sendJson(res, 200, { ok: true, id, delivered: waiting });
+    }
+
+    if (p.startsWith('/models/')) {
+      const f = safeJoin(path.join(DATA, 'models'), p.slice('/models/'.length));
+      return f ? serveFile(res, f) : (res.writeHead(400), res.end());
+    }
+    if (p.startsWith('/vendor/three/')) {
+      const f = safeJoin(path.join(__dirname, 'node_modules', 'three'), p.slice('/vendor/three/'.length));
+      return f ? serveFile(res, f) : (res.writeHead(400), res.end());
+    }
+    if (p.startsWith('/vendor/bvh/')) {
+      const f = safeJoin(path.join(__dirname, 'node_modules', 'three-mesh-bvh'), p.slice('/vendor/bvh/'.length));
+      return f ? serveFile(res, f) : (res.writeHead(400), res.end());
+    }
+    const f = safeJoin(PUBLIC, p === '/' ? 'index.html' : p.slice(1));
+    return f ? serveFile(res, f) : (res.writeHead(400), res.end());
+  } catch (err) {
+    log('error', p, err.message);
+    if (!res.headersSent) sendJson(res, 500, { error: err.message });
+  }
+}
+
+let hubServer = null;
+function startHub() {
+  return new Promise((resolve, reject) => {
+    const srv = http.createServer(handle);
+    srv.requestTimeout = 0; srv.headersTimeout = 0; // long-polls
+    srv.once('error', reject);
+    srv.listen(PORT, HOST, async () => { hubServer = srv; await restoreModel(); log(`hub listening on ${BASE}`); resolve(); });
+  });
+}
+
+// A new hub picks up the last model shown, so an open app doesn't go blank on takeover.
+async function restoreModel() {
+  try {
+    const dir = path.join(DATA, 'models');
+    const ids = (await fsp.readdir(dir)).sort().reverse();
+    for (const id of ids) {
+      try { hub.model = JSON.parse(await fsp.readFile(path.join(dir, id, 'model.json'), 'utf8')); return; } catch { /* incomplete */ }
+    }
+  } catch { /* no models yet */ }
+}
+
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ Bridge â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+async function ping() {
+  try {
+    const r = await fetch(`${BASE}/api/ping`, { signal: AbortSignal.timeout(1500) });
+    return (await r.json()).app === APP_ID;
+  } catch { return false; }
+}
+
+async function ensureHub() {
+  if (hubServer) return;
+  if (await ping()) return;
+  try { await startHub(); }
+  catch (e) {
+    if (e.code === 'EADDRINUSE' && await ping()) return;
+    throw new Error(`Could not start the CAD Sketch hub on port ${PORT}: ${e.message}`);
+  }
+}
+
+// Identity: in the Claude desktop app, use the app's own session id (stable across
+// MCP restarts and unique even when several sessions share a folder). Elsewhere,
+// fall back to parent process + folder, which is stable across MCP restarts.
+const HOST_ID = process.env.CLAUDE_CODE_HOST_SESSION_ID || '';
+const session = {
+  id: HOST_ID || crypto.createHash('sha1').update(`${process.ppid}|${process.cwd()}`).digest('hex').slice(0, 16),
+  cwd: process.cwd(),
+  fallbackName: process.env.CAD_SKETCH_SESSION_NAME || defaultName(process.cwd()),
+  name: '',
+};
+function defaultName(cwd) {
+  const b = path.basename(cwd);
+  return /^scratch-\d{4}/.test(b) ? 'Claude session' : b;
+}
+
+// The desktop app keeps each session's metadata (including the sidebar title) in
+// <LOCALAPPDATA>/Claude-Data/*/claude-code-sessions/<account>/<org>/<sessionId>.json.
+// Read the title from there so the "Send to" menu matches the app exactly and
+// follows renames. Read-only; any failure falls back to the folder name.
+let metaFile = null;
+function findMetaFile() {
+  if (!HOST_ID || !process.env.LOCALAPPDATA) return null;
+  const base = path.join(process.env.LOCALAPPDATA, 'Claude-Data');
+  const acct = process.env.CLAUDE_CODE_ACCOUNT_UUID, org = process.env.CLAUDE_CODE_ORGANIZATION_UUID;
+  try {
+    for (const d of fs.readdirSync(base)) {
+      const root = path.join(base, d, 'claude-code-sessions');
+      const tries = acct && org ? [path.join(root, acct, org, `${HOST_ID}.json`)] : [];
+      if (!acct || !org) {
+        try { for (const a of fs.readdirSync(root)) for (const o of fs.readdirSync(path.join(root, a))) tries.push(path.join(root, a, o, `${HOST_ID}.json`)); } catch { /* none */ }
+      }
+      const hit = tries.find(f => fs.existsSync(f));
+      if (hit) return hit;
+    }
+  } catch { /* no app data */ }
+  return null;
+}
+function refreshName() {
+  try {
+    metaFile = metaFile || findMetaFile();
+    const title = metaFile && JSON.parse(fs.readFileSync(metaFile, 'utf8')).title;
+    session.name = (typeof title === 'string' && title.trim()) ? title.trim() : (session.override || session.fallbackName);
+  } catch { session.name = session.override || session.fallbackName; }
+}
+refreshName();
+
+async function api(pathname, { method = 'GET', body, timeoutMs = 15_000 } = {}) {
+  await ensureHub();
+  await heartbeat();
+  const r = await fetch(`${BASE}${pathname}`, {
+    method, headers: body ? { 'content-type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(timeoutMs),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+  return j;
+}
+
+async function heartbeat(retry = true) {
+  refreshName();
+  try {
+    await fetch(`${BASE}/api/sessions/heartbeat`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: session.id, name: session.name, cwd: session.cwd }),
+      signal: AbortSignal.timeout(3000),
+    });
+  } catch {
+    // Hub went away (its owner session closed): take over so the app stays connected.
+    if (retry) { try { await ensureHub(); await heartbeat(false); } catch (e) { log(e.message); } }
+  }
+}
+
+function openViewerWindow() {
+  const url = BASE + '/';
+  if (process.platform === 'win32') {
+    const edge = ['C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', 'C:/Program Files/Microsoft/Edge/Application/msedge.exe'].find(f => fs.existsSync(f));
+    if (edge) return spawn(edge, [`--app=${url}`, '--window-size=1400,900'], { detached: true, stdio: 'ignore' }).unref();
+    return spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore' }).unref();
+  }
+  spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [url], { detached: true, stdio: 'ignore' }).unref();
+}
+
+// Turn a submission into MCP content: readable summary, JSON, then images.
+async function submissionContent(s, includeImages = true) {
+  const f = (v) => v.map(n => +n.toFixed(2)).join(', ');
+  const lines = [];
+  lines.push(`# Markup from the user (${new Date(s.ts).toLocaleString()})`);
+  if (s.model) lines.push(`Model: ${s.model.title} â€” coordinates are model space, ${s.model.units || 'mm'}, ${String(s.model.up || 'z').toUpperCase()}-up (same as the exported file).`);
+  lines.push('', `**Message:** ${s.message || '(none)'}`, '');
+  if (!s.annotations.length) lines.push('No annotations drawn.');
+  for (const a of s.annotations) {
+    const head = `#${a.n} ${a.type.toUpperCase()} [${a.intent}]${a.body ? ` on body "${a.body}"` : ''}`;
+    const note = a.note ? ` â€” "${a.note}"` : '';
+    if (a.type === 'pin') lines.push(`${head} at (${f(a.point)}), surface normal (${f(a.normal)})${note}`);
+    else if (a.type === 'measure') lines.push(`${head} from (${f(a.points[0])}) to (${f(a.points[1])}) = ${a.length.toFixed(2)} mm${note}`);
+    else if (a.type === 'arrow') lines.push(`${head} from (${f(a.points[0])}) to (${f(a.points[1])}), length ${a.length.toFixed(2)} mm, direction (${f(a.direction)})${note}`);
+    else if (a.type === 'stroke') lines.push(`${head} freehand, ${a.points.length} pts, centroid (${f(a.centroid)}), bbox min (${f(a.bbox.min)}) max (${f(a.bbox.max)}), avg normal (${f(a.normal)})${note}`);
+    else lines.push(`${head}${note}`);
+  }
+  lines.push('', 'Colour meanings: red = remove/cut, green = add material, blue = change/move, amber = note/question.');
+  lines.push(`Images: ${s.images.map(i => i.name).join(', ') || 'none'} (numbered badges match the # above). Files: ${s.dir}`);
+  lines.push('', 'Full data (stroke points decimated):', '```json', JSON.stringify({ message: s.message, camera: s.camera, annotations: s.annotations }), '```');
+  const content = [{ type: 'text', text: lines.join('\n') }];
+  if (includeImages) {
+    for (const img of s.images) {
+      try {
+        content.push({ type: 'text', text: `Image "${img.name}": ${img.caption}` });
+        content.push({ type: 'image', data: (await fsp.readFile(img.path)).toString('base64'), mimeType: img.mimeType });
+      } catch { /* missing file */ }
+    }
+  }
+  return content;
+}
+
+const INSTRUCTIONS = `
+CAD Sketch lets the user draw on a 3D model and send the markup (pins with notes, freehand strokes, arrows, measurements, plus screenshots) back to this session. Coordinates come back in the model's own space in mm, so they map straight onto the Fusion design.
+
+Typical loop:
+1. Export the user's Fusion design to STL, one file per body, in mm (use the Fusion MCP script tool; template below).
+2. show_model with those files. The app opens (or refreshes) and the user can draw.
+3. wait_for_markup to receive what they send. Tell the user first that you are waiting and they should press Send when ready. If it times out, ask them; call get_markup later when they say they sent something.
+4. Act on the markup in Fusion (map points to faces e.g. with component.findBRepUsingPoint, coordinates in cm there: divide mm by 10). reply_in_app to post a short status into the app, then re-export and show_model again so they can check.
+
+Fusion export template (Python, run via the Fusion script tool; set OUT to a new empty folder).
+One STL per top-level component plus one per loose root body: fast even for big assemblies
+(per-body export of a 300-body PCB takes minutes and times the script tool out). Use per-body
+only for small designs where the user cares about individual bodies.
+import adsk.core, adsk.fusion, os, json
+def run(_):
+    OUT = r"<folder>"
+    os.makedirs(OUT, exist_ok=True)
+    d = adsk.fusion.Design.cast(adsk.core.Application.get().activeProduct)
+    em = d.exportManager; root = d.rootComponent; parts = []
+    def export(geom, label):
+        fn = os.path.join(OUT, f"{len(parts):03d}.stl")
+        o = em.createSTLExportOptions(geom, fn)
+        o.unitType = adsk.fusion.DistanceUnits.MillimeterDistanceUnits
+        o.meshRefinement = adsk.fusion.MeshRefinementSettings.MeshRefinementLow
+        o.isOneFilePerBody = False
+        em.execute(o); parts.append({"path": fn, "name": label})
+    for b in root.bRepBodies:
+        if b.isVisible: export(b, b.name)
+    for occ in root.occurrences:
+        if occ.isVisible and occ.bRepBodies.count + occ.childOccurrences.count: export(occ, occ.name)
+    with open(os.path.join(OUT, "parts.json"), "w") as f: json.dump(parts, f)
+    print(json.dumps(parts))
+If the script tool times out, Fusion keeps running it: wait, then read OUT/parts.json.
+Fusion designs are usually Z-up; pass up="y" if the design uses Y-up.
+`.trim();
+
+const mcp = new McpServer({ name: 'cad-sketch', version: '0.1.0' }, { instructions: INSTRUCTIONS });
+
+mcp.registerTool('show_model', {
+  title: 'Show a 3D model in CAD Sketch',
+  description: 'Load STL/OBJ/GLB/3MF files (one per body/part, mm) into the CAD Sketch app so the user can draw on them. Opens the app if no viewer is connected. This session becomes the default recipient of the markup.',
+  inputSchema: {
+    parts: z.array(z.object({ path: z.string().describe('Absolute path to the mesh file'), name: z.string().optional().describe('Body/part name shown in the app and returned with annotations') })).min(1),
+    title: z.string().optional(),
+    up: z.enum(['z', 'y']).optional().describe('Up axis of the file. Fusion default is z.'),
+    session_name: z.string().optional().describe('Label for the "Send to" menu. Only used outside the Claude desktop app; inside it, the session\'s own title is used automatically so the names always match.'),
+    open: z.boolean().optional().describe('Open a viewer window if none is connected (default true). Set false when you will open it in the Claude app\'s browser pane instead.'),
+  },
+}, async ({ parts, title, up, session_name, open = true }) => {
+  if (session_name) { session.override = session_name; refreshName(); }
+  const r = await api('/api/show', { method: 'POST', body: { parts, title, up, sessionId: session.id } });
+  if (open && r.viewers === 0) openViewerWindow();
+  return { content: [{ type: 'text', text: `Loaded "${r.model.title}" (${r.model.parts.length} part(s)) into CAD Sketch at ${BASE}/ . ${r.viewers ? `${r.viewers} viewer(s) already open; they refreshed.` : open ? 'Opened a viewer window.' : 'No viewer open yet.'} This session appears in the app as "${session.name}". Next: tell the user to mark it up and press Send, then call wait_for_markup.` }] };
+});
+
+mcp.registerTool('wait_for_markup', {
+  title: 'Wait for the user\'s markup',
+  description: 'Block until the user presses Send in CAD Sketch with this session selected, then return their message, annotations (model coordinates in mm) and screenshots. Returns immediately if something is already queued.',
+  inputSchema: { timeout_seconds: z.number().int().min(10).max(3600).optional().describe('Default 600.') },
+}, async ({ timeout_seconds = 600 }, extra) => {
+  // Poll in short chunks so a hub takeover mid-wait is survived, and report
+  // progress so the client's request timer doesn't expire while we wait.
+  const deadline = Date.now() + timeout_seconds * 1000;
+  const token = extra?._meta?.progressToken;
+  let tick = 0;
+  while (Date.now() < deadline) {
+    if (extra?.signal?.aborted) break;
+    const chunk = Math.max(1, Math.min(25, Math.round((deadline - Date.now()) / 1000)));
+    let r;
+    try { r = await api(`/api/wait?session=${session.id}&timeout=${chunk}`, { timeoutMs: (chunk + 15) * 1000 }); }
+    catch (e) { log('wait retry:', e.message); await new Promise(res => setTimeout(res, 1000)); continue; }
+    if (r.submission) return { content: await submissionContent(r.submission) };
+    if (token !== undefined) {
+      tick++;
+      await extra.sendNotification({ method: 'notifications/progress', params: { progressToken: token, progress: tick, message: 'Waiting for the user to press Send in CAD Sketch' } }).catch(() => {});
+    }
+  }
+  return { content: [{ type: 'text', text: `No markup arrived within ${timeout_seconds}s. Ask the user whether they are still drawing; call wait_for_markup again or get_markup once they have pressed Send.` }] };
+});
+
+mcp.registerTool('get_markup', {
+  title: 'Get the latest markup',
+  description: 'Return the next queued markup the user sent to this session, or the most recent one if nothing new is queued. Does not wait.',
+  inputSchema: { include_images: z.boolean().optional() },
+}, async ({ include_images = true }) => {
+  const r = await api(`/api/latest?session=${session.id}`);
+  if (!r.submission) return { content: [{ type: 'text', text: 'Nothing has been sent to this session from CAD Sketch yet.' }] };
+  const c = await submissionContent(r.submission, include_images);
+  if (!r.fresh) c.unshift({ type: 'text', text: '(No new markup; this is the most recent one you already received.)' });
+  return { content: c };
+});
+
+mcp.registerTool('reply_in_app', {
+  title: 'Post a message in CAD Sketch',
+  description: 'Show a short message from Claude in the CAD Sketch app\'s conversation panel (e.g. "Got it â€” adding a 2 mm fillet to #1 and #3; re-exporting").',
+  inputSchema: { text: z.string().min(1) },
+}, async ({ text }) => {
+  const r = await api('/api/reply', { method: 'POST', body: { sessionId: session.id, text } });
+  return { content: [{ type: 'text', text: r.viewers ? 'Posted.' : 'Posted (no viewer open right now; it will show when the app opens).' }] };
+});
+
+mcp.registerTool('open_viewer', {
+  title: 'Open CAD Sketch',
+  description: `Open the CAD Sketch app in its own window. Its URL is ${BASE}/ â€” inside the Claude desktop app you can open that URL in the built-in browser pane instead.`,
+  inputSchema: {},
+}, async () => {
+  await api('/api/ping');
+  openViewerWindow();
+  return { content: [{ type: 'text', text: `Opened ${BASE}/` }] };
+});
+
+if (process.argv.includes('--hub-only')) {
+  ensureHub().catch(e => { log(e.message); process.exit(1); });
+} else {
+  // Keep this session listed in the app while this process lives.
+  setInterval(heartbeat, 15_000).unref();
+  ensureHub().then(heartbeat).catch(e => log(e.message));
+  await mcp.connect(new StdioServerTransport());
+}

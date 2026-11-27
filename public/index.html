@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CAD Sketch</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "/vendor/three/build/three.module.js",
+      "three/addons/": "/vendor/three/examples/jsm/",
+      "three-mesh-bvh": "/vendor/bvh/build/index.module.js"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div id="app">
+    <!-- Top bar -->
+    <header class="topbar">
+      <div class="brand">
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 2 3 7v10l9 5 9-5V7l-9-5Zm0 2.3 6.7 3.7L12 11.7 5.3 8 12 4.3ZM5 9.7l6 3.3v6.7l-6-3.3V9.7Zm8 10v-6.7l6-3.3v6.7l-6 3.3Z" fill="currentColor"/></svg>
+        <span>CAD Sketch</span>
+        <span class="model-title" id="modelTitle"></span>
+        <span class="model-from" id="modelFrom"></span>
+      </div>
+      <div class="views" role="group" aria-label="Views">
+        <button class="chip" data-view="fit" title="Fit (F)">Fit</button>
+        <button class="chip" data-view="iso" title="Iso">Iso</button>
+        <button class="chip" data-view="top" title="Top">Top</button>
+        <button class="chip" data-view="front" title="Front">Front</button>
+        <button class="chip" data-view="right" title="Right">Right</button>
+        <span class="sep"></span>
+        <button class="chip toggle" id="xray" title="See-through (X)">X-ray</button>
+        <button class="chip toggle on" id="edges" title="Edges">Edges</button>
+      </div>
+      <div class="target">
+        <span class="dot" id="statusDot"></span>
+        <label for="sessionSelect" class="muted">Send to</label>
+        <select id="sessionSelect"></select>
+      </div>
+    </header>
+
+    <!-- Viewport -->
+    <main class="stage" id="stage">
+      <canvas id="canvas"></canvas>
+      <div id="labels"></div>
+
+      <nav class="toolbar" aria-label="Tools">
+        <button class="tool active" data-tool="orbit" title="Orbit / select (V)"><svg viewBox="0 0 24 24"><path d="M5 3l14 8-6 1.5L10 19 5 3Z"/></svg><kbd>V</kbd></button>
+        <button class="tool" data-tool="pen" title="Draw on surface (P)"><svg viewBox="0 0 24 24"><path d="M4 20c3-1 4-4 6-6l7-7a2 2 0 0 0-3-3l-7 7c-2 2-5 3-6 6l3 3Z"/></svg><kbd>P</kbd></button>
+        <button class="tool" data-tool="pin" title="Pin a note (N)"><svg viewBox="0 0 24 24"><path d="M12 2a6 6 0 0 0-6 6c0 4.5 6 12 6 12s6-7.5 6-12a6 6 0 0 0-6-6Zm0 8.5A2.5 2.5 0 1 1 12 5a2.5 2.5 0 0 1 0 5.5Z"/></svg><kbd>N</kbd></button>
+        <button class="tool" data-tool="arrow" title="Arrow: drag from surface (A)"><svg viewBox="0 0 24 24"><path d="M5 19 17 7m0 0H9m8 0v8" fill="none" stroke-width="2.2" stroke-linecap="round"/></svg><kbd>A</kbd></button>
+        <button class="tool" data-tool="measure" title="Measure two points (M)"><svg viewBox="0 0 24 24"><path d="M3 15 15 3l6 6L9 21l-6-6Zm4 0 2 2m1-5 2 2m1-5 2 2" fill="none" stroke-width="1.8" stroke-linecap="round"/></svg><kbd>M</kbd></button>
+        <button class="tool" data-tool="erase" title="Erase markup (E)"><svg viewBox="0 0 24 24"><path d="m16 3 5 5-10 10H6l-3-3L16 3Zm-6 15h11" fill="none" stroke-width="1.8" stroke-linejoin="round"/></svg><kbd>E</kbd></button>
+        <div class="divider"></div>
+        <div class="swatches" id="swatches"></div>
+      </nav>
+
+      <div class="parts" id="partsPanel" hidden>
+        <button class="parts-head" id="partsToggle">Bodies <span id="partsCount"></span></button>
+        <ul id="partsList"></ul>
+      </div>
+
+      <div class="hint" id="hint"></div>
+
+      <div class="empty" id="empty">
+        <div class="empty-card">
+          <svg viewBox="0 0 24 24" width="40" height="40" aria-hidden="true"><path d="M12 2 3 7v10l9 5 9-5V7l-9-5Zm0 2.3 6.7 3.7L12 11.7 5.3 8 12 4.3ZM5 9.7l6 3.3v6.7l-6-3.3V9.7Zm8 10v-6.7l6-3.3v6.7l-6 3.3Z" fill="currentColor"/></svg>
+          <h2>No model yet</h2>
+          <p>Ask Claude: <em>“Show my Fusion model in CAD Sketch.”</em></p>
+          <p class="muted">Or drop an STL, OBJ or GLB file here.</p>
+        </div>
+      </div>
+      <div class="drop" id="drop">Drop to load</div>
+    </main>
+
+    <!-- Side panel -->
+    <aside class="side">
+      <section class="markup">
+        <div class="side-head">
+          <h3>Markup <span class="count" id="markCount">0</span></h3>
+          <button class="ghost" id="clearAll" title="Clear all">Clear</button>
+        </div>
+        <ol id="markList" class="marks"></ol>
+        <p class="muted small" id="markEmpty">Pick a tool on the left and mark the model. Each mark gets a number you can refer to.</p>
+      </section>
+
+      <section class="thread" id="thread"></section>
+
+      <form class="composer" id="composer">
+        <textarea id="message" rows="3" placeholder="Describe your idea… e.g. “Thicken the wall at #1 to 3 mm and add a lip along the green line.”"></textarea>
+        <div class="composer-row">
+          <span class="muted small" id="sendInfo">Ctrl+Enter to send</span>
+          <button type="submit" class="primary" id="sendBtn">
+            <svg viewBox="0 0 24 24" width="16" height="16"><path d="M3 20.5 21 12 3 3.5 3 10l12 2-12 2v6.5Z" fill="currentColor"/></svg>
+            Send to Claude
+          </button>
+        </div>
+      </form>
+    </aside>
+  </div>
+  <div class="toast" id="toast"></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

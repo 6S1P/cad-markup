@@ -1,0 +1,5 @@
+node_modules/
+# models and markup sent through the app (your CAD + screenshots) stay local
+data/
+*.log
+.DS_Store

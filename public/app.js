@@ -1,0 +1,791 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { STLLoader } from 'three/addons/loaders/STLLoader.js';
+import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { ThreeMFLoader } from 'three/addons/loaders/3MFLoader.js';
+import { Line2 } from 'three/addons/lines/Line2.js';
+import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
+import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
+import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
+
+THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
+THREE.BufferGeometry.prototype.disposeBoundsTree = disposeBoundsTree;
+THREE.Mesh.prototype.raycast = acceleratedRaycast;
+
+const $ = (s) => document.querySelector(s);
+const INTENTS = [
+  { id: 'remove', label: 'Remove', color: '#e5484d' },
+  { id: 'add', label: 'Add', color: '#30a46c' },
+  { id: 'change', label: 'Change', color: '#3e7bfa' },
+  { id: 'note', label: 'Note', color: '#f5a524' },
+];
+const intentOf = (id) => INTENTS.find(i => i.id === id) || INTENTS[3];
+const TYPE_LABEL = { pin: 'Pin', stroke: 'Stroke', arrow: 'Arrow', measure: 'Measure' };
+const HINTS = {
+  orbit: 'Drag to orbit · right-drag to pan · scroll to zoom · click a mark to select',
+  pen: 'Draw on the surface · drag off the model to orbit',
+  pin: 'Click the surface to pin a note',
+  arrow: 'Drag from the surface to show a direction (click for a normal arrow)',
+  measure: 'Click the first point',
+  erase: 'Click a mark to delete it',
+};
+
+// ───────────────────────── State ─────────────────────────
+const state = {
+  tool: 'orbit',
+  intent: 'change',
+  model: null,          // model meta from the hub
+  size: 100,            // model diagonal (mm)
+  annos: [],            // {id, type, intent, note, body, points[], normals[], obj, label}
+  selected: null,
+  pendingMeasure: null, // {point, normal, body, marker}
+  sessions: [],
+  target: null,
+  nextId: 1,
+};
+
+// ───────────────────────── Three setup ─────────────────────────
+const stage = $('#stage');
+const canvas = $('#canvas');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setClearColor(0x000000, 0);
+
+const labelRenderer = new CSS2DRenderer();
+labelRenderer.domElement.style.position = 'absolute';
+labelRenderer.domElement.style.inset = '0';
+labelRenderer.domElement.style.pointerEvents = 'none';
+$('#labels').appendChild(labelRenderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(35, 1, 0.1, 100000);
+camera.position.set(200, 150, 200);
+scene.add(camera);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x8d8d8d, 1.7));
+const key = new THREE.DirectionalLight(0xffffff, 1.8);
+key.position.set(0.6, 1, 0.8);
+camera.add(key); // light follows the view, like a CAD viewer
+
+const controls = new OrbitControls(camera, canvas);
+controls.enableDamping = true;
+controls.dampingFactor = 0.12;
+controls.screenSpacePanning = true;
+controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
+
+const modelRoot = new THREE.Group();   // model space (mm, file's own axes)
+const partsGroup = new THREE.Group();
+const annoGroup = new THREE.Group();
+modelRoot.add(partsGroup, annoGroup);
+scene.add(modelRoot);
+let grid = null;
+
+const raycaster = new THREE.Raycaster();
+raycaster.firstHitOnly = true;
+const lineMaterials = new Set();
+
+function resize() {
+  const r = stage.getBoundingClientRect();
+  renderer.setSize(r.width, r.height, false);
+  labelRenderer.setSize(r.width, r.height);
+  camera.aspect = r.width / Math.max(1, r.height);
+  camera.updateProjectionMatrix();
+  for (const m of lineMaterials) m.resolution.set(r.width, r.height);
+}
+new ResizeObserver(resize).observe(stage);
+
+// ───────────────────────── Loading ─────────────────────────
+const loaders = { stl: new STLLoader(), obj: new OBJLoader(), glb: new GLTFLoader(), gltf: new GLTFLoader(), '3mf': new ThreeMFLoader() };
+const TINTS = [0xc9ccd1, 0xbfc6cf, 0xd0cbc3, 0xc3cdc6, 0xcfc6cc, 0xc6c9d3];
+
+function partMaterial(i) {
+  return new THREE.MeshStandardMaterial({
+    color: TINTS[i % TINTS.length], roughness: 0.55, metalness: 0.08,
+    side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
+  });
+}
+
+async function loadParts(parts) {
+  const objects = [];
+  for (const [i, part] of parts.entries()) {
+    const fmt = part.format || part.name.split('.').pop().toLowerCase();
+    const loader = loaders[fmt];
+    if (!loader) throw new Error(`Unsupported format: ${fmt}`);
+    let result;
+    if (part.buffer) result = fmt === 'obj' ? loader.parse(new TextDecoder().decode(part.buffer)) : fmt === 'glb' || fmt === 'gltf' ? await loader.parseAsync(part.buffer, '') : loader.parse(part.buffer);
+    else result = await loader.loadAsync(part.url);
+    let obj;
+    if (result.isBufferGeometry) obj = new THREE.Mesh(result, partMaterial(i));
+    else obj = result.scene || result;
+    obj.traverse(o => {
+      if (!o.isMesh) return;
+      o.material = partMaterial(i);
+      o.userData.body = part.name;
+      o.geometry.computeBoundsTree();
+      const edges = new THREE.LineSegments(new THREE.EdgesGeometry(o.geometry, 28), new THREE.LineBasicMaterial({ color: 0x222222, transparent: true, opacity: 0.4 }));
+      edges.userData.isEdges = true;
+      edges.raycast = () => {};
+      o.add(edges);
+    });
+    obj.userData.partName = part.name;
+    objects.push(obj);
+  }
+  return objects;
+}
+
+async function showModel(model, { keepMarkup = false } = {}) {
+  try {
+    toast(`Loading ${model.title}…`);
+    const objects = await loadParts(model.parts);
+    partsGroup.traverse(o => { if (o.isMesh) o.geometry.disposeBoundsTree?.(); o.geometry?.dispose?.(); });
+    partsGroup.clear();
+    if (!keepMarkup) clearMarkup();
+    objects.forEach(o => partsGroup.add(o));
+    modelRoot.rotation.set(model.up === 'y' ? 0 : -Math.PI / 2, 0, 0);
+    modelRoot.updateMatrixWorld(true);
+    const localBox = new THREE.Box3().setFromObject(partsGroup);
+    // setFromObject is in world space; size is rotation-invariant enough for sizing
+    state.size = localBox.getSize(new THREE.Vector3()).length() || 100;
+    state.model = model;
+    $('#modelTitle').textContent = model.title;
+    renderSessions(state.sessions, model.sessionId);
+    $('#empty').hidden = true;
+    buildGrid();
+    buildPartsPanel(objects);
+    setView('iso', false);
+    toast(`Loaded ${model.title}`);
+    updateHint();
+  } catch (err) {
+    console.error(err);
+    toast(`Could not load model: ${err.message}`);
+  }
+}
+
+function buildGrid() {
+  if (grid) scene.remove(grid);
+  const box = new THREE.Box3().setFromObject(partsGroup);
+  const size = box.getSize(new THREE.Vector3());
+  const span = Math.max(size.x, size.z) * 3;
+  const step = niceStep(span / 30);
+  const divisions = Math.round(span / step);
+  grid = new THREE.GridHelper(divisions * step, divisions, 0x9a9a95, 0xb5b5b0);
+  grid.material.transparent = true; grid.material.opacity = 0.35; grid.material.depthWrite = false;
+  const c = box.getCenter(new THREE.Vector3());
+  grid.position.set(c.x, box.min.y - state.size * 0.002, c.z);
+  grid.raycast = () => {};
+  scene.add(grid);
+}
+function niceStep(x) { const p = 10 ** Math.floor(Math.log10(x)); return [1, 2, 5, 10].map(m => m * p).find(v => v >= x); }
+
+function buildPartsPanel(objects) {
+  const list = $('#partsList'); list.innerHTML = '';
+  $('#partsPanel').hidden = objects.length < 2;
+  $('#partsCount').textContent = objects.length;
+  objects.forEach(o => {
+    const li = document.createElement('li');
+    const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = true;
+    cb.onchange = () => { o.visible = cb.checked; };
+    const span = document.createElement('span'); span.textContent = o.userData.partName; span.title = o.userData.partName;
+    li.append(cb, span); list.append(li);
+  });
+}
+$('#partsToggle').onclick = () => $('#partsPanel').classList.toggle('collapsed');
+
+// ───────────────────────── Camera ─────────────────────────
+const tmpV = new THREE.Vector3();
+function viewDirLocal(name) {
+  const zUp = state.model?.up !== 'y';
+  const d = {
+    iso: zUp ? [1, -1, 0.85] : [1, 0.85, 1],
+    top: zUp ? [0, -0.0001, 1] : [0, 1, 0.0001],
+    front: zUp ? [0, -1, 0] : [0, 0, 1],
+    right: [1, 0, 0],
+  }[name] || [1, -1, 0.85];
+  return new THREE.Vector3(...d).normalize();
+}
+function localDirToWorld(v) { return v.clone().applyQuaternion(modelRoot.quaternion); }
+
+function frame(box, dirWorld, animate = true) {
+  const center = box.getCenter(new THREE.Vector3());
+  const radius = box.getBoundingSphere(new THREE.Sphere()).radius || 50;
+  const fov = THREE.MathUtils.degToRad(camera.fov);
+  const fit = Math.min(fov, 2 * Math.atan(Math.tan(fov / 2) * camera.aspect));
+  const dist = radius / Math.sin(fit / 2) * 1.08;
+  const pos = center.clone().addScaledVector(dirWorld, dist);
+  camera.near = Math.max(dist / 1000, 0.01); camera.far = dist * 100; camera.updateProjectionMatrix();
+  if (!animate) { camera.position.copy(pos); controls.target.copy(center); controls.update(); return; }
+  tween(camera.position.clone(), controls.target.clone(), pos, center);
+}
+let tweenRaf = 0;
+function tween(p0, t0, p1, t1, ms = 380) {
+  cancelAnimationFrame(tweenRaf);
+  const start = performance.now();
+  const step = (now) => {
+    const k = Math.min(1, (now - start) / ms), e = 1 - Math.pow(1 - k, 3);
+    camera.position.lerpVectors(p0, p1, e); controls.target.lerpVectors(t0, t1, e); controls.update();
+    if (k < 1) tweenRaf = requestAnimationFrame(step);
+  };
+  tweenRaf = requestAnimationFrame(step);
+}
+function setView(name, animate = true) {
+  if (!state.model) return;
+  const box = new THREE.Box3().setFromObject(partsGroup);
+  if (name === 'fit') return frame(box, camera.position.clone().sub(controls.target).normalize(), animate);
+  frame(box, localDirToWorld(viewDirLocal(name)), animate);
+}
+document.querySelectorAll('[data-view]').forEach(b => b.onclick = () => setView(b.dataset.view));
+
+$('#xray').onclick = (e) => {
+  const on = e.currentTarget.classList.toggle('on');
+  partsGroup.traverse(o => { if (o.isMesh) { o.material.transparent = on; o.material.opacity = on ? 0.32 : 1; o.material.depthWrite = !on; o.material.needsUpdate = true; } });
+};
+$('#edges').onclick = (e) => {
+  const on = e.currentTarget.classList.toggle('on');
+  partsGroup.traverse(o => { if (o.userData.isEdges) o.visible = on; });
+};
+
+// ───────────────────────── Picking ─────────────────────────
+const ndc = new THREE.Vector2();
+function setRay(ev) {
+  const r = canvas.getBoundingClientRect();
+  ndc.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+}
+function visibleMeshes() {
+  const out = [];
+  partsGroup.traverseVisible(o => { if (o.isMesh) out.push(o); });
+  return out;
+}
+const invRoot = new THREE.Matrix4();
+function pickSurface(ev) {
+  setRay(ev);
+  const hit = raycaster.intersectObjects(visibleMeshes(), false)[0];
+  if (!hit) return null;
+  const nWorld = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
+  if (nWorld.dot(raycaster.ray.direction) > 0) nWorld.negate();
+  invRoot.copy(modelRoot.matrixWorld).invert();
+  return {
+    point: hit.point.clone().applyMatrix4(invRoot),
+    normal: nWorld.clone().transformDirection(invRoot).normalize(),
+    body: hit.object.userData.body,
+    world: hit.point.clone(),
+  };
+}
+function pickAnno(ev) {
+  setRay(ev);
+  raycaster.params.Line = { threshold: state.size * 0.004 };
+  const hits = raycaster.intersectObjects(annoGroup.children, true);
+  for (const h of hits) {
+    let o = h.object; while (o && !o.userData.annoId) o = o.parent;
+    if (o) return state.annos.find(a => a.id === o.userData.annoId);
+  }
+  return null;
+}
+
+// ───────────────────────── Markup objects ─────────────────────────
+function lineMat(color, width = 4, dashed = false) {
+  const m = new LineMaterial({ color, linewidth: width, worldUnits: false, dashed, dashSize: state.size * 0.01, gapSize: state.size * 0.006 });
+  const r = stage.getBoundingClientRect(); m.resolution.set(r.width, r.height);
+  lineMaterials.add(m);
+  return m;
+}
+function makeLine(points, color, width, dashed) {
+  const g = new LineGeometry();
+  g.setPositions(points.flatMap(p => [p.x, p.y, p.z]));
+  const l = new Line2(g, lineMat(color, width, dashed));
+  l.computeLineDistances();
+  return l;
+}
+function dot(point, color, r) {
+  const m = new THREE.Mesh(new THREE.SphereGeometry(r, 20, 14), new THREE.MeshBasicMaterial({ color }));
+  m.position.copy(point);
+  return m;
+}
+function arrowObj(a, b, color) {
+  const g = new THREE.Group();
+  const dir = b.clone().sub(a); const len = dir.length(); dir.normalize();
+  const head = Math.min(len * 0.35, state.size * 0.03), rad = state.size * 0.0035;
+  const mat = new THREE.MeshBasicMaterial({ color });
+  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(rad, rad, Math.max(len - head, 0.0001), 12), mat);
+  shaft.position.copy(a).addScaledVector(dir, (len - head) / 2);
+  shaft.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+  const cone = new THREE.Mesh(new THREE.ConeGeometry(rad * 3, head, 18), mat);
+  cone.position.copy(a).addScaledVector(dir, len - head / 2);
+  cone.quaternion.copy(shaft.quaternion);
+  g.add(shaft, cone, dot(a, color, rad * 1.6));
+  return g;
+}
+const off = (p, n, k = 1) => p.clone().addScaledVector(n, state.size * 0.0015 * k);
+
+function buildAnnoObject(a) {
+  const color = intentOf(a.intent).color;
+  let obj;
+  if (a.type === 'stroke') obj = makeLine(a.points.map((p, i) => off(p, a.normals[i])), color, 4);
+  else if (a.type === 'pin') {
+    obj = new THREE.Group();
+    const tip = off(a.points[0], a.normals[0], 6);
+    obj.add(makeLine([a.points[0], tip], color, 2), dot(tip, color, state.size * 0.006));
+  } else if (a.type === 'arrow') obj = arrowObj(off(a.points[0], a.normals[0]), a.points[1], color);
+  else if (a.type === 'measure') {
+    obj = new THREE.Group();
+    const p = [off(a.points[0], a.normals[0]), off(a.points[1], a.normals[1])];
+    obj.add(makeLine(p, color, 2.5, true), dot(p[0], color, state.size * 0.003), dot(p[1], color, state.size * 0.003));
+  }
+  obj.userData.annoId = a.id;
+  return obj;
+}
+function anchorOf(a) {
+  if (a.type === 'pin') return off(a.points[0], a.normals[0], 6);
+  if (a.type === 'arrow') return a.points[1].clone();
+  if (a.type === 'measure') return a.points[0].clone().add(a.points[1]).multiplyScalar(0.5);
+  return off(a.points[0], a.normals[0], 2);
+}
+function labelText(a, n) { return a.type === 'measure' ? `${n} · ${a.points[0].distanceTo(a.points[1]).toFixed(2)} mm` : String(n); }
+
+function attach(a) {
+  if (a.obj) { annoGroup.remove(a.obj); disposeObj(a.obj); }
+  a.obj = buildAnnoObject(a);
+  annoGroup.add(a.obj);
+  if (!a.label) {
+    const el = document.createElement('div');
+    el.className = 'badge'; el.style.pointerEvents = 'auto'; el.style.cursor = 'pointer';
+    el.onpointerdown = (e) => { e.stopPropagation(); select(a.id, true); };
+    a.label = new CSS2DObject(el);
+  }
+  a.label.position.copy(anchorOf(a));
+  annoGroup.add(a.label);
+}
+function disposeObj(o) {
+  o.traverse(c => { c.geometry?.dispose(); if (c.material) { lineMaterials.delete(c.material); c.material.dispose(); } });
+}
+function addAnno(a) {
+  a.id = state.nextId++;
+  a.note = a.note || '';
+  state.annos.push(a);
+  attach(a);
+  renderList();
+  select(a.id);
+  return a;
+}
+function removeAnno(a) {
+  annoGroup.remove(a.obj); disposeObj(a.obj);
+  annoGroup.remove(a.label); a.label.element.remove();
+  state.annos = state.annos.filter(x => x !== a);
+  if (state.selected === a.id) state.selected = null;
+  renderList();
+}
+function clearMarkup() {
+  [...state.annos].forEach(removeAnno);
+  cancelPendingMeasure();
+}
+
+// ───────────────────────── Side list ─────────────────────────
+const ICON_FOCUS = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M3 9V3h6M21 9V3h-6M3 15v6h6M21 15v6h-6"/></svg>';
+const ICON_DEL = '<svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></svg>';
+
+function renderList() {
+  const list = $('#markList'); list.innerHTML = '';
+  $('#markCount').textContent = state.annos.length;
+  $('#markEmpty').hidden = state.annos.length > 0;
+  state.annos.forEach((a, i) => {
+    const n = i + 1, it = intentOf(a.intent);
+    a.label.element.textContent = labelText(a, n);
+    a.label.element.style.setProperty('--c', it.color);
+    a.label.element.classList.toggle('sel', state.selected === a.id);
+    const li = document.createElement('li');
+    li.className = 'mark' + (state.selected === a.id ? ' sel' : '');
+    li.style.setProperty('--c', it.color);
+    li.dataset.id = a.id;
+    const meta = [it.label, a.body, a.type === 'arrow' ? `${a.points[0].distanceTo(a.points[1]).toFixed(1)} mm` : a.type === 'measure' ? `${a.points[0].distanceTo(a.points[1]).toFixed(2)} mm` : null].filter(Boolean).join(' · ');
+    li.innerHTML = `<div class="mark-top"><span class="badge" style="--c:${it.color}">${n}</span><span class="mark-type">${TYPE_LABEL[a.type]}</span><span class="mark-meta" title="${escapeHtml(meta)}">${escapeHtml(meta)}</span><span class="mark-actions"><button class="icon-btn" data-act="focus" title="Zoom to">${ICON_FOCUS}</button><button class="icon-btn" data-act="del" title="Delete">${ICON_DEL}</button></span></div><textarea rows="1" placeholder="${a.type === 'pin' ? 'What should change here?' : 'Add a note (optional)'}"></textarea>`;
+    const ta = li.querySelector('textarea');
+    ta.value = a.note;
+    ta.oninput = () => { a.note = ta.value; autosize(ta); };
+    ta.onfocus = () => select(a.id);
+    li.querySelector('[data-act=focus]').onclick = (e) => { e.stopPropagation(); select(a.id, true); };
+    li.querySelector('[data-act=del]').onclick = (e) => { e.stopPropagation(); removeAnno(a); };
+    li.onclick = (e) => { if (e.target.tagName !== 'TEXTAREA') select(a.id, true); };
+    list.append(li);
+    requestAnimationFrame(() => autosize(ta));
+  });
+}
+function autosize(ta) { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px'; }
+function escapeHtml(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+
+function select(id, focusCamera = false) {
+  state.selected = id;
+  document.querySelectorAll('.mark').forEach(li => li.classList.toggle('sel', Number(li.dataset.id) === id));
+  state.annos.forEach(a => a.label.element.classList.toggle('sel', a.id === id));
+  const a = state.annos.find(x => x.id === id);
+  if (!a) return;
+  document.querySelector(`.mark[data-id="${id}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  if (focusCamera) {
+    const box = new THREE.Box3().setFromObject(a.obj);
+    box.expandByScalar(state.size * 0.08);
+    const dir = camera.position.clone().sub(controls.target).normalize();
+    frame(box, dir);
+  }
+}
+$('#clearAll').onclick = () => { if (state.annos.length && confirm('Remove all markup?')) clearMarkup(); };
+
+// ───────────────────────── Tools ─────────────────────────
+function setTool(t) {
+  state.tool = t;
+  document.querySelectorAll('.tool').forEach(b => b.classList.toggle('active', b.dataset.tool === t));
+  stage.className = 'stage tool-' + t;
+  if (t !== 'measure') cancelPendingMeasure();
+  updateHint();
+}
+function updateHint() {
+  let h = state.model ? HINTS[state.tool] : '';
+  if (state.tool === 'measure' && state.pendingMeasure) h = 'Click the second point · Esc to cancel';
+  $('#hint').textContent = h;
+}
+document.querySelectorAll('.tool').forEach(b => b.onclick = () => setTool(b.dataset.tool));
+
+const sw = $('#swatches');
+INTENTS.forEach((it, i) => {
+  const b = document.createElement('button');
+  b.className = 'swatch' + (it.id === state.intent ? ' active' : '');
+  b.style.setProperty('--c', it.color);
+  b.title = `${it.label} (${i + 1}) — in select mode, recolours the selected mark`;
+  b.onclick = () => setIntent(it.id, true);
+  sw.append(b);
+});
+function setIntent(id, applyToSelected) {
+  state.intent = id;
+  [...sw.children].forEach((b, i) => b.classList.toggle('active', INTENTS[i].id === id));
+  // Recolour the selected mark only in select mode; while drawing, a colour is for the next mark.
+  const a = applyToSelected && state.tool === 'orbit' && state.annos.find(x => x.id === state.selected);
+  if (a) { a.intent = id; attach(a); renderList(); }
+}
+
+function cancelPendingMeasure() {
+  const p = state.pendingMeasure;
+  if (p) { annoGroup.remove(p.marker); disposeObj(p.marker); state.pendingMeasure = null; }
+  updateHint();
+}
+
+let drawing = null; // {type, anno-ish}
+let downAt = null;
+let focusNoteOnUp = null;
+
+stage.addEventListener('pointerdown', (ev) => {
+  if (ev.target.closest('.toolbar, .parts, .badge')) return;
+  downAt = { x: ev.clientX, y: ev.clientY };
+  if (ev.button !== 0 || !state.model || state.tool === 'orbit') return;
+
+  if (state.tool === 'erase') {
+    const a = pickAnno(ev);
+    if (a) { removeAnno(a); consume(ev); }
+    return;
+  }
+  const hit = pickSurface(ev);
+  if (!hit) return; // empty space: let the view orbit
+  consume(ev);
+  const intent = state.intent;
+
+  if (state.tool === 'pin') {
+    const a = addAnno({ type: 'pin', intent, body: hit.body, points: [hit.point], normals: [hit.normal] });
+    focusNoteOnUp = a.id; // focus after the click finishes, or the browser moves focus back
+  } else if (state.tool === 'measure') {
+    if (!state.pendingMeasure) {
+      const marker = dot(off(hit.point, hit.normal), intentOf(intent).color, state.size * 0.003);
+      annoGroup.add(marker);
+      state.pendingMeasure = { ...hit, marker };
+      updateHint();
+    } else {
+      const p = state.pendingMeasure;
+      cancelPendingMeasure();
+      addAnno({ type: 'measure', intent, body: p.body === hit.body ? hit.body : [p.body, hit.body].filter(Boolean).join(' → '), points: [p.point, hit.point], normals: [p.normal, hit.normal] });
+    }
+  } else if (state.tool === 'pen') {
+    drawing = { type: 'stroke', intent, body: hit.body, points: [hit.point], normals: [hit.normal], live: null };
+  } else if (state.tool === 'arrow') {
+    drawing = { type: 'arrow', intent, body: hit.body, start: hit, end: null, live: null,
+      plane: new THREE.Plane().setFromNormalAndCoplanarPoint(camera.getWorldDirection(new THREE.Vector3()).negate(), hit.world) };
+  }
+}, true);
+
+function consume(ev) {
+  ev.stopPropagation(); ev.preventDefault();
+  controls.enabled = false;
+  try { canvas.setPointerCapture(ev.pointerId); } catch { /* pen/touch edge cases */ }
+}
+
+window.addEventListener('pointermove', (ev) => {
+  if (!drawing) return;
+  const color = intentOf(drawing.intent).color;
+  if (drawing.type === 'stroke') {
+    const hit = pickSurface(ev);
+    if (!hit) return;
+    const last = drawing.points[drawing.points.length - 1];
+    if (last.distanceTo(hit.point) < state.size * 0.002) return;
+    drawing.points.push(hit.point); drawing.normals.push(hit.normal);
+    if (drawing.live) { annoGroup.remove(drawing.live); disposeObj(drawing.live); }
+    drawing.live = makeLine(drawing.points.map((p, i) => off(p, drawing.normals[i])), color, 4);
+    annoGroup.add(drawing.live);
+  } else if (drawing.type === 'arrow') {
+    setRay(ev);
+    const w = new THREE.Vector3();
+    if (!raycaster.ray.intersectPlane(drawing.plane, w)) return;
+    drawing.end = w.applyMatrix4(invRoot.copy(modelRoot.matrixWorld).invert());
+    if (drawing.live) { annoGroup.remove(drawing.live); disposeObj(drawing.live); }
+    if (drawing.end.distanceTo(drawing.start.point) > state.size * 0.01) {
+      drawing.live = arrowObj(off(drawing.start.point, drawing.start.normal), drawing.end, color);
+      annoGroup.add(drawing.live);
+    } else drawing.live = null;
+  }
+});
+
+window.addEventListener('pointerup', (ev) => {
+  const moved = downAt ? Math.hypot(ev.clientX - downAt.x, ev.clientY - downAt.y) : 99;
+  if (drawing) {
+    const d = drawing; drawing = null;
+    if (d.live) { annoGroup.remove(d.live); disposeObj(d.live); }
+    if (d.type === 'stroke' && d.points.length >= 2) addAnno({ type: 'stroke', intent: d.intent, body: d.body, points: d.points, normals: d.normals });
+    else if (d.type === 'stroke') addAnno({ type: 'pin', intent: d.intent, body: d.body, points: d.points, normals: d.normals });
+    else if (d.type === 'arrow') {
+      let end = d.end;
+      if (!end || end.distanceTo(d.start.point) < state.size * 0.01) end = d.start.point.clone().addScaledVector(d.start.normal, state.size * 0.08);
+      addAnno({ type: 'arrow', intent: d.intent, body: d.body, points: [d.start.point, end], normals: [d.start.normal, d.start.normal] });
+    }
+  } else if (state.tool === 'orbit' && ev.button === 0 && moved < 4 && ev.target === canvas) {
+    const a = pickAnno(ev);
+    select(a ? a.id : null);
+  }
+  controls.enabled = true;
+  downAt = null;
+  if (focusNoteOnUp) {
+    const id = focusNoteOnUp; focusNoteOnUp = null;
+    document.querySelector(`.mark[data-id="${id}"] textarea`)?.focus();
+  }
+});
+
+// ───────────────────────── Keyboard ─────────────────────────
+window.addEventListener('keydown', (ev) => {
+  const typing = /^(TEXTAREA|INPUT|SELECT)$/.test(document.activeElement?.tagName);
+  if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); send(); return; }
+  if (typing) { if (ev.key === 'Escape') document.activeElement.blur(); return; }
+  const k = ev.key.toLowerCase();
+  if ((ev.ctrlKey || ev.metaKey) && k === 'z') { ev.preventDefault(); const a = state.annos.at(-1); if (a) removeAnno(a); return; }
+  if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+  const map = { v: 'orbit', p: 'pen', n: 'pin', a: 'arrow', m: 'measure', e: 'erase' };
+  if (map[k]) setTool(map[k]);
+  else if ('1234'.includes(k) && k) setIntent(INTENTS[Number(k) - 1].id, true);
+  else if (k === 'f') setView('fit');
+  else if (k === 'x') $('#xray').click();
+  else if (k === 'escape') { cancelPendingMeasure(); select(null); }
+  else if ((k === 'delete' || k === 'backspace') && state.selected) { const a = state.annos.find(x => x.id === state.selected); if (a) removeAnno(a); }
+});
+
+// ───────────────────────── Render loop ─────────────────────────
+let lastOcclusion = 0;
+function loop(now) {
+  requestAnimationFrame(loop);
+  controls.update();
+  renderer.render(scene, camera);
+  labelRenderer.render(scene, camera);
+  if (now - lastOcclusion > 120) { lastOcclusion = now; updateOcclusion(); }
+}
+requestAnimationFrame(loop);
+
+const occRay = new THREE.Raycaster(); occRay.firstHitOnly = true;
+function updateOcclusion() {
+  if (!state.annos.length) return;
+  const meshes = visibleMeshes();
+  for (const a of state.annos) {
+    const p = a.label.getWorldPosition(new THREE.Vector3());
+    const dir = p.clone().sub(camera.position); const dist = dir.length(); dir.normalize();
+    occRay.set(camera.position, dir); occRay.far = dist - state.size * 0.004;
+    const hidden = occRay.intersectObjects(meshes, false).length > 0;
+    a.label.element.style.opacity = hidden ? '0.35' : '1';
+  }
+}
+
+// ───────────────────────── Capture & send ─────────────────────────
+const r3 = (v) => [v.x, v.y, v.z].map(n => Math.round(n * 1000) / 1000);
+function decimate(arr, max) { if (arr.length <= max) return arr; const out = []; for (let i = 0; i < max; i++) out.push(arr[Math.round(i * (arr.length - 1) / (max - 1))]); return out; }
+
+function serialize() {
+  return state.annos.map((a, i) => {
+    const it = intentOf(a.intent);
+    const base = { n: i + 1, type: a.type, intent: it.label.toLowerCase(), color: it.color, note: a.note.trim(), body: a.body || null };
+    if (a.type === 'pin') return { ...base, point: r3(a.points[0]), normal: r3(a.normals[0]) };
+    if (a.type === 'measure') return { ...base, points: a.points.map(r3), length: a.points[0].distanceTo(a.points[1]) };
+    if (a.type === 'arrow') {
+      const d = a.points[1].clone().sub(a.points[0]);
+      return { ...base, points: a.points.map(r3), length: d.length(), direction: r3(d.normalize()), startNormal: r3(a.normals[0]) };
+    }
+    const box = new THREE.Box3().setFromPoints(a.points);
+    const c = a.points.reduce((s, p) => s.add(p), new THREE.Vector3()).divideScalar(a.points.length);
+    const n = a.normals.reduce((s, p) => s.add(p), new THREE.Vector3()).normalize();
+    return { ...base, points: decimate(a.points, 80).map(r3), centroid: r3(c), bbox: { min: r3(box.min), max: r3(box.max) }, normal: r3(n), length: a.points.reduce((s, p, j) => j ? s + p.distanceTo(a.points[j - 1]) : 0, 0) };
+  });
+}
+
+function composite() {
+  const src = renderer.domElement;
+  const s = Math.min(1, 1400 / src.width);
+  const c = document.createElement('canvas');
+  c.width = Math.round(src.width * s); c.height = Math.round(src.height * s);
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = getComputedStyle(stage).backgroundColor || '#eceae6';
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.drawImage(src, 0, 0, c.width, c.height);
+  const R = Math.max(11, c.width / 90);
+  state.annos.forEach((a, i) => {
+    const p = a.label.getWorldPosition(new THREE.Vector3()).project(camera);
+    if (p.z > 1) return;
+    const x = (p.x + 1) / 2 * c.width, y = (1 - p.y) / 2 * c.height - R * 1.2;
+    const text = labelText(a, i + 1);
+    ctx.font = `700 ${Math.round(R * 1.05)}px system-ui, sans-serif`;
+    const w = Math.max(R * 2, ctx.measureText(text).width + R);
+    ctx.fillStyle = '#fff'; roundRect(ctx, x - w / 2 - 2, y - R - 2, w + 4, R * 2 + 4, R + 2); ctx.fill();
+    ctx.fillStyle = intentOf(a.intent).color; roundRect(ctx, x - w / 2, y - R, w, R * 2, R); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(text, x, y + 1);
+  });
+  return c.toDataURL('image/jpeg', 0.86);
+}
+function roundRect(ctx, x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); }
+
+function captureViews() {
+  const saved = { p: camera.position.clone(), t: controls.target.clone(), near: camera.near, far: camera.far };
+  cancelAnimationFrame(tweenRaf);
+  const shots = [];
+  const shoot = (name, caption) => { controls.update(); renderer.render(scene, camera); shots.push({ name, caption, dataUrl: composite() }); };
+  shoot('view-current', 'Exactly what the user was looking at when they pressed Send.');
+  const modelBox = new THREE.Box3().setFromObject(partsGroup);
+  if (state.annos.length) {
+    const box = new THREE.Box3(); state.annos.forEach(a => box.expandByObject(a.obj));
+    if (box.getSize(tmpV).length() < modelBox.getSize(new THREE.Vector3()).length() * 0.6) {
+      box.expandByScalar(state.size * 0.05);
+      frame(box, saved.p.clone().sub(saved.t).normalize(), false);
+      shoot('view-closeup', 'Zoomed in on the marked area from the same direction.');
+    }
+    // Overview from the side the marks face.
+    const n = new THREE.Vector3();
+    state.annos.forEach(a => a.normals.forEach(v => n.add(localDirToWorld(v))));
+    if (n.lengthSq() < 1e-6) n.copy(localDirToWorld(viewDirLocal('iso')));
+    n.normalize().add(new THREE.Vector3(0, 0.45, 0)).add(saved.p.clone().sub(saved.t).normalize().multiplyScalar(0.3)).normalize();
+    frame(modelBox, n, false);
+    shoot('view-overview', 'Whole model, seen from the side the marks are on.');
+  }
+  camera.position.copy(saved.p); controls.target.copy(saved.t); camera.near = saved.near; camera.far = saved.far;
+  camera.updateProjectionMatrix(); controls.update(); renderer.render(scene, camera);
+  return shots;
+}
+
+async function send() {
+  const message = $('#message').value.trim();
+  const target = state.target;
+  if (!target) return toast('No Claude session is connected. Start Claude Code with CAD Sketch enabled.');
+  if (!message && !state.annos.length) return toast('Draw something or write a message first.');
+  const btn = $('#sendBtn'); btn.disabled = true;
+  try {
+    const invR = invRoot.copy(modelRoot.matrixWorld).invert();
+    const payload = {
+      target, message,
+      model: state.model && { id: state.model.id, title: state.model.title, up: state.model.up || 'z', units: 'mm', parts: state.model.parts.map(p => p.name) },
+      camera: { position: r3(camera.position.clone().applyMatrix4(invR)), target: r3(controls.target.clone().applyMatrix4(invR)) },
+      annotations: serialize(),
+      images: state.model ? captureViews() : [],
+    };
+    const r = await fetch('/api/submit', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
+    const j = await r.json();
+    if (r.status === 409) { await refreshState(); throw new Error('that session disconnected. Pick a session in "Send to" and press Send again.'); }
+    if (!r.ok) throw new Error(j.error || r.statusText);
+    $('#message').value = '';
+    const name = state.sessions.find(s => s.id === target)?.name || 'Claude';
+    toast(j.delivered ? `Sent to ${name} — Claude is reading it` : `Sent to ${name}. It's waiting in that session — tell Claude "check my sketch".`, 6000);
+  } catch (err) { toast(`Send failed: ${err.message}`); }
+  finally { btn.disabled = false; }
+}
+$('#composer').onsubmit = (e) => { e.preventDefault(); send(); };
+
+// ───────────────────────── Hub connection ─────────────────────────
+function renderSessions(sessions, preferred) {
+  state.sessions = sessions;
+  const sel = $('#sessionSelect');
+  const saved = localStorage.getItem('cadsketch.target');
+  const ids = sessions.map(s => s.id);
+  let t = [state.target, preferred, saved].find(id => id && ids.includes(id)) || ids[0] || null;
+  if (preferred && ids.includes(preferred) && preferred !== state.target && state._lastPreferred !== preferred) { t = preferred; state._lastPreferred = preferred; }
+  state.target = t;
+  // The session that opened the current model goes first, starred.
+  const owner = state.model?.sessionId;
+  const ordered = [...sessions].sort((a, b) => (b.id === owner) - (a.id === owner));
+  sel.innerHTML = sessions.length ? ordered.map(s => `<option value="${s.id}" ${s.id === t ? 'selected' : ''}>${s.id === owner ? '★ ' : ''}${escapeHtml(s.name)}${s.id === owner ? ' — opened this model' : ''}${s.waiting ? ' · listening' : ''}</option>`).join('') : '<option value="">No Claude session connected</option>';
+  const ownerS = sessions.find(s => s.id === owner);
+  const from = $('#modelFrom');
+  from.textContent = !state.model || state.model.id?.startsWith?.('local-') ? '' : ownerS ? `from ★ ${ownerS.name}` : 'from a session that has closed';
+  from.title = from.textContent;
+  sel.disabled = !sessions.length;
+  const cur = sessions.find(s => s.id === t);
+  const dotEl = $('#statusDot');
+  dotEl.className = 'dot' + (cur?.waiting ? ' listening' : cur ? ' online' : '');
+  dotEl.title = cur?.waiting ? 'Claude is waiting for your markup' : cur ? 'Connected' : 'No session';
+  $('#sendInfo').textContent = cur?.waiting ? 'Claude is listening · Ctrl+Enter' : 'Ctrl+Enter to send';
+}
+$('#sessionSelect').onchange = (e) => { state.target = e.target.value; localStorage.setItem('cadsketch.target', state.target); refreshState(); };
+
+function renderThread(messages) {
+  const th = $('#thread'); th.innerHTML = '';
+  messages.slice(-30).forEach(addMessage);
+}
+function addMessage(m) {
+  const th = $('#thread');
+  const d = document.createElement('div');
+  d.className = 'msg ' + m.from;
+  const who = m.from === 'claude' ? `Claude${m.sessionName ? ' · ' + m.sessionName : ''}` : `You${m.count ? ` · ${m.count} mark${m.count > 1 ? 's' : ''}` : ''}`;
+  d.innerHTML = `<span class="who">${escapeHtml(who)}</span>`;
+  d.append(document.createTextNode(m.text || (m.from === 'you' ? '(markup only)' : '')));
+  th.append(d);
+  th.scrollTop = th.scrollHeight;
+}
+
+let lastModelId = null;
+async function refreshState(first = false) {
+  try {
+    const s = await (await fetch('/api/state')).json();
+    renderSessions(s.sessions, s.model?.sessionId);
+    if (first) renderThread(s.messages);
+    if (s.model && s.model.id !== lastModelId) { lastModelId = s.model.id; showModel(s.model); }
+  } catch { renderSessions([], null); }
+}
+
+function connect() {
+  const es = new EventSource('/events');
+  es.addEventListener('hello', () => refreshState(true));
+  es.addEventListener('state', () => refreshState());
+  es.addEventListener('model', (e) => { const m = JSON.parse(e.data); lastModelId = m.id; state._lastPreferred = null; showModel(m); refreshState(); });
+  es.addEventListener('message', (e) => { const m = JSON.parse(e.data); addMessage(m); if (m.from === 'claude') toast('New message from Claude'); });
+  es.onerror = () => renderSessions([], null);
+}
+connect();
+setInterval(() => refreshState(), 20000);
+
+// ───────────────────────── Drag & drop ─────────────────────────
+const drop = $('#drop');
+stage.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('show'); });
+stage.addEventListener('dragleave', (e) => { if (e.target === drop) drop.classList.remove('show'); });
+stage.addEventListener('drop', async (e) => {
+  e.preventDefault(); drop.classList.remove('show');
+  const files = [...e.dataTransfer.files].filter(f => /\.(stl|obj|glb|gltf|3mf)$/i.test(f.name));
+  if (!files.length) return toast('Drop STL, OBJ, GLB or 3MF files');
+  const parts = await Promise.all(files.map(async f => ({ name: f.name.replace(/\.[^.]+$/, ''), format: f.name.split('.').pop().toLowerCase(), buffer: await f.arrayBuffer() })));
+  lastModelId = 'local-' + Date.now();
+  showModel({ id: lastModelId, title: files.length === 1 ? files[0].name : `${files.length} files`, up: 'z', units: 'mm', parts });
+});
+
+// ───────────────────────── Toast ─────────────────────────
+let toastTimer;
+function toast(text, ms = 2600) {
+  const t = $('#toast'); t.textContent = text; t.classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), ms);
+}
+
+setTool('orbit');
+renderList();
+window.__cadsketch = { state, setView, send, camera, controls, scene }; // for debugging
