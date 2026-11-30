@@ -73,10 +73,10 @@ const controls = new CadControls(camera, canvas, { pick: (x, y) => pickWorldAt(x
 const prefs = loadPrefs();
 controls.scheme = prefs.scheme; controls.reverseWheel = prefs.reverseWheel;
 function loadPrefs() {
-  try { return { scheme: 'solidworks', reverseWheel: false, ...JSON.parse(localStorage.getItem('cadsketch.prefs') || '{}') }; }
+  try { return { scheme: 'solidworks', reverseWheel: false, ...JSON.parse((localStorage.getItem('cadmarkup.prefs') ?? localStorage.getItem('cadsketch.prefs')) || '{}') }; }
   catch { return { scheme: 'solidworks', reverseWheel: false }; }
 }
-function savePrefs() { try { localStorage.setItem('cadsketch.prefs', JSON.stringify(prefs)); } catch { /* private mode */ } }
+function savePrefs() { try { localStorage.setItem('cadmarkup.prefs', JSON.stringify(prefs)); } catch { /* private mode */ } }
 // rotation-centre marker (SolidWorks shows one while you rotate)
 const pivotMarker = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), new THREE.MeshBasicMaterial({ color: 0xd9774b, depthTest: false, transparent: true, opacity: 0.85 }));
 pivotMarker.renderOrder = 999; pivotMarker.visible = false; scene.add(pivotMarker);
@@ -754,7 +754,7 @@ function captureViews() {
 async function send() {
   const message = $('#message').value.trim();
   const target = state.target;
-  if (!target) return toast('No Claude session is connected. Start Claude Code with CAD Sketch enabled.');
+  if (!target) return toast('No Claude session is connected. Start Claude Code with CAD Markup enabled.');
   if (!message && !state.annos.length) return toast('Draw something or write a message first.');
   features?.finishSketch();   // a sketch still open counts as part of the markup
   const btn = $('#sendBtn'); btn.disabled = true;
@@ -785,16 +785,16 @@ $('#composer').onsubmit = (e) => { e.preventDefault(); send(); };
 // The hub embeds a random token in index.html (other sites can't read it) and wants
 // it on every API call. A new hub (after a takeover) has a new token: fetch it again
 // from the page instead of reloading, so unsent markup survives.
-let hubToken = document.querySelector('meta[name="cad-sketch-token"]')?.content || '';
+let hubToken = document.querySelector('meta[name="cad-markup-token"]')?.content || '';
 async function refreshToken() {
   try {
     const html = await (await fetch('/', { cache: 'no-store' })).text();
-    const m = /name="cad-sketch-token" content="([0-9a-f]+)"/.exec(html);
+    const m = /name="cad-markup-token" content="([0-9a-f]+)"/.exec(html);
     if (m) hubToken = m[1];
   } catch { /* hub down: retried later */ }
 }
 async function hubFetch(url, opts = {}, retry = true) {
-  const r = await fetch(url, { ...opts, headers: { ...(opts.headers || {}), 'x-cad-sketch-token': hubToken } });
+  const r = await fetch(url, { ...opts, headers: { ...(opts.headers || {}), 'x-cad-markup-token': hubToken } });
   if (r.status === 403 && retry) { await refreshToken(); return hubFetch(url, opts, false); }
   return r;
 }
@@ -802,7 +802,7 @@ async function hubFetch(url, opts = {}, retry = true) {
 function renderSessions(sessions, preferred) {
   state.sessions = sessions;
   const sel = $('#sessionSelect');
-  const saved = localStorage.getItem('cadsketch.target');
+  const saved = (localStorage.getItem('cadmarkup.target') ?? localStorage.getItem('cadsketch.target'));
   const ids = sessions.map(s => s.id);
   let t = [state.target, preferred, saved].find(id => id && ids.includes(id)) || ids[0] || null;
   if (preferred && ids.includes(preferred) && preferred !== state.target && state._lastPreferred !== preferred) { t = preferred; state._lastPreferred = preferred; }
@@ -822,7 +822,7 @@ function renderSessions(sessions, preferred) {
   dotEl.title = cur?.waiting ? 'Claude is waiting for your markup' : cur ? 'Connected' : 'No session';
   $('#sendInfo').textContent = cur?.waiting ? 'Claude is listening · Ctrl+Enter' : 'Ctrl+Enter to send';
 }
-$('#sessionSelect').onchange = (e) => { state.target = e.target.value; localStorage.setItem('cadsketch.target', state.target); refreshState(); };
+$('#sessionSelect').onchange = (e) => { state.target = e.target.value; localStorage.setItem('cadmarkup.target', state.target); refreshState(); };
 
 function renderThread(messages) {
   const th = $('#thread'); th.innerHTML = '';
@@ -893,4 +893,4 @@ features = initFeatures({
 renderer.localClippingEnabled = true;
 setTool('orbit');
 renderList();
-window.__cadsketch = { state, setView, send, camera, controls, scene, get features() { return features; } }; // for debugging
+window.__cadmarkup = { state, setView, send, camera, controls, scene, get features() { return features; } }; // for debugging

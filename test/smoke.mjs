@@ -14,7 +14,7 @@ const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const PORT = Number(process.env.SMOKE_PORT || 4399);
 const BASE = `http://127.0.0.1:${PORT}`;
 const ORIGIN = BASE;
-const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'cad-sketch-smoke-'));
+const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'cad-markup-smoke-'));
 const TOKEN_FILE = path.join(DATA, `hub-${PORT}.token`);
 
 const results = [];
@@ -35,8 +35,11 @@ const F = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
 fs.writeFileSync(stl, `solid t\n${F.map(f => `facet normal 0 0 0\nouter loop\n${f.map(i => `vertex ${V[i].join(' ')}`).join('\n')}\nendloop\nendfacet`).join('\n')}\nendsolid t\n`);
 
 // Session ids outside the Claude desktop app come from parent pid + folder, so give each its own folder.
-function bridge(name, cwd) {
-  const env = { ...process.env, CAD_SKETCH_PORT: String(PORT), CAD_SKETCH_DATA: DATA, CAD_SKETCH_NO_BROWSER: '1', CAD_SKETCH_SESSION_NAME: name };
+// legacy: configure it with the CAD_SKETCH_* names from before the rename, which must still work.
+function bridge(name, cwd, { legacy = false } = {}) {
+  const P = legacy ? 'CAD_SKETCH_' : 'CAD_MARKUP_';
+  const env = { ...process.env, [P + 'PORT']: String(PORT), [P + 'DATA']: DATA, [P + 'NO_BROWSER']: '1', [P + 'SESSION_NAME']: name };
+  for (const k of Object.keys(env)) if (/^CAD_(MARKUP|SKETCH)_/.test(k) && !k.startsWith(P)) delete env[k];
   delete env.CLAUDE_CODE_HOST_SESSION_ID;   // behave like a plain client
   const transport = new StdioClientTransport({ command: process.execPath, args: [path.join(ROOT, 'server.mjs')], env, stderr: 'pipe', cwd });
   const client = new Client({ name: `smoke-${name}`, version: '0' });
@@ -46,12 +49,12 @@ const text = (r) => r.content.filter(c => c.type === 'text').map(c => c.text).jo
 const token = () => fs.readFileSync(TOKEN_FILE, 'utf8').trim();
 const req = (p, { token: t, origin, method = 'GET', body } = {}) => fetch(BASE + p, {
   method, body: body && JSON.stringify(body),
-  headers: { ...(t ? { 'x-cad-sketch-token': t } : {}), ...(origin ? { origin } : {}), ...(body ? { 'content-type': 'application/json' } : {}) },
+  headers: { ...(t ? { 'x-cad-markup-token': t } : {}), ...(origin ? { origin } : {}), ...(body ? { 'content-type': 'application/json' } : {}) },
 });
 
 // Two sessions, like two Claude Code windows.
 const A = bridge('Session A', os.tmpdir());
-const B = bridge('Session B', DATA);
+const B = bridge('Session B', DATA, { legacy: true });
 
 let sidA;
 try {
@@ -101,8 +104,13 @@ try {
 
   await step('a foreign Host header gets 403 (DNS rebinding)', async () => {
     const http = await import('node:http');
-    const status = await new Promise((res, rej) => http.get({ host: '127.0.0.1', port: PORT, path: '/api/state', headers: { host: 'evil.example', 'x-cad-sketch-token': token() } }, r => { r.resume(); res(r.statusCode); }).on('error', rej));
+    const status = await new Promise((res, rej) => http.get({ host: '127.0.0.1', port: PORT, path: '/api/state', headers: { host: 'evil.example', 'x-cad-markup-token': token() } }, r => { r.resume(); res(r.statusCode); }).on('error', rej));
     assert.equal(status, 403);
+  });
+
+  await step('the token header from before the rename is still accepted', async () => {
+    const r = await fetch(BASE + '/api/state', { headers: { 'x-cad-sketch-token': token() } });
+    assert.equal(r.status, 200);
   });
 
   await step('/api/show refuses non-model files', async () => {

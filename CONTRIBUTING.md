@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for helping. CAD Sketch is small, so the rules are few, and they apply to everyone,
+Thanks for helping. CAD Markup is small, so the rules are few, and they apply to everyone,
 maintainers and AI agents included.
 
 ## The rules
@@ -12,7 +12,7 @@ maintainers and AI agents included.
 3. **Whoever opens a PR doesn't merge it.** Another person reviews and merges. If you're the
    only one around, wait.
 4. **No force-push to `main`.** Rewriting your own branch before review is fine.
-5. **Never commit `data/`** (or anything from `~/.cad-sketch/`). It holds people's CAD models,
+5. **Never commit `data/`** (or anything from `~/.cad-markup/`). It holds people's CAD models,
    screenshots and the hub token. It is git-ignored; keep it that way, and don't add test models
    from real projects.
 6. **Small commits.** One idea per commit, with a message that says why. Easier to review, easier

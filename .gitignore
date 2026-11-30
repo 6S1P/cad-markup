@@ -3,3 +3,6 @@ node_modules/
 data/
 *.log
 .DS_Store
+# local agent settings and worktrees
+.claude/settings.local.json
+.claude/worktrees/
