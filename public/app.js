@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { CadControls } from './cadcontrols.js';
 import { initFeatures } from './features.js';
+import { initSketchbook } from './sketchbook.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -291,6 +292,7 @@ function visibleMeshes() {
 }
 const invRoot = new THREE.Matrix4();
 let features = null;   // planes / section view / sketching (features.js), set up below
+let book = null;       // the 2D sketchbook (sketchbook.js), set up below
 /** First model hit along the current ray that isn't cut away by the section view. */
 function firstVisibleHit() {
   const clip = features?.clipPlane();
@@ -513,6 +515,7 @@ function setIntent(id, applyToSelected) {
   // Recolour the selected mark only in select mode; while drawing, a colour is for the next mark.
   const a = applyToSelected && state.tool === 'orbit' && state.annos.find(x => x.id === state.selected);
   if (a) { a.intent = id; attach(a); renderList(); }
+  book?.syncIntent();
 }
 
 function cancelPendingMeasure() {
@@ -526,6 +529,7 @@ let downAt = null;
 let focusNoteOnUp = null;
 
 stage.addEventListener('pointerdown', (ev) => {
+  if (book?.active) return;   // the sketchbook handles its own pointer
   if (ev.target.closest('.toolbar, .parts, .badge, .panel, .confirm-corner')) return;
   downAt = { x: ev.clientX, y: ev.clientY };
   if (features?.onPointerDown(ev)) { consume(ev); return; }   // sketch mode / picking a face for a plane
@@ -626,6 +630,11 @@ window.addEventListener('keydown', (ev) => {
   const typing = /^(TEXTAREA|INPUT|SELECT)$/.test(document.activeElement?.tagName);
   if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); send(); return; }
   if (typing) { if (ev.key === 'Escape') document.activeElement.blur(); return; }
+  if (book?.active) {
+    if (book.onKeyDown(ev)) ev.preventDefault();
+    else if (/^[1-4]$/.test(ev.key) && !ev.ctrlKey && !ev.metaKey && !ev.altKey) setIntent(INTENTS[Number(ev.key) - 1].id, false);
+    return;
+  }
   if (features?.onKeyDown(ev)) { ev.preventDefault(); return; }
   const k = ev.key.toLowerCase();
   if ((ev.ctrlKey || ev.metaKey) && k === 'z') { ev.preventDefault(); const a = state.annos.at(-1); if (a) removeAnno(a); return; }
@@ -755,7 +764,7 @@ async function send() {
   const message = $('#message').value.trim();
   const target = state.target;
   if (!target) return toast('No agent session is connected. Start Claude Code or Codex with CAD Markup set up, then ask it to show your model.');
-  if (!message && !state.annos.length) return toast('Draw something or write a message first.');
+  if (!message && !state.annos.length && !book?.hasContent()) return toast('Draw something or write a message first.');
   features?.finishSketch();   // a sketch still open counts as part of the markup
   const btn = $('#sendBtn'); btn.disabled = true;
   try {
@@ -767,7 +776,9 @@ async function send() {
       annotations: serialize(),
       planes: features?.serializePlanes() || [],
       section: features?.serializeSection() || null,
-      images: state.model ? captureViews() : [],
+      sheets: book?.serialize() || [],
+      // model screenshots unless the send is only about sketchbook sheets
+      images: [...(state.model && (state.annos.length || !book?.hasContent()) ? captureViews() : []), ...(book?.captureImages() || [])],
     };
     const r = await hubFetch('/api/submit', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
     const j = await r.json();
@@ -873,6 +884,7 @@ stage.addEventListener('drop', async (e) => {
   const files = [...e.dataTransfer.files].filter(f => /\.(stl|obj|glb|gltf|3mf)$/i.test(f.name));
   if (!files.length) return toast('Drop STL, OBJ, GLB or 3MF files');
   const parts = await Promise.all(files.map(async f => ({ name: f.name.replace(/\.[^.]+$/, ''), format: f.name.split('.').pop().toLowerCase(), buffer: await f.arrayBuffer() })));
+  book?.setMode('model');
   lastModelId = 'local-' + Date.now();
   showModel({ id: lastModelId, title: files.length === 1 ? files[0].name : `${files.length} files`, up: 'z', units: 'mm', parts });
 });
@@ -890,7 +902,8 @@ features = initFeatures({
   visibleMeshes, pickSurface, setRay, raycaster, escapeHtml, setTool, updateHint, r3, decimate,
   CSS2DObject,
 });
+book = initSketchbook({ state, INTENTS, intentOf, setIntent, toast, prefs, decimate });
 renderer.localClippingEnabled = true;
 setTool('orbit');
 renderList();
-window.__cadmarkup = { state, setView, send, camera, controls, scene, get features() { return features; } }; // for debugging
+window.__cadmarkup = { state, setView, send, camera, controls, scene, get features() { return features; }, get book() { return book; } }; // for debugging
