@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// CAD Sketch â€” MCP bridge + local hub.
+// CAD Sketch — MCP bridge + local hub.
 //
 // Every Claude Code session that has this MCP server configured spawns one copy
 // of this process (stdio). The first copy also becomes the "hub": a tiny HTTP
@@ -14,7 +14,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -24,12 +24,16 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.CAD_SKETCH_PORT || 4317);
 const HOST = '127.0.0.1';
 const BASE = `http://${HOST}:${PORT}`;
-const DATA = process.env.CAD_SKETCH_DATA || path.join(__dirname, 'data');
+// Run from a clone: data/ next to this file. Run via npx (inside node_modules): ~/.cad-sketch.
+const DATA = process.env.CAD_SKETCH_DATA || (__dirname.split(path.sep).includes('node_modules') ? path.join(os.homedir(), '.cad-sketch') : path.join(__dirname, 'data'));
 const PUBLIC = path.join(__dirname, 'public');
+const TOKEN_FILE = path.join(DATA, `hub-${PORT}.token`);
+const ALLOWED_ORIGINS = new Set([`http://127.0.0.1:${PORT}`, `http://localhost:${PORT}`]);
+const MODEL_EXTS = ['.stl', '.obj', '.glb', '.gltf', '.3mf'];
 const APP_ID = 'cad-sketch';
 const log = (...a) => console.error('[cad-sketch]', ...a); // never stdout (MCP uses it)
 
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ Hub â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ───────────────────────────── Hub ─────────────────────────────
 
 const hub = {
   sessions: new Map(),   // id -> {id, name, cwd, lastSeen, waiting}
@@ -115,6 +119,45 @@ async function pruneDir(dir, keep) {
   } catch { /* nothing to prune */ }
 }
 
+// Dependencies may sit in this package's node_modules (clone) or be hoisted next to it (npx).
+function pkgDir(name) {
+  for (let d = __dirname; ; d = path.dirname(d)) {
+    const c = path.join(d, 'node_modules', name);
+    if (fs.existsSync(path.join(c, 'package.json'))) return c;
+    if (path.dirname(d) === d) return path.join(__dirname, 'node_modules', name);
+  }
+}
+const VENDOR = { three: pkgDir('three'), bvh: pkgDir('three-mesh-bvh') };
+
+// ── Access control ──
+// The hub listens on 127.0.0.1, but any web page open in the user's browser can still
+// send requests to it. So every API call must carry a random token that changes with
+// each hub start: bridges read it from a file only this user can read, the app gets it
+// embedded in index.html (which other origins cannot read), and requests a browser
+// marks as coming from another origin are refused outright.
+let hubToken = null;
+
+function writeTokenFile(token) {
+  fs.mkdirSync(DATA, { recursive: true, mode: 0o700 });
+  const tmp = `${TOKEN_FILE}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, token, { mode: 0o600 });
+  if (process.platform === 'win32') {
+    // POSIX modes mean little on Windows: drop inherited ACLs, grant only this user.
+    try { spawnSync('icacls', [tmp, '/inheritance:r', '/grant:r', `${os.userInfo().username}:F`], { stdio: 'ignore', windowsHide: true }); } catch { /* best effort */ }
+  }
+  fs.renameSync(tmp, TOKEN_FILE);
+}
+
+function readToken() {
+  if (hubToken) return hubToken;
+  try { return fs.readFileSync(TOKEN_FILE, 'utf8').trim(); } catch { return ''; }
+}
+
+function tokenOk(given) {
+  if (!hubToken || typeof given !== 'string' || given.length !== hubToken.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(given), Buffer.from(hubToken));
+}
+
 function safeJoin(root, rel) {
   const p = path.normalize(path.join(root, rel));
   return p.startsWith(root) ? p : null;
@@ -129,17 +172,34 @@ async function serveFile(res, file) {
   } catch { res.writeHead(404); res.end('not found'); }
 }
 
+function forbid(res, why) {
+  res.writeHead(403, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+  res.end(JSON.stringify({ error: `forbidden: ${why}` }));
+}
+
+async function serveIndex(res) {
+  const html = (await fsp.readFile(path.join(PUBLIC, 'index.html'), 'utf8')).replace('{{CAD_SKETCH_TOKEN}}', hubToken);
+  res.writeHead(200, { 'content-type': MIME['.html'], 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
+  res.end(html);
+}
+
 async function handle(req, res) {
   const url = new URL(req.url, BASE);
   const p = url.pathname;
 
-  // Only accept requests from this machine's app/bridges (Host header check
-  // blocks DNS-rebinding from random web pages).
+  // Host check blocks DNS rebinding; Origin check blocks other sites' pages (browsers
+  // send Origin on cross-origin POSTs and fetches); the token is required for
+  // everything that reads or changes state.
   const host = (req.headers.host || '').split(':')[0];
-  if (!['127.0.0.1', 'localhost'].includes(host)) { res.writeHead(403); return res.end(); }
+  if (!['127.0.0.1', 'localhost'].includes(host)) return forbid(res, 'bad host');
+  const origin = req.headers.origin;
+  if (origin !== undefined && !ALLOWED_ORIGINS.has(origin)) return forbid(res, 'foreign origin');
+  if (p.startsWith('/api/') || p === '/events' || p.startsWith('/models/')) {
+    if (!tokenOk(req.headers['x-cad-sketch-token'] || url.searchParams.get('token'))) return forbid(res, 'missing or wrong token');
+  }
 
   try {
-    // â”€â”€ bridge API â”€â”€
+    // ── bridge API ──
     if (p === '/api/ping') return sendJson(res, 200, { app: APP_ID, pid: process.pid });
 
     if (p === '/api/sessions/heartbeat' && req.method === 'POST') {
@@ -154,9 +214,12 @@ async function handle(req, res) {
       await fsp.mkdir(dir, { recursive: true });
       const parts = [];
       for (const [i, part] of (b.parts || []).entries()) {
-        const src = path.resolve(part.path);
+        const src = path.resolve(String(part.path || ''));
         const ext = path.extname(src).toLowerCase();
-        if (!['.stl', '.obj', '.glb', '.gltf', '.3mf'].includes(ext)) throw new Error(`unsupported format: ${src}`);
+        if (!MODEL_EXTS.includes(ext)) throw new Error(`unsupported format (use ${MODEL_EXTS.join(' ')}): ${src}`);
+        const st = await fsp.lstat(src);
+        if (st.isSymbolicLink()) throw new Error(`refusing a symbolic link: ${src}`);
+        if (!st.isFile()) throw new Error(`not a regular file: ${src}`);
         const fname = `${i}${ext}`;
         await fsp.copyFile(src, path.join(dir, fname));
         parts.push({ name: part.name || path.basename(src, ext), url: `/models/${id}/${fname}`, format: ext.slice(1) });
@@ -199,7 +262,7 @@ async function handle(req, res) {
       return sendJson(res, 200, { ok: true, viewers: hub.sse.size });
     }
 
-    // â”€â”€ app API â”€â”€
+    // ── app API ──
     if (p === '/api/state') return sendJson(res, 200, publicState());
 
     if (p === '/events') {
@@ -244,14 +307,15 @@ async function handle(req, res) {
       return f ? serveFile(res, f) : (res.writeHead(400), res.end());
     }
     if (p.startsWith('/vendor/three/')) {
-      const f = safeJoin(path.join(__dirname, 'node_modules', 'three'), p.slice('/vendor/three/'.length));
+      const f = safeJoin(VENDOR.three, p.slice('/vendor/three/'.length));
       return f ? serveFile(res, f) : (res.writeHead(400), res.end());
     }
     if (p.startsWith('/vendor/bvh/')) {
-      const f = safeJoin(path.join(__dirname, 'node_modules', 'three-mesh-bvh'), p.slice('/vendor/bvh/'.length));
+      const f = safeJoin(VENDOR.bvh, p.slice('/vendor/bvh/'.length));
       return f ? serveFile(res, f) : (res.writeHead(400), res.end());
     }
-    const f = safeJoin(PUBLIC, p === '/' ? 'index.html' : p.slice(1));
+    if (p === '/' || p === '/index.html') return serveIndex(res);
+    const f = safeJoin(PUBLIC, p.slice(1));
     return f ? serveFile(res, f) : (res.writeHead(400), res.end());
   } catch (err) {
     log('error', p, err.message);
@@ -265,7 +329,12 @@ function startHub() {
     const srv = http.createServer(handle);
     srv.requestTimeout = 0; srv.headersTimeout = 0; // long-polls
     srv.once('error', reject);
-    srv.listen(PORT, HOST, async () => { hubServer = srv; await restoreModel(); log(`hub listening on ${BASE}`); resolve(); });
+    srv.listen(PORT, HOST, async () => {
+      // Only now that the port is ours: a failed takeover must not overwrite the live hub's token.
+      hubToken = crypto.randomBytes(32).toString('hex');
+      try { writeTokenFile(hubToken); } catch (e) { log('could not write token file:', e.message); }
+      hubServer = srv; await restoreModel(); log(`hub listening on ${BASE}`); resolve();
+    });
   });
 }
 
@@ -280,28 +349,50 @@ async function restoreModel() {
   } catch { /* no models yet */ }
 }
 
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ Bridge â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─────────────────────────── Bridge ───────────────────────────
 
+function authHeaders(extra = {}) { return { ...extra, 'x-cad-sketch-token': readToken() }; }
+
+// true: our hub answers. 'locked': a hub answers but rejects our token (it was just
+// restarted and hasn't written the file yet, or it uses another data folder).
 async function ping() {
-  try {
-    const r = await fetch(`${BASE}/api/ping`, { signal: AbortSignal.timeout(1500) });
-    return (await r.json()).app === APP_ID;
-  } catch { return false; }
+  for (let i = 0; i < 5; i++) {
+    try {
+      const r = await fetch(`${BASE}/api/ping`, { headers: authHeaders(), signal: AbortSignal.timeout(1500) });
+      if (r.ok) return (await r.json()).app === APP_ID;
+      if (r.status !== 403) return false;
+    } catch { return false; }
+    await new Promise(res => setTimeout(res, 200));
+  }
+  return 'locked';
 }
 
 async function ensureHub() {
   if (hubServer) return;
-  if (await ping()) return;
+  const up = await ping();
+  if (up === true) return;
+  if (up === 'locked') throw new Error(lockedMsg());
   try { await startHub(); }
   catch (e) {
-    if (e.code === 'EADDRINUSE' && await ping()) return;
+    if (e.code === 'EADDRINUSE') { const again = await ping(); if (again === true) return; if (again === 'locked') throw new Error(lockedMsg()); }
     throw new Error(`Could not start the CAD Sketch hub on port ${PORT}: ${e.message}`);
   }
 }
 
+function lockedMsg() {
+  return `A CAD Sketch hub is running on port ${PORT} but rejected this session's token (${TOKEN_FILE}). All sessions must use the same CAD_SKETCH_DATA folder; restart this session's MCP server if the hub was just replaced.`;
+}
+
 // Identity: in the Claude desktop app, use the app's own session id (stable across
-// MCP restarts and unique even when several sessions share a folder). Elsewhere,
-// fall back to parent process + folder, which is stable across MCP restarts.
+// MCP restarts and unique even when several sessions share a folder). Elsewhere
+// (Claude Code in a terminal, Codex, any MCP client), fall back to parent process +
+// folder, which is stable across MCP restarts.
+//
+// Name shown in the app's "Send to" menu, first match wins:
+//   1. the Claude desktop app's own session title (Windows only, read-only, optional);
+//   2. the session_name the agent passed to show_model;
+//   3. the CAD_SKETCH_SESSION_NAME environment variable of the MCP server;
+//   4. the folder the client was started in.
 const HOST_ID = process.env.CLAUDE_CODE_HOST_SESSION_ID || '';
 const session = {
   id: HOST_ID || crypto.createHash('sha1').update(`${process.ppid}|${process.cwd()}`).digest('hex').slice(0, 16),
@@ -317,7 +408,8 @@ function defaultName(cwd) {
 // The desktop app keeps each session's metadata (including the sidebar title) in
 // <LOCALAPPDATA>/Claude-Data/*/claude-code-sessions/<account>/<org>/<sessionId>.json.
 // Read the title from there so the "Send to" menu matches the app exactly and
-// follows renames. Read-only; any failure falls back to the folder name.
+// follows renames. Purely optional: without CLAUDE_CODE_HOST_SESSION_ID and
+// LOCALAPPDATA (any other client or OS) this is skipped, and any failure falls back.
 let metaFile = null;
 function findMetaFile() {
   if (!HOST_ID || !process.env.LOCALAPPDATA) return null;
@@ -348,10 +440,12 @@ refreshName();
 async function api(pathname, { method = 'GET', body, timeoutMs = 15_000 } = {}) {
   await ensureHub();
   await heartbeat();
-  const r = await fetch(`${BASE}${pathname}`, {
-    method, headers: body ? { 'content-type': 'application/json' } : undefined,
+  const go = () => fetch(`${BASE}${pathname}`, {
+    method, headers: authHeaders(body ? { 'content-type': 'application/json' } : {}),
     body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(timeoutMs),
   });
+  let r = await go();
+  if (r.status === 403) { await new Promise(res => setTimeout(res, 300)); r = await go(); } // token file just rotated
   const j = await r.json();
   if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
   return j;
@@ -361,7 +455,7 @@ async function heartbeat(retry = true) {
   refreshName();
   try {
     await fetch(`${BASE}/api/sessions/heartbeat`, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
+      method: 'POST', headers: authHeaders({ 'content-type': 'application/json' }),
       body: JSON.stringify({ id: session.id, name: session.name, cwd: session.cwd }),
       signal: AbortSignal.timeout(3000),
     });
@@ -371,14 +465,34 @@ async function heartbeat(retry = true) {
   }
 }
 
-function openViewerWindow() {
+// Start a detached program; resolves false (never throws) if it can't be started.
+function launch(cmd, args) {
+  return new Promise(resolve => {
+    try {
+      const child = spawn(cmd, args, { detached: true, stdio: 'ignore', windowsHide: false });
+      child.once('error', () => resolve(false));
+      child.once('spawn', () => { child.unref(); resolve(true); });
+    } catch { resolve(false); }
+  });
+}
+
+// Open the app in its own window: Edge app-mode window on Windows, the default
+// browser on macOS (open) and Linux (xdg-open). Resolves false if nothing could be
+// opened (e.g. a headless Linux box); the caller then tells the user the URL.
+async function openViewerWindow() {
   const url = BASE + '/';
+  if (process.env.CAD_SKETCH_NO_BROWSER) return false;
   if (process.platform === 'win32') {
     const edge = ['C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', 'C:/Program Files/Microsoft/Edge/Application/msedge.exe'].find(f => fs.existsSync(f));
-    if (edge) return spawn(edge, [`--app=${url}`, '--window-size=1400,900'], { detached: true, stdio: 'ignore' }).unref();
-    return spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore' }).unref();
+    if (edge && await launch(edge, [`--app=${url}`, '--window-size=1400,900'])) return true;
+    return launch('cmd', ['/c', 'start', '', url]);
   }
-  spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [url], { detached: true, stdio: 'ignore' }).unref();
+  if (process.platform === 'darwin') return launch('open', [url]);
+  if (!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) return false;
+  for (const cmd of ['xdg-open', 'gio', 'sensible-browser']) {
+    if (await launch(cmd, cmd === 'gio' ? ['open', url] : [url])) return true;
+  }
+  return false;
 }
 
 function planeDef(d = {}) {
@@ -392,12 +506,12 @@ async function submissionContent(s, includeImages = true) {
   const f = (v) => v.map(n => +n.toFixed(2)).join(', ');
   const lines = [];
   lines.push(`# Markup from the user (${new Date(s.ts).toLocaleString()})`);
-  if (s.model) lines.push(`Model: ${s.model.title} â€” coordinates are model space, ${s.model.units || 'mm'}, ${String(s.model.up || 'z').toUpperCase()}-up (same as the exported file).`);
+  if (s.model) lines.push(`Model: ${s.model.title} — coordinates are model space, ${s.model.units || 'mm'}, ${String(s.model.up || 'z').toUpperCase()}-up (same as the exported file).`);
   lines.push('', `**Message:** ${s.message || '(none)'}`, '');
   if (!s.annotations.length) lines.push('No annotations drawn.');
   for (const a of s.annotations) {
     const head = `#${a.n} ${a.type.toUpperCase()} [${a.intent}]${a.body ? ` on body "${a.body}"` : ''}`;
-    const note = a.note ? ` â€” "${a.note}"` : '';
+    const note = a.note ? ` — "${a.note}"` : '';
     if (a.type === 'pin') lines.push(`${head} at (${f(a.point)}), surface normal (${f(a.normal)})${note}`);
     else if (a.type === 'measure') lines.push(`${head} from (${f(a.points[0])}) to (${f(a.points[1])}) = ${a.length.toFixed(2)} mm${note}`);
     else if (a.type === 'arrow') lines.push(`${head} from (${f(a.points[0])}) to (${f(a.points[1])}), length ${a.length.toFixed(2)} mm, direction (${f(a.direction)})${note}`);
@@ -479,14 +593,17 @@ mcp.registerTool('show_model', {
     parts: z.array(z.object({ path: z.string().describe('Absolute path to the mesh file'), name: z.string().optional().describe('Body/part name shown in the app and returned with annotations') })).min(1),
     title: z.string().optional(),
     up: z.enum(['z', 'y']).optional().describe('Up axis of the file. Fusion default is z.'),
-    session_name: z.string().optional().describe('Label for the "Send to" menu. Only used outside the Claude desktop app; inside it, the session\'s own title is used automatically so the names always match.'),
+    session_name: z.string().optional().describe('Label for this session in the app\'s "Send to" menu, so the user can tell sessions apart (e.g. the task you are working on). Pass it from Claude Code in a terminal, Codex or any other client; inside the Claude desktop app (Windows) the app\'s own session title wins so the names always match. Default: CAD_SKETCH_SESSION_NAME, else the folder name.'),
     open: z.boolean().optional().describe('Open a viewer window if none is connected (default true). Set false when you will open it in the Claude app\'s browser pane instead.'),
   },
 }, async ({ parts, title, up, session_name, open = true }) => {
   if (session_name) { session.override = session_name; refreshName(); }
   const r = await api('/api/show', { method: 'POST', body: { parts, title, up, sessionId: session.id } });
-  if (open && r.viewers === 0) openViewerWindow();
-  return { content: [{ type: 'text', text: `Loaded "${r.model.title}" (${r.model.parts.length} part(s)) into CAD Sketch at ${BASE}/ . ${r.viewers ? `${r.viewers} viewer(s) already open; they refreshed.` : open ? 'Opened a viewer window.' : 'No viewer open yet.'} This session appears in the app as "${session.name}". Next: tell the user to mark it up and press Send, then call wait_for_markup.` }] };
+  const opened = open && r.viewers === 0 ? await openViewerWindow() : false;
+  const viewerNote = r.viewers ? `${r.viewers} viewer(s) already open; they refreshed.`
+    : opened ? 'Opened a viewer window.'
+    : open ? `Could not open a browser here: ask the user to open ${BASE}/ themselves.` : 'No viewer open yet.';
+  return { content: [{ type: 'text', text: `Loaded "${r.model.title}" (${r.model.parts.length} part(s)) into CAD Sketch at ${BASE}/ . ${viewerNote} This session appears in the app as "${session.name}". Next: tell the user to mark it up and press Send, then call wait_for_markup.` }] };
 });
 
 mcp.registerTool('wait_for_markup', {
@@ -528,7 +645,7 @@ mcp.registerTool('get_markup', {
 
 mcp.registerTool('reply_in_app', {
   title: 'Post a message in CAD Sketch',
-  description: 'Show a short message from Claude in the CAD Sketch app\'s conversation panel (e.g. "Got it â€” adding a 2 mm fillet to #1 and #3; re-exporting").',
+  description: 'Show a short message from Claude in the CAD Sketch app\'s conversation panel (e.g. "Got it — adding a 2 mm fillet to #1 and #3; re-exporting").',
   inputSchema: { text: z.string().min(1) },
 }, async ({ text }) => {
   const r = await api('/api/reply', { method: 'POST', body: { sessionId: session.id, text } });
@@ -537,12 +654,12 @@ mcp.registerTool('reply_in_app', {
 
 mcp.registerTool('open_viewer', {
   title: 'Open CAD Sketch',
-  description: `Open the CAD Sketch app in its own window. Its URL is ${BASE}/ â€” inside the Claude desktop app you can open that URL in the built-in browser pane instead.`,
+  description: `Open the CAD Sketch app in its own window. Its URL is ${BASE}/ — inside the Claude desktop app you can open that URL in the built-in browser pane instead.`,
   inputSchema: {},
 }, async () => {
   await api('/api/ping');
-  openViewerWindow();
-  return { content: [{ type: 'text', text: `Opened ${BASE}/` }] };
+  const ok = await openViewerWindow();
+  return { content: [{ type: 'text', text: ok ? `Opened ${BASE}/` : `Could not open a browser from here. Ask the user to open ${BASE}/ in their browser.` }] };
 });
 
 if (process.argv.includes('--hub-only')) {
