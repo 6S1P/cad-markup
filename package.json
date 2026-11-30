@@ -1,16 +1,20 @@
 {
   "name": "cad-sketch",
   "version": "0.1.0",
-  "description": "Draw on a 3D CAD model and send the markup straight to a Claude Code session (MCP server + local web app).",
-  "private": true,
+  "description": "Draw on a 3D CAD model and send the markup straight to a Claude Code or Codex session (MCP server + local web app).",
   "main": "server.mjs",
   "bin": { "cad-sketch": "server.mjs" },
+  "files": ["server.mjs", "public/", "docs/", "LICENSE", "README.md"],
   "scripts": {
     "start": "node server.mjs",
-    "hub": "node server.mjs --hub-only"
+    "hub": "node server.mjs --hub-only",
+    "test": "node test/smoke.mjs",
+    "demo": "node test/demo.mjs"
   },
-  "keywords": ["cad", "fusion", "mcp", "claude", "three.js", "markup"],
-  "license": "UNLICENSED",
+  "engines": { "node": ">=18.17" },
+  "repository": { "type": "git", "url": "git+https://github.com/charlieliu333/cad-sketch.git" },
+  "keywords": ["cad", "fusion", "mcp", "claude", "codex", "three.js", "markup"],
+  "license": "MIT",
   "type": "commonjs",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
