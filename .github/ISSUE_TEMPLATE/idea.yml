@@ -1,0 +1,14 @@
+name: Idea or feature request
+description: Something that would make CAD Markup more useful
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The job or situation, not only the feature. "I mark up PCBs in KiCad and ..." is more useful than "add X".
+    validations: { required: true }
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help?

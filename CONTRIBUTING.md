@@ -50,4 +50,4 @@ app, not only `npm test`, if the change touches the UI).
 The hub is reachable by any page in the user's browser, so every `/api/*`, `/events` and
 `/models/*` request needs the per-start token and a same-origin (or absent) `Origin` header.
 Keep it that way for any endpoint you add, and add a case to `test/smoke.mjs`. If you find a
-security problem, please report it privately to the maintainer rather than in a public issue.
+security problem, please report it privately (see [SECURITY.md](SECURITY.md)) rather than in a public issue.

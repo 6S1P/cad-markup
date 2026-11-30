@@ -1,6 +1,7 @@
 {
   "name": "cad-markup",
   "version": "0.1.0",
+  "mcpName": "io.github.6S1P/cad-markup",
   "description": "Mark up your 3D CAD model (pins, strokes, arrows, measurements, sections) and send it to Claude Code or Codex as coordinates in mm. MCP server + local three.js app.",
   "main": "server.mjs",
   "bin": { "cad-markup": "server.mjs" },
