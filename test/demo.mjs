@@ -2,7 +2,7 @@
 // generated sample part, waits for you to press Send, and prints what an agent
 // would receive.
 //   node test/demo.mjs            (npm run demo)
-// Env: CAD_SKETCH_PORT / CAD_SKETCH_DATA as for the server (defaults: 4317, data/).
+// Env: CAD_MARKUP_PORT / CAD_MARKUP_DATA as for the server (defaults: 4317, data/).
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,7 +11,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const out = fs.mkdtempSync(path.join(os.tmpdir(), 'cad-sketch-demo-'));
+const out = fs.mkdtempSync(path.join(os.tmpdir(), 'cad-markup-demo-'));
 
 // ── a small bracket, as separate bodies (mm, Z up) ──
 function stl(name, tris) {
@@ -51,10 +51,12 @@ const parts = [
 const env = { ...process.env };
 delete env.CLAUDE_CODE_HOST_SESSION_ID;   // run as its own session even when started from a Claude desktop session
 const transport = new StdioClientTransport({ command: process.execPath, args: [path.join(ROOT, 'server.mjs')], env, stderr: 'inherit' });
-const client = new Client({ name: 'cad-sketch-demo', version: '0' });
+const client = new Client({ name: 'cad-markup-demo', version: '0' });
 await client.connect(transport);
 const text = (r) => r.content.filter(c => c.type === 'text').map(c => c.text).join('\n');
-console.log(text(await client.callTool({ name: 'show_model', arguments: { parts, title: 'Demo bracket', session_name: 'Demo session', open: !process.env.CAD_SKETCH_NO_BROWSER } })));
+const shown = await client.callTool({ name: 'show_model', arguments: { parts, title: 'Demo bracket', session_name: 'Demo session', open: !process.env.CAD_MARKUP_NO_BROWSER } });
+console.log(text(shown));
+if (shown.isError) { await client.close(); fs.rmSync(out, { recursive: true, force: true }); process.exit(1); }
 console.log('\nMark it up and press Send. Waiting...\n');
 const r = await client.callTool({ name: 'wait_for_markup', arguments: { timeout_seconds: 900 } }, undefined, { timeout: 1_000_000, resetTimeoutOnProgress: true });
 console.log(text(r));

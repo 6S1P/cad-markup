@@ -1,0 +1,36 @@
+name: Bug report
+description: Something doesn't work
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, what happened instead. Screenshots help.
+    validations: { required: true }
+  - type: input
+    id: agent
+    attributes:
+      label: Agent and version
+      placeholder: Claude Code 2.x (desktop app / terminal), Codex 0.x, ...
+    validations: { required: true }
+  - type: input
+    id: cad
+    attributes:
+      label: CAD tool
+      placeholder: Fusion, FreeCAD, CadQuery, files dropped by hand, ...
+  - type: input
+    id: env
+    attributes:
+      label: OS and Node version
+      placeholder: Windows 11, Node 22.11
+    validations: { required: true }
+  - type: textarea
+    id: logs
+    attributes:
+      label: Server log
+      description: Lines starting with [cad-markup] from the MCP server's log, if any. Leave out file paths you don't want to share.
+      render: text
+  - type: markdown
+    attributes:
+      value: Please don't attach CAD models or screenshots of designs you can't share publicly.

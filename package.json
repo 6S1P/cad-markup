@@ -1,9 +1,10 @@
 {
-  "name": "cad-sketch",
+  "name": "cad-markup",
   "version": "0.1.0",
-  "description": "Draw on a 3D CAD model and send the markup straight to a Claude Code or Codex session (MCP server + local web app).",
+  "mcpName": "io.github.6S1P/cad-markup",
+  "description": "Mark up your 3D CAD model (pins, strokes, arrows, measurements, sections) and send it to Claude Code or Codex as coordinates in mm. MCP server + local three.js app.",
   "main": "server.mjs",
-  "bin": { "cad-sketch": "server.mjs" },
+  "bin": { "cad-markup": "server.mjs" },
   "files": ["server.mjs", "public/", "docs/", "LICENSE", "README.md"],
   "scripts": {
     "start": "node server.mjs",
@@ -12,8 +13,10 @@
     "demo": "node test/demo.mjs"
   },
   "engines": { "node": ">=18.17" },
-  "repository": { "type": "git", "url": "git+https://github.com/charlieliu333/cad-sketch.git" },
-  "keywords": ["cad", "fusion", "mcp", "claude", "codex", "three.js", "markup"],
+  "repository": { "type": "git", "url": "git+https://github.com/6S1P/cad-markup.git" },
+  "homepage": "https://github.com/6S1P/cad-markup#readme",
+  "bugs": { "url": "https://github.com/6S1P/cad-markup/issues" },
+  "keywords": ["cad", "cad-markup", "3d", "markup", "annotation", "fusion", "fusion360", "freecad", "cadquery", "stl", "mcp", "mcp-server", "model-context-protocol", "claude", "claude-code", "codex", "ai-agent", "three.js"],
   "license": "MIT",
   "type": "commonjs",
   "dependencies": {

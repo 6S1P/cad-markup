@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// CAD Sketch — MCP bridge + local hub.
+// CAD Markup — MCP bridge + local hub.
 //
 // Every Claude Code session that has this MCP server configured spawns one copy
 // of this process (stdio). The first copy also becomes the "hub": a tiny HTTP
@@ -21,17 +21,25 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = Number(process.env.CAD_SKETCH_PORT || 4317);
+// Settings are CAD_MARKUP_*; the old CAD_SKETCH_* names (before the rename) still work.
+const env = (k) => process.env[`CAD_MARKUP_${k}`] ?? process.env[`CAD_SKETCH_${k}`];
+const PORT = Number(env('PORT') || 4317);
 const HOST = '127.0.0.1';
 const BASE = `http://${HOST}:${PORT}`;
-// Run from a clone: data/ next to this file. Run via npx (inside node_modules): ~/.cad-sketch.
-const DATA = process.env.CAD_SKETCH_DATA || (__dirname.split(path.sep).includes('node_modules') ? path.join(os.homedir(), '.cad-sketch') : path.join(__dirname, 'data'));
+// Run from a clone: data/ next to this file. Run via npx (inside node_modules): ~/.cad-markup
+// (or ~/.cad-sketch if that exists from before the rename and ~/.cad-markup doesn't).
+function npxDataDir() {
+  const dir = path.join(os.homedir(), '.cad-markup'), old = path.join(os.homedir(), '.cad-sketch');
+  return !fs.existsSync(dir) && fs.existsSync(old) ? old : dir;
+}
+const DATA = env('DATA') || (__dirname.split(path.sep).includes('node_modules') ? npxDataDir() : path.join(__dirname, 'data'));
 const PUBLIC = path.join(__dirname, 'public');
 const TOKEN_FILE = path.join(DATA, `hub-${PORT}.token`);
 const ALLOWED_ORIGINS = new Set([`http://127.0.0.1:${PORT}`, `http://localhost:${PORT}`]);
 const MODEL_EXTS = ['.stl', '.obj', '.glb', '.gltf', '.3mf'];
-const APP_ID = 'cad-sketch';
-const log = (...a) => console.error('[cad-sketch]', ...a); // never stdout (MCP uses it)
+const APP_ID = 'cad-markup';
+const APP_IDS = [APP_ID, 'cad-sketch']; // a hub from before the rename is still ours
+const log = (...a) => console.error('[cad-markup]', ...a); // never stdout (MCP uses it)
 
 // ───────────────────────────── Hub ─────────────────────────────
 
@@ -107,8 +115,8 @@ function deliver(sessionId, submission) {
 }
 
 // Keep local copies small: models are re-exported from CAD on demand, so only the newest few are kept.
-const KEEP_MODELS = Number(process.env.CAD_SKETCH_KEEP_MODELS || 3);
-const KEEP_SUBMISSIONS = Number(process.env.CAD_SKETCH_KEEP_SUBMISSIONS || 30);
+const KEEP_MODELS = Number(env('KEEP_MODELS') || 3);
+const KEEP_SUBMISSIONS = Number(env('KEEP_SUBMISSIONS') || 30);
 async function pruneDir(dir, keep) {
   try {
     const names = (await fsp.readdir(dir, { withFileTypes: true })).filter(d => d.isDirectory()).map(d => d.name).sort();  // ISO timestamps sort by age
@@ -178,7 +186,7 @@ function forbid(res, why) {
 }
 
 async function serveIndex(res) {
-  const html = (await fsp.readFile(path.join(PUBLIC, 'index.html'), 'utf8')).replace('{{CAD_SKETCH_TOKEN}}', hubToken);
+  const html = (await fsp.readFile(path.join(PUBLIC, 'index.html'), 'utf8')).replace('{{HUB_TOKEN}}', hubToken);
   res.writeHead(200, { 'content-type': MIME['.html'], 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
   res.end(html);
 }
@@ -195,7 +203,7 @@ async function handle(req, res) {
   const origin = req.headers.origin;
   if (origin !== undefined && !ALLOWED_ORIGINS.has(origin)) return forbid(res, 'foreign origin');
   if (p.startsWith('/api/') || p === '/events' || p.startsWith('/models/')) {
-    if (!tokenOk(req.headers['x-cad-sketch-token'] || url.searchParams.get('token'))) return forbid(res, 'missing or wrong token');
+    if (!tokenOk(req.headers['x-cad-markup-token'] || req.headers['x-cad-sketch-token'] || url.searchParams.get('token'))) return forbid(res, 'missing or wrong token');
   }
 
   try {
@@ -351,7 +359,8 @@ async function restoreModel() {
 
 // ─────────────────────────── Bridge ───────────────────────────
 
-function authHeaders(extra = {}) { return { ...extra, 'x-cad-sketch-token': readToken() }; }
+// Both header names, so a hub from before the rename accepts us too.
+function authHeaders(extra = {}) { const t = readToken(); return { ...extra, 'x-cad-markup-token': t, 'x-cad-sketch-token': t }; }
 
 // true: our hub answers. 'locked': a hub answers but rejects our token (it was just
 // restarted and hasn't written the file yet, or it uses another data folder).
@@ -359,7 +368,7 @@ async function ping() {
   for (let i = 0; i < 5; i++) {
     try {
       const r = await fetch(`${BASE}/api/ping`, { headers: authHeaders(), signal: AbortSignal.timeout(1500) });
-      if (r.ok) return (await r.json()).app === APP_ID;
+      if (r.ok) return APP_IDS.includes((await r.json()).app);
       if (r.status !== 403) return false;
     } catch { return false; }
     await new Promise(res => setTimeout(res, 200));
@@ -375,12 +384,13 @@ async function ensureHub() {
   try { await startHub(); }
   catch (e) {
     if (e.code === 'EADDRINUSE') { const again = await ping(); if (again === true) return; if (again === 'locked') throw new Error(lockedMsg()); }
-    throw new Error(`Could not start the CAD Sketch hub on port ${PORT}: ${e.message}`);
+    if (e.code === 'EADDRINUSE') throw new Error(`Port ${PORT} is used by another program, so CAD Markup can't start its app there. Set CAD_MARKUP_PORT to a free port (for example 4318) in this MCP server's environment; every session must use the same port.`);
+    throw new Error(`Could not start the CAD Markup hub on port ${PORT}: ${e.message}`);
   }
 }
 
 function lockedMsg() {
-  return `A CAD Sketch hub is running on port ${PORT} but rejected this session's token (${TOKEN_FILE}). All sessions must use the same CAD_SKETCH_DATA folder; restart this session's MCP server if the hub was just replaced.`;
+  return `A CAD Markup hub is running on port ${PORT} but rejected this session's token (${TOKEN_FILE}). All sessions must use the same CAD_MARKUP_DATA folder; restart this session's MCP server if the hub was just replaced.`;
 }
 
 // Identity: in the Claude desktop app, use the app's own session id (stable across
@@ -391,13 +401,13 @@ function lockedMsg() {
 // Name shown in the app's "Send to" menu, first match wins:
 //   1. the Claude desktop app's own session title (Windows only, read-only, optional);
 //   2. the session_name the agent passed to show_model;
-//   3. the CAD_SKETCH_SESSION_NAME environment variable of the MCP server;
+//   3. the CAD_MARKUP_SESSION_NAME environment variable of the MCP server;
 //   4. the folder the client was started in.
 const HOST_ID = process.env.CLAUDE_CODE_HOST_SESSION_ID || '';
 const session = {
   id: HOST_ID || crypto.createHash('sha1').update(`${process.ppid}|${process.cwd()}`).digest('hex').slice(0, 16),
   cwd: process.cwd(),
-  fallbackName: process.env.CAD_SKETCH_SESSION_NAME || defaultName(process.cwd()),
+  fallbackName: env('SESSION_NAME') || defaultName(process.cwd()),
   name: '',
 };
 function defaultName(cwd) {
@@ -481,7 +491,7 @@ function launch(cmd, args) {
 // opened (e.g. a headless Linux box); the caller then tells the user the URL.
 async function openViewerWindow() {
   const url = BASE + '/';
-  if (process.env.CAD_SKETCH_NO_BROWSER) return false;
+  if (env('NO_BROWSER')) return false;
   if (process.platform === 'win32') {
     const edge = ['C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', 'C:/Program Files/Microsoft/Edge/Application/msedge.exe'].find(f => fs.existsSync(f));
     if (edge && await launch(edge, [`--app=${url}`, '--window-size=1400,900'])) return true;
@@ -549,13 +559,13 @@ async function submissionContent(s, includeImages = true) {
 }
 
 const INSTRUCTIONS = `
-CAD Sketch lets the user draw on a 3D model and send the markup (pins with notes, freehand strokes, arrows, measurements, plus screenshots) back to this session. Coordinates come back in the model's own space in mm, so they map straight onto the Fusion design.
+CAD Markup lets the user draw on a 3D model and send the markup (pins with notes, freehand strokes, arrows, measurements, plus screenshots) back to this session. Coordinates come back in the model's own space in mm (the space of the files you showed), so they map straight onto the CAD design.
 
 Typical loop:
-1. Export the user's Fusion design to STL, one file per body, in mm (use the Fusion MCP script tool; template below).
+1. Export the user's design to STL/OBJ/GLB/3MF in mm, one file per body or component (Fusion: template below; other CAD tools: see the end). If the user already has mesh files, show those.
 2. show_model with those files. The app opens (or refreshes) and the user can draw.
 3. wait_for_markup to receive what they send. Tell the user first that you are waiting and they should press Send when ready. If it times out, ask them; call get_markup later when they say they sent something.
-4. Act on the markup in Fusion (map points to faces e.g. with component.findBRepUsingPoint, coordinates in cm there: divide mm by 10). reply_in_app to post a short status into the app, then re-export and show_model again so they can check.
+4. Act on the markup in the CAD tool or the code that builds the model (Fusion: map points to faces e.g. with component.findBRepUsingPoint, coordinates in cm there: divide mm by 10). reply_in_app to post a short status into the app, then re-export and show_model again so they can check.
 
 Fusion export template (Python, run via the Fusion script tool; set OUT to a new empty folder).
 One STL per top-level component plus one per loose root body: fast even for big assemblies
@@ -582,18 +592,25 @@ def run(_):
     print(json.dumps(parts))
 If the script tool times out, Fusion keeps running it: wait, then read OUT/parts.json.
 Fusion designs are usually Z-up; pass up="y" if the design uses Y-up.
+
+Other CAD tools (export in mm, keep the model's own origin so coordinates match):
+- CadQuery: cq.exporters.export(shape, "part.stl"). build123d: export_stl(part, "part.stl").
+- FreeCAD (Python console or FreeCAD MCP): import Mesh; Mesh.export([obj], "part.stl"), one call per object.
+- OpenSCAD: openscad -o part.stl part.scad.
+- KiCad boards: kicad-cli pcb export glb board.kicad_pcb (or step, then convert).
+- Anything else: the user can export STL/OBJ/GLB/3MF by hand, or drop files onto the app themselves.
 `.trim();
 
-const mcp = new McpServer({ name: 'cad-sketch', version: '0.1.0' }, { instructions: INSTRUCTIONS });
+const mcp = new McpServer({ name: 'cad-markup', version: '0.1.0' }, { instructions: INSTRUCTIONS });
 
 mcp.registerTool('show_model', {
-  title: 'Show a 3D model in CAD Sketch',
-  description: 'Load STL/OBJ/GLB/3MF files (one per body/part, mm) into the CAD Sketch app so the user can draw on them. Opens the app if no viewer is connected. This session becomes the default recipient of the markup.',
+  title: 'Show a 3D model in CAD Markup',
+  description: 'Load STL/OBJ/GLB/3MF files (one per body/part, mm) into the CAD Markup app so the user can draw on them. Opens the app if no viewer is connected. This session becomes the default recipient of the markup.',
   inputSchema: {
     parts: z.array(z.object({ path: z.string().describe('Absolute path to the mesh file'), name: z.string().optional().describe('Body/part name shown in the app and returned with annotations') })).min(1),
     title: z.string().optional(),
     up: z.enum(['z', 'y']).optional().describe('Up axis of the file. Fusion default is z.'),
-    session_name: z.string().optional().describe('Label for this session in the app\'s "Send to" menu, so the user can tell sessions apart (e.g. the task you are working on). Pass it from Claude Code in a terminal, Codex or any other client; inside the Claude desktop app (Windows) the app\'s own session title wins so the names always match. Default: CAD_SKETCH_SESSION_NAME, else the folder name.'),
+    session_name: z.string().optional().describe('Label for this session in the app\'s "Send to" menu, so the user can tell sessions apart (e.g. the task you are working on). Pass it from Claude Code in a terminal, Codex or any other client; inside the Claude desktop app (Windows) the app\'s own session title wins so the names always match. Default: CAD_MARKUP_SESSION_NAME, else the folder name.'),
     open: z.boolean().optional().describe('Open a viewer window if none is connected (default true). Set false when you will open it in the Claude app\'s browser pane instead.'),
   },
 }, async ({ parts, title, up, session_name, open = true }) => {
@@ -603,12 +620,12 @@ mcp.registerTool('show_model', {
   const viewerNote = r.viewers ? `${r.viewers} viewer(s) already open; they refreshed.`
     : opened ? 'Opened a viewer window.'
     : open ? `Could not open a browser here: ask the user to open ${BASE}/ themselves.` : 'No viewer open yet.';
-  return { content: [{ type: 'text', text: `Loaded "${r.model.title}" (${r.model.parts.length} part(s)) into CAD Sketch at ${BASE}/ . ${viewerNote} This session appears in the app as "${session.name}". Next: tell the user to mark it up and press Send, then call wait_for_markup.` }] };
+  return { content: [{ type: 'text', text: `Loaded "${r.model.title}" (${r.model.parts.length} part(s)) into CAD Markup at ${BASE}/ . ${viewerNote} This session appears in the app as "${session.name}". Next: tell the user to mark it up and press Send, then call wait_for_markup.` }] };
 });
 
 mcp.registerTool('wait_for_markup', {
   title: 'Wait for the user\'s markup',
-  description: 'Block until the user presses Send in CAD Sketch with this session selected, then return their message, annotations (model coordinates in mm) and screenshots. Returns immediately if something is already queued.',
+  description: 'Block until the user presses Send in CAD Markup with this session selected, then return their message, annotations (model coordinates in mm) and screenshots. Returns immediately if something is already queued.',
   inputSchema: { timeout_seconds: z.number().int().min(10).max(3600).optional().describe('Default 600.') },
 }, async ({ timeout_seconds = 600 }, extra) => {
   // Poll in short chunks so a hub takeover mid-wait is survived, and report
@@ -625,7 +642,7 @@ mcp.registerTool('wait_for_markup', {
     if (r.submission) return { content: await submissionContent(r.submission) };
     if (token !== undefined) {
       tick++;
-      await extra.sendNotification({ method: 'notifications/progress', params: { progressToken: token, progress: tick, message: 'Waiting for the user to press Send in CAD Sketch' } }).catch(() => {});
+      await extra.sendNotification({ method: 'notifications/progress', params: { progressToken: token, progress: tick, message: 'Waiting for the user to press Send in CAD Markup' } }).catch(() => {});
     }
   }
   return { content: [{ type: 'text', text: `No markup arrived within ${timeout_seconds}s. Ask the user whether they are still drawing; call wait_for_markup again or get_markup once they have pressed Send.` }] };
@@ -637,15 +654,15 @@ mcp.registerTool('get_markup', {
   inputSchema: { include_images: z.boolean().optional() },
 }, async ({ include_images = true }) => {
   const r = await api(`/api/latest?session=${session.id}`);
-  if (!r.submission) return { content: [{ type: 'text', text: 'Nothing has been sent to this session from CAD Sketch yet.' }] };
+  if (!r.submission) return { content: [{ type: 'text', text: 'Nothing has been sent to this session from CAD Markup yet.' }] };
   const c = await submissionContent(r.submission, include_images);
   if (!r.fresh) c.unshift({ type: 'text', text: '(No new markup; this is the most recent one you already received.)' });
   return { content: c };
 });
 
 mcp.registerTool('reply_in_app', {
-  title: 'Post a message in CAD Sketch',
-  description: 'Show a short message from Claude in the CAD Sketch app\'s conversation panel (e.g. "Got it — adding a 2 mm fillet to #1 and #3; re-exporting").',
+  title: 'Post a message in CAD Markup',
+  description: 'Show a short message from Claude in the CAD Markup app\'s conversation panel (e.g. "Got it — adding a 2 mm fillet to #1 and #3; re-exporting").',
   inputSchema: { text: z.string().min(1) },
 }, async ({ text }) => {
   const r = await api('/api/reply', { method: 'POST', body: { sessionId: session.id, text } });
@@ -653,8 +670,8 @@ mcp.registerTool('reply_in_app', {
 });
 
 mcp.registerTool('open_viewer', {
-  title: 'Open CAD Sketch',
-  description: `Open the CAD Sketch app in its own window. Its URL is ${BASE}/ — inside the Claude desktop app you can open that URL in the built-in browser pane instead.`,
+  title: 'Open CAD Markup',
+  description: `Open the CAD Markup app in its own window. Its URL is ${BASE}/ — inside the Claude desktop app you can open that URL in the built-in browser pane instead.`,
   inputSchema: {},
 }, async () => {
   await api('/api/ping');

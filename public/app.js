@@ -73,10 +73,10 @@ const controls = new CadControls(camera, canvas, { pick: (x, y) => pickWorldAt(x
 const prefs = loadPrefs();
 controls.scheme = prefs.scheme; controls.reverseWheel = prefs.reverseWheel;
 function loadPrefs() {
-  try { return { scheme: 'solidworks', reverseWheel: false, ...JSON.parse(localStorage.getItem('cadsketch.prefs') || '{}') }; }
+  try { return { scheme: 'solidworks', reverseWheel: false, ...JSON.parse((localStorage.getItem('cadmarkup.prefs') ?? localStorage.getItem('cadsketch.prefs')) || '{}') }; }
   catch { return { scheme: 'solidworks', reverseWheel: false }; }
 }
-function savePrefs() { try { localStorage.setItem('cadsketch.prefs', JSON.stringify(prefs)); } catch { /* private mode */ } }
+function savePrefs() { try { localStorage.setItem('cadmarkup.prefs', JSON.stringify(prefs)); } catch { /* private mode */ } }
 // rotation-centre marker (SolidWorks shows one while you rotate)
 const pivotMarker = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), new THREE.MeshBasicMaterial({ color: 0xd9774b, depthTest: false, transparent: true, opacity: 0.85 }));
 pivotMarker.renderOrder = 999; pivotMarker.visible = false; scene.add(pivotMarker);
@@ -754,7 +754,7 @@ function captureViews() {
 async function send() {
   const message = $('#message').value.trim();
   const target = state.target;
-  if (!target) return toast('No Claude session is connected. Start Claude Code with CAD Sketch enabled.');
+  if (!target) return toast('No agent session is connected. Start Claude Code or Codex with CAD Markup set up, then ask it to show your model.');
   if (!message && !state.annos.length) return toast('Draw something or write a message first.');
   features?.finishSketch();   // a sketch still open counts as part of the markup
   const btn = $('#sendBtn'); btn.disabled = true;
@@ -774,8 +774,8 @@ async function send() {
     if (r.status === 409) { await refreshState(); throw new Error('that session disconnected. Pick a session in "Send to" and press Send again.'); }
     if (!r.ok) throw new Error(j.error || r.statusText);
     $('#message').value = '';
-    const name = state.sessions.find(s => s.id === target)?.name || 'Claude';
-    toast(j.delivered ? `Sent to ${name} — Claude is reading it` : `Sent to ${name}. It's waiting in that session — tell Claude "check my sketch".`, 6000);
+    const name = state.sessions.find(s => s.id === target)?.name || 'the agent';
+    toast(j.delivered ? `Sent to ${name}. The agent is reading it.` : `Sent to ${name}. It's waiting in that session: tell the agent "check my markup".`, 6000);
   } catch (err) { toast(`Send failed: ${err.message}`); }
   finally { btn.disabled = false; }
 }
@@ -785,16 +785,16 @@ $('#composer').onsubmit = (e) => { e.preventDefault(); send(); };
 // The hub embeds a random token in index.html (other sites can't read it) and wants
 // it on every API call. A new hub (after a takeover) has a new token: fetch it again
 // from the page instead of reloading, so unsent markup survives.
-let hubToken = document.querySelector('meta[name="cad-sketch-token"]')?.content || '';
+let hubToken = document.querySelector('meta[name="cad-markup-token"]')?.content || '';
 async function refreshToken() {
   try {
     const html = await (await fetch('/', { cache: 'no-store' })).text();
-    const m = /name="cad-sketch-token" content="([0-9a-f]+)"/.exec(html);
+    const m = /name="cad-markup-token" content="([0-9a-f]+)"/.exec(html);
     if (m) hubToken = m[1];
   } catch { /* hub down: retried later */ }
 }
 async function hubFetch(url, opts = {}, retry = true) {
-  const r = await fetch(url, { ...opts, headers: { ...(opts.headers || {}), 'x-cad-sketch-token': hubToken } });
+  const r = await fetch(url, { ...opts, headers: { ...(opts.headers || {}), 'x-cad-markup-token': hubToken } });
   if (r.status === 403 && retry) { await refreshToken(); return hubFetch(url, opts, false); }
   return r;
 }
@@ -802,7 +802,7 @@ async function hubFetch(url, opts = {}, retry = true) {
 function renderSessions(sessions, preferred) {
   state.sessions = sessions;
   const sel = $('#sessionSelect');
-  const saved = localStorage.getItem('cadsketch.target');
+  const saved = (localStorage.getItem('cadmarkup.target') ?? localStorage.getItem('cadsketch.target'));
   const ids = sessions.map(s => s.id);
   let t = [state.target, preferred, saved].find(id => id && ids.includes(id)) || ids[0] || null;
   if (preferred && ids.includes(preferred) && preferred !== state.target && state._lastPreferred !== preferred) { t = preferred; state._lastPreferred = preferred; }
@@ -810,7 +810,7 @@ function renderSessions(sessions, preferred) {
   // The session that opened the current model goes first, starred.
   const owner = state.model?.sessionId;
   const ordered = [...sessions].sort((a, b) => (b.id === owner) - (a.id === owner));
-  sel.innerHTML = sessions.length ? ordered.map(s => `<option value="${s.id}" ${s.id === t ? 'selected' : ''}>${s.id === owner ? '★ ' : ''}${escapeHtml(s.name)}${s.id === owner ? ' — opened this model' : ''}${s.waiting ? ' · listening' : ''}</option>`).join('') : '<option value="">No Claude session connected</option>';
+  sel.innerHTML = sessions.length ? ordered.map(s => `<option value="${s.id}" ${s.id === t ? 'selected' : ''}>${s.id === owner ? '★ ' : ''}${escapeHtml(s.name)}${s.id === owner ? ' — opened this model' : ''}${s.waiting ? ' · listening' : ''}</option>`).join('') : '<option value="">No agent session connected</option>';
   const ownerS = sessions.find(s => s.id === owner);
   const from = $('#modelFrom');
   from.textContent = !state.model || state.model.id?.startsWith?.('local-') ? '' : ownerS ? `from ★ ${ownerS.name}` : 'from a session that has closed';
@@ -819,10 +819,10 @@ function renderSessions(sessions, preferred) {
   const cur = sessions.find(s => s.id === t);
   const dotEl = $('#statusDot');
   dotEl.className = 'dot' + (cur?.waiting ? ' listening' : cur ? ' online' : '');
-  dotEl.title = cur?.waiting ? 'Claude is waiting for your markup' : cur ? 'Connected' : 'No session';
-  $('#sendInfo').textContent = cur?.waiting ? 'Claude is listening · Ctrl+Enter' : 'Ctrl+Enter to send';
+  dotEl.title = cur?.waiting ? 'The agent is waiting for your markup' : cur ? 'Connected' : 'No session';
+  $('#sendInfo').textContent = cur?.waiting ? 'Agent is listening · Ctrl+Enter' : 'Ctrl+Enter to send';
 }
-$('#sessionSelect').onchange = (e) => { state.target = e.target.value; localStorage.setItem('cadsketch.target', state.target); refreshState(); };
+$('#sessionSelect').onchange = (e) => { state.target = e.target.value; localStorage.setItem('cadmarkup.target', state.target); refreshState(); };
 
 function renderThread(messages) {
   const th = $('#thread'); th.innerHTML = '';
@@ -832,7 +832,7 @@ function addMessage(m) {
   const th = $('#thread');
   const d = document.createElement('div');
   d.className = 'msg ' + m.from;
-  const who = m.from === 'claude' ? `Claude${m.sessionName ? ' · ' + m.sessionName : ''}` : `You${m.count ? ` · ${m.count} mark${m.count > 1 ? 's' : ''}` : ''}`;
+  const who = m.from === 'claude' ? `${m.sessionName || 'Agent'}` : `You${m.count ? ` · ${m.count} mark${m.count > 1 ? 's' : ''}` : ''}`;
   d.innerHTML = `<span class="who">${escapeHtml(who)}</span>`;
   d.append(document.createTextNode(m.text || (m.from === 'you' ? '(markup only)' : '')));
   th.append(d);
@@ -854,7 +854,7 @@ function connect() {
   es.addEventListener('hello', () => refreshState(true));
   es.addEventListener('state', () => refreshState());
   es.addEventListener('model', (e) => { const m = JSON.parse(e.data); lastModelId = m.id; state._lastPreferred = null; showModel(m); refreshState(); });
-  es.addEventListener('message', (e) => { const m = JSON.parse(e.data); addMessage(m); if (m.from === 'claude') toast('New message from Claude'); });
+  es.addEventListener('message', (e) => { const m = JSON.parse(e.data); addMessage(m); if (m.from === 'claude') toast('New message from the agent'); });
   es.onerror = () => {
     renderSessions([], null);
     // A 403 (new hub, new token) closes the stream for good: get the token again and reconnect.
@@ -893,4 +893,4 @@ features = initFeatures({
 renderer.localClippingEnabled = true;
 setTool('orbit');
 renderList();
-window.__cadsketch = { state, setView, send, camera, controls, scene, get features() { return features; } }; // for debugging
+window.__cadmarkup = { state, setView, send, camera, controls, scene, get features() { return features; } }; // for debugging
