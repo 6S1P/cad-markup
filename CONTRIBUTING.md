@@ -9,8 +9,8 @@ maintainers and AI agents included.
    markup. Run `npm test` before you ask for a review.
 2. **Work on a branch, open a pull request.** Never commit straight to `main`. Name branches
    after what they do (`section-view-fill`, `fix-hub-takeover`).
-3. **Whoever opens a PR doesn't merge it.** Another person reviews and merges. If you're the
-   only one around, wait.
+3. **The project lead reviews and merges.** The lead (`charlieliu333`) reviews and merges every
+   PR and may merge their own without review.
 4. **No force-push to `main`.** Rewriting your own branch before review is fine.
 5. **Never commit `data/`** (or anything from `~/.cad-markup/`). It holds people's CAD models,
    screenshots and the hub token. It is git-ignored; keep it that way, and don't add test models
