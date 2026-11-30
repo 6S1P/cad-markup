@@ -384,6 +384,7 @@ async function ensureHub() {
   try { await startHub(); }
   catch (e) {
     if (e.code === 'EADDRINUSE') { const again = await ping(); if (again === true) return; if (again === 'locked') throw new Error(lockedMsg()); }
+    if (e.code === 'EADDRINUSE') throw new Error(`Port ${PORT} is used by another program, so CAD Markup can't start its app there. Set CAD_MARKUP_PORT to a free port (for example 4318) in this MCP server's environment; every session must use the same port.`);
     throw new Error(`Could not start the CAD Markup hub on port ${PORT}: ${e.message}`);
   }
 }
@@ -558,13 +559,13 @@ async function submissionContent(s, includeImages = true) {
 }
 
 const INSTRUCTIONS = `
-CAD Markup lets the user draw on a 3D model and send the markup (pins with notes, freehand strokes, arrows, measurements, plus screenshots) back to this session. Coordinates come back in the model's own space in mm, so they map straight onto the Fusion design.
+CAD Markup lets the user draw on a 3D model and send the markup (pins with notes, freehand strokes, arrows, measurements, plus screenshots) back to this session. Coordinates come back in the model's own space in mm (the space of the files you showed), so they map straight onto the CAD design.
 
 Typical loop:
-1. Export the user's Fusion design to STL, one file per body, in mm (use the Fusion MCP script tool; template below).
+1. Export the user's design to STL/OBJ/GLB/3MF in mm, one file per body or component (Fusion: template below; other CAD tools: see the end). If the user already has mesh files, show those.
 2. show_model with those files. The app opens (or refreshes) and the user can draw.
 3. wait_for_markup to receive what they send. Tell the user first that you are waiting and they should press Send when ready. If it times out, ask them; call get_markup later when they say they sent something.
-4. Act on the markup in Fusion (map points to faces e.g. with component.findBRepUsingPoint, coordinates in cm there: divide mm by 10). reply_in_app to post a short status into the app, then re-export and show_model again so they can check.
+4. Act on the markup in the CAD tool or the code that builds the model (Fusion: map points to faces e.g. with component.findBRepUsingPoint, coordinates in cm there: divide mm by 10). reply_in_app to post a short status into the app, then re-export and show_model again so they can check.
 
 Fusion export template (Python, run via the Fusion script tool; set OUT to a new empty folder).
 One STL per top-level component plus one per loose root body: fast even for big assemblies
@@ -591,6 +592,13 @@ def run(_):
     print(json.dumps(parts))
 If the script tool times out, Fusion keeps running it: wait, then read OUT/parts.json.
 Fusion designs are usually Z-up; pass up="y" if the design uses Y-up.
+
+Other CAD tools (export in mm, keep the model's own origin so coordinates match):
+- CadQuery: cq.exporters.export(shape, "part.stl"). build123d: export_stl(part, "part.stl").
+- FreeCAD (Python console or FreeCAD MCP): import Mesh; Mesh.export([obj], "part.stl"), one call per object.
+- OpenSCAD: openscad -o part.stl part.scad.
+- KiCad boards: kicad-cli pcb export glb board.kicad_pcb (or step, then convert).
+- Anything else: the user can export STL/OBJ/GLB/3MF by hand, or drop files onto the app themselves.
 `.trim();
 
 const mcp = new McpServer({ name: 'cad-markup', version: '0.1.0' }, { instructions: INSTRUCTIONS });

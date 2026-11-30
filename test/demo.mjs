@@ -54,7 +54,9 @@ const transport = new StdioClientTransport({ command: process.execPath, args: [p
 const client = new Client({ name: 'cad-markup-demo', version: '0' });
 await client.connect(transport);
 const text = (r) => r.content.filter(c => c.type === 'text').map(c => c.text).join('\n');
-console.log(text(await client.callTool({ name: 'show_model', arguments: { parts, title: 'Demo bracket', session_name: 'Demo session', open: !process.env.CAD_MARKUP_NO_BROWSER } })));
+const shown = await client.callTool({ name: 'show_model', arguments: { parts, title: 'Demo bracket', session_name: 'Demo session', open: !process.env.CAD_MARKUP_NO_BROWSER } });
+console.log(text(shown));
+if (shown.isError) { await client.close(); fs.rmSync(out, { recursive: true, force: true }); process.exit(1); }
 console.log('\nMark it up and press Send. Waiting...\n');
 const r = await client.callTool({ name: 'wait_for_markup', arguments: { timeout_seconds: 900 } }, undefined, { timeout: 1_000_000, resetTimeoutOnProgress: true });
 console.log(text(r));
