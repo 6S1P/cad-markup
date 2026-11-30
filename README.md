@@ -1,81 +1,80 @@
-# CAD Sketch
+# CAD Markup
 
-Draw on your CAD model in 3D and send the markup straight to your AI coding agent.
+**Point at your CAD model instead of describing it.** Draw on the 3D model, press Send, and your
+AI coding agent gets every mark as exact coordinates in mm, plus screenshots.
 
-CAD Sketch is a small local web app (three.js) plus an MCP server. Your agent exports the
-model (for example from Fusion through a Fusion MCP connector) and shows it in the app. You
-drop pins with notes, draw on the surface, add arrows and measurements, sketch on reference
-planes or look inside with a section view, then press **Send**. The agent receives every mark
-in model coordinates (mm) plus screenshots with numbered badges, and can act on them.
+![Marking up a bracket in CAD Markup: a pin on the boss, a red stroke on the gusset, a green arrow off the base plate, then Send and the agent replies](docs/demo.gif)
 
-Works with **Claude Code** (terminal, desktop app, IDE) and **Codex**, and with any MCP client
-that runs stdio servers.
-
-![A bracket marked up in CAD Sketch: a pin on the boss, a red stroke on the gusset, a green arrow off the base plate](docs/screenshot.jpg)
+"Make the second boss from the left, on the underside, a bit taller" is slow to write and easy to
+get wrong. With CAD Markup you click the boss, type "30 mm tall" and send it. The agent receives:
 
 ```
-CAD tool ──(agent exports STL/OBJ/GLB/3MF)──► show_model ──► CAD Sketch app
-                                                                 │ you draw + write
-Agent ◄── wait_for_markup / get_markup ◄── Send to: <session> ◄──┘
+#1 PIN [change] on body "Boss" at (57.37, 18.26, 18.56), surface normal (0.74, -0.67, 0) — "Make the boss 30 mm tall"
+#2 STROKE [remove] on body "Gusset" freehand, 13 pts, centroid (22.53, 22.38, 17.01), ...
+#3 ARROW [add] on body "Base plate" from (73.31, 25.89, 5) to (77.09, 38.73, 15.66), length 17.11 mm
 ```
 
-## Install
+It's a small local web app (three.js) plus an MCP server. It works with **Claude Code** (terminal,
+desktop app, IDE) and **Codex**, and with any MCP client that runs stdio servers. Everything stays
+on your machine.
 
-Needs [Node.js](https://nodejs.org) 18.17 or newer.
+## Quick start
 
-### Claude Code
+You need [Node.js](https://nodejs.org) 18.17 or newer.
 
-1. Get the code:
-   ```sh
-   git clone https://github.com/charlieliu333/cad-sketch.git
-   cd cad-sketch
-   npm install
-   ```
-2. Register it for all your sessions (use the absolute path to `server.mjs`):
-   ```sh
-   claude mcp add --scope user cad-sketch -- node /absolute/path/to/cad-sketch/server.mjs
-   ```
-3. Start a new session and ask: *"Show my Fusion model in CAD Sketch."*
-
-### Codex
-
-1. Clone and `npm install` as above.
-2. Add to `~/.codex/config.toml`:
-   ```toml
-   [mcp_servers.cad-sketch]
-   command = "node"
-   args = ["/absolute/path/to/cad-sketch/server.mjs"]
-   # wait_for_markup blocks until you press Send (default up to 600 s), so allow long tool calls
-   tool_timeout_sec = 900
-   env = { CAD_SKETCH_SESSION_NAME = "Codex" }
-   ```
-3. Start Codex and ask it to show your model in CAD Sketch.
-
-### Without cloning (npx)
-
-`package.json` has a `bin` entry, so the server can run straight from GitHub:
+**Claude Code:**
 
 ```sh
-claude mcp add --scope user cad-sketch -- npx -y github:charlieliu333/cad-sketch
+claude mcp add --scope user cad-markup -- npx -y github:6S1P/cad-markup
 ```
 
-(For Codex: `command = "npx"`, `args = ["-y", "github:charlieliu333/cad-sketch"]`.) When run this
-way, models and markup are kept in `~/.cad-sketch/` instead of `data/`. The first start is slower
-while npx downloads it.
+**Codex:** add to `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.cad-markup]
+command = "npx"
+args = ["-y", "github:6S1P/cad-markup"]
+# wait_for_markup waits until you press Send (up to 600 s by default), so allow long tool calls
+tool_timeout_sec = 900
+```
+
+Then start a new session and ask: *"Show my model in CAD Markup."*
+
+The first start takes a little longer while npx downloads it.
 
 ### Try it without an agent
 
 ```sh
+git clone https://github.com/6S1P/cad-markup.git
+cd cad-markup
+npm install
 npm run demo
 ```
 
-This acts as one agent session: it loads a sample bracket, waits for you to press Send, and
-prints exactly what an agent would receive.
+This loads a sample bracket, waits for you to press Send, and prints exactly what an agent would
+receive.
+
+## Works with your CAD tool
+
+CAD Markup shows mesh files (STL, OBJ, GLB, 3MF). The agent exports them from your CAD tool and
+maps your marks back onto the design. The server tells the agent how to export them for:
+
+| CAD | How the agent gets the model |
+| --- | --- |
+| **Fusion** | through a Fusion MCP server (a script exports one STL per component) |
+| **FreeCAD** | through a FreeCAD MCP server or the Python console (`Mesh.export`) |
+| **CadQuery / build123d** | the agent's own code (`cq.exporters.export`, `export_stl`) |
+| **OpenSCAD** | `openscad -o part.stl part.scad` |
+| **KiCad** (boards) | `kicad-cli pcb export glb` |
+| Anything else | export STL/OBJ/GLB/3MF yourself, or drop the files onto the app |
+
+Marks come back in the coordinates of the exported files, so export in mm and keep the model's
+own origin.
 
 ## Using it
 
 The app runs at <http://127.0.0.1:4317/>. It opens in its own window the first time a model is
-shown (Edge app window on Windows, your default browser on macOS and Linux). Inside the Claude
+shown (an Edge app window on Windows, your default browser on macOS and Linux). Inside the Claude
 desktop app you can ask Claude to open it in the browser pane instead, so it sits beside the chat.
 If no browser can be opened (for example over SSH), the agent tells you the URL.
 
@@ -85,7 +84,7 @@ If no browser can be opened (for example over SSH), the agent tells you the URL.
    - Colours: **1** red = remove, **2** green = add, **3** blue = change, **4** amber = note.
      Picking a colour also recolours the selected mark.
    - **F** fit, **X** X-ray, **Ctrl+Z** undo, **Del** deletes the selected mark
-3. Write what you want and press **Send to Claude** (Ctrl+Enter).
+3. Write what you want and press **Send** (Ctrl+Enter).
 
 You can also drop STL, OBJ, GLB or 3MF files onto the app to look at them without an agent.
 
@@ -126,13 +125,13 @@ takes over, so the app keeps working while sessions come and go.
 
 The session that showed the model is picked by default. A green pulsing dot means that session is
 actively waiting (`wait_for_markup`). Otherwise the markup waits in that session's inbox until the
-agent calls `get_markup` (for example when you say "check my sketch").
+agent calls `get_markup` (for example when you say "check my markup").
 
 How a session is named in the menu, first match wins:
 
 1. In the Claude desktop app on Windows: the session's own title from the sidebar (read-only; follows renames).
 2. `session_name` passed by the agent to `show_model`. Ask your agent to set it ("call yourself *bracket redesign*").
-3. `CAD_SKETCH_SESSION_NAME` in the MCP server's environment (`claude mcp add -e CAD_SKETCH_SESSION_NAME=...`,
+3. `CAD_MARKUP_SESSION_NAME` in the MCP server's environment (`claude mcp add -e CAD_MARKUP_SESSION_NAME=...`,
    or `env` in Codex's `config.toml`).
 4. The name of the folder the agent was started in.
 
@@ -156,12 +155,27 @@ How a session is named in the menu, first match wins:
 | `reply_in_app` | Post a message into the app's thread |
 | `open_viewer` | Open the app in a window |
 
+## Troubleshooting
+
+- **"Port 4317 is used by another program."** Set `CAD_MARKUP_PORT` to a free port in the MCP
+  server's environment (`claude mcp add -e CAD_MARKUP_PORT=4318 ...`). Every session must use the
+  same port.
+- **The app says "No agent session connected."** Start a new agent session after adding the server,
+  then ask it to show your model. Check `claude mcp list` (or Codex's config) shows `cad-markup`.
+- **Codex stops waiting after a minute.** Raise `tool_timeout_sec` as in the quick start.
+- **The agent can't export my model.** It needs a way into your CAD tool (an MCP server for it, or
+  code that builds the model). Otherwise export the files yourself and drop them onto the app.
+- **"rejected this session's token."** Two sessions use different data folders. Give all of them
+  the same `CAD_MARKUP_DATA`, or none.
+- **Coming from CAD Sketch?** It's the same tool, renamed. Old `CAD_SKETCH_*` settings and the
+  `~/.cad-sketch` folder still work. Re-add the server under the new name when convenient.
+
 ## Privacy and security
 
 - **Everything stays on your machine.** Models you show and markup you send are stored under `data/`
-  (or `~/.cad-sketch/` when run through npx). That folder is git-ignored and never uploaded by
-  CAD Sketch. The newest 3 models and 30 submissions are kept (`CAD_SKETCH_KEEP_MODELS`,
-  `CAD_SKETCH_KEEP_SUBMISSIONS`). What you send does go to your agent, and from there to its model
+  (or `~/.cad-markup/` when run through npx). That folder is git-ignored and never uploaded by
+  CAD Markup. The newest 3 models and 30 submissions are kept (`CAD_MARKUP_KEEP_MODELS`,
+  `CAD_MARKUP_KEEP_SUBMISSIONS`). What you send does go to your agent, and from there to its model
   provider, like anything else you type into it.
 - The app is served on `127.0.0.1` only. Because any web page in your browser can still reach
   localhost, the hub also requires a random token that changes every time it starts. Agent
@@ -173,10 +187,22 @@ How a session is named in the menu, first match wins:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `CAD_SKETCH_PORT` | `4317` | Port of the app and hub |
-| `CAD_SKETCH_DATA` | `data/` next to `server.mjs` (`~/.cad-sketch` via npx) | Where models, markup and the token live. All sessions must use the same one. |
-| `CAD_SKETCH_SESSION_NAME` | folder name | Label in the Send to menu |
-| `CAD_SKETCH_NO_BROWSER` | unset | Never open a browser window |
+| `CAD_MARKUP_PORT` | `4317` | Port of the app and hub |
+| `CAD_MARKUP_DATA` | `data/` next to `server.mjs` (`~/.cad-markup` via npx) | Where models, markup and the token live. All sessions must use the same one. |
+| `CAD_MARKUP_SESSION_NAME` | folder name | Label in the Send to menu |
+| `CAD_MARKUP_NO_BROWSER` | unset | Never open a browser window |
+
+## Running from a clone
+
+To change the code, or to pin a version you control:
+
+```sh
+git clone https://github.com/6S1P/cad-markup.git
+cd cad-markup && npm install
+claude mcp add --scope user cad-markup -- node /absolute/path/to/cad-markup/server.mjs
+```
+
+For Codex use `command = "node"`, `args = ["/absolute/path/to/cad-markup/server.mjs"]`.
 
 ## Development
 
@@ -185,7 +211,8 @@ npm test       # spawns the server over stdio, checks the full loop and the acce
 npm run demo   # act as one agent session with a sample model
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for how changes get in.
+Ideas and bug reports are welcome in [issues](https://github.com/6S1P/cad-markup/issues). See
+[CONTRIBUTING.md](CONTRIBUTING.md) for how changes get in.
 
 ## License
 
