@@ -300,11 +300,12 @@ async function handle(req, res) {
       const submission = {
         id, dir, ts: Date.now(), sessionId: sid,
         message: String(b.message || ''), model: b.model || null, camera: b.camera || null,
-        annotations: b.annotations || [], planes: b.planes || [], section: b.section || null, images,
+        annotations: b.annotations || [], planes: b.planes || [], section: b.section || null,
+        sheets: Array.isArray(b.sheets) ? b.sheets : [], images,
       };
       await fsp.writeFile(path.join(dir, 'markup.json'), JSON.stringify({ ...submission, images: images.map(i => ({ ...i })) }, null, 2));
       await pruneDir(path.join(DATA, 'submissions'), KEEP_SUBMISSIONS);
-      hub.messages.push({ from: 'you', sessionId: sid, sessionName: hub.sessions.get(sid)?.name, text: submission.message, count: submission.annotations.length, ts: Date.now() });
+      hub.messages.push({ from: 'you', sessionId: sid, sessionName: hub.sessions.get(sid)?.name, text: submission.message, count: submission.annotations.length + submission.sheets.reduce((n, sh) => n + (sh.entities?.length || 0), 0), ts: Date.now() });
       const waiting = (hub.waiters.get(sid) || []).length > 0;
       deliver(sid, submission);
       return sendJson(res, 200, { ok: true, id, delivered: waiting });
@@ -511,6 +512,8 @@ function planeDef(d = {}) {
   return 'base plane through the model origin';
 }
 
+const SHEET_LABEL = { free: 'freehand', line: 'line', rect: 'rectangle', circle: 'circle', arrow: 'arrow', dim: 'dimension', text: 'text' };
+
 // Turn a submission into MCP content: readable summary, JSON, then images.
 async function submissionContent(s, includeImages = true) {
   const f = (v) => v.map(n => +n.toFixed(2)).join(', ');
@@ -518,7 +521,8 @@ async function submissionContent(s, includeImages = true) {
   lines.push(`# Markup from the user (${new Date(s.ts).toLocaleString()})`);
   if (s.model) lines.push(`Model: ${s.model.title} — coordinates are model space, ${s.model.units || 'mm'}, ${String(s.model.up || 'z').toUpperCase()}-up (same as the exported file).`);
   lines.push('', `**Message:** ${s.message || '(none)'}`, '');
-  if (!s.annotations.length) lines.push('No annotations drawn.');
+  const sheets = s.sheets || [];
+  if (!s.annotations.length && !sheets.length) lines.push('No annotations drawn.');
   for (const a of s.annotations) {
     const head = `#${a.n} ${a.type.toUpperCase()} [${a.intent}]${a.body ? ` on body "${a.body}"` : ''}`;
     const note = a.note ? ` — "${a.note}"` : '';
@@ -538,6 +542,18 @@ async function submissionContent(s, includeImages = true) {
     }
     else lines.push(`${head}${note}`);
   }
+  for (const sh of sheets) {
+    lines.push('', `Sketchbook sheet ${sh.n} "${sh.name}": a blank 2D sheet, not on the model. mm, x right, y up, (0, 0) = the sheet origin. Entity numbers are per sheet (badges in image "sheet-${sh.n}").`);
+    for (const e of sh.entities || []) {
+      const head = `  S${sh.n}#${e.n} ${(SHEET_LABEL[e.type] || String(e.type)).toUpperCase()} [${e.intent}]`;
+      if (e.type === 'line' || e.type === 'arrow' || e.type === 'dim') lines.push(`${head} from (${f(e.from)}) to (${f(e.to)}), ${e.length.toFixed(2)} mm`);
+      else if (e.type === 'rect') lines.push(`${head} ${e.width.toFixed(2)} × ${e.height.toFixed(2)} mm, corners (${f(e.corner1)}) / (${f(e.corner2)}), centre (${f(e.center)})`);
+      else if (e.type === 'circle') lines.push(`${head} Ø${e.diameter.toFixed(2)} mm at (${f(e.center)})`);
+      else if (e.type === 'text') lines.push(`${head} "${e.text}" at (${f(e.at)})`);
+      else if (e.type === 'free') lines.push(`${head} ${e.points.length} pts, ${e.length.toFixed(1)} mm long, from (${f(e.points[0])}) to (${f(e.points.at(-1))}), bbox min (${f(e.bbox.min)}) max (${f(e.bbox.max)})`);
+      else lines.push(head);
+    }
+  }
   if (s.planes?.length) {
     lines.push('', 'Reference planes the user created (sketch uv → 3D: origin + u·U + v·V):');
     for (const p of s.planes) lines.push(`  "${p.name}": origin (${f(p.origin)}), normal (${f(p.normal)}), ${planeDef(p.definition)}`);
@@ -545,7 +561,7 @@ async function submissionContent(s, includeImages = true) {
   if (s.section) lines.push('', `Section view was ON: cut on "${s.section.plane}" at offset ${s.section.offset} mm (point (${f(s.section.point)}), plane normal (${f(s.section.planeNormal)})), material kept ${s.section.keptSide}. The screenshots show the cut.`);
   lines.push('', 'Colour meanings: red = remove/cut, green = add material, blue = change/move, amber = note/question.');
   lines.push(`Images: ${s.images.map(i => i.name).join(', ') || 'none'} (numbered badges match the # above). Files: ${s.dir}`);
-  lines.push('', 'Full data (stroke points decimated):', '```json', JSON.stringify({ message: s.message, camera: s.camera, annotations: s.annotations, planes: s.planes, section: s.section }), '```');
+  lines.push('', 'Full data (stroke points decimated):', '```json', JSON.stringify({ message: s.message, camera: s.camera, annotations: s.annotations, planes: s.planes, section: s.section, sheets }), '```');
   const content = [{ type: 'text', text: lines.join('\n') }];
   if (includeImages) {
     for (const img of s.images) {
@@ -559,7 +575,7 @@ async function submissionContent(s, includeImages = true) {
 }
 
 const INSTRUCTIONS = `
-CAD Markup lets the user draw on a 3D model and send the markup (pins with notes, freehand strokes, arrows, measurements, plus screenshots) back to this session. Coordinates come back in the model's own space in mm (the space of the files you showed), so they map straight onto the CAD design.
+CAD Markup lets the user draw on a 3D model and send the markup (pins with notes, freehand strokes, arrows, measurements, plus screenshots) back to this session. It also has a Sketchbook: blank 2D sheets in mm where the user can sketch a new part or idea without a model; those arrive as "sheets" (2D entities in mm plus an image per sheet). Treat a sheet as design intent: build it as a proper parametric feature or part with named dimensions, not by tracing the lines literally. Coordinates come back in the model's own space in mm (the space of the files you showed), so they map straight onto the CAD design.
 
 Typical loop:
 1. Export the user's design to STL/OBJ/GLB/3MF in mm, one file per body or component (Fusion: template below; other CAD tools: see the end). If the user already has mesh files, show those.
@@ -625,7 +641,7 @@ mcp.registerTool('show_model', {
 
 mcp.registerTool('wait_for_markup', {
   title: 'Wait for the user\'s markup',
-  description: 'Block until the user presses Send in CAD Markup with this session selected, then return their message, annotations (model coordinates in mm) and screenshots. Returns immediately if something is already queued.',
+  description: 'Block until the user presses Send in CAD Markup with this session selected, then return their message, annotations (model coordinates in mm), sketchbook sheets (2D, mm) and screenshots. Returns immediately if something is already queued.',
   inputSchema: { timeout_seconds: z.number().int().min(10).max(3600).optional().describe('Default 600.') },
 }, async ({ timeout_seconds = 600 }, extra) => {
   // Poll in short chunks so a hub takeover mid-wait is survived, and report

@@ -26,6 +26,10 @@
         <span class="model-title" id="modelTitle"></span>
         <span class="model-from" id="modelFrom"></span>
       </div>
+      <div class="modes" role="group" aria-label="Workspace">
+        <button class="mode on" data-mode="model" title="Mark up the 3D model">3D model</button>
+        <button class="mode" data-mode="book" title="Blank sheets in mm for new ideas">Sketchbook</button>
+      </div>
       <div class="views" role="group" aria-label="Views">
         <button class="chip" data-view="fit" title="Fit (F)">Fit</button>
         <button class="chip" data-view="iso" title="Iso">Iso</button>
@@ -120,6 +124,23 @@
         </div>
       </div>
       <div class="drop" id="drop">Drop to load</div>
+
+      <!-- Sketchbook: blank 2D sheets in mm (sketchbook.js) -->
+      <div class="book" id="book" hidden>
+        <canvas id="bookCanvas"></canvas>
+        <nav class="toolbar" id="bookTools" aria-label="Sketchbook tools"></nav>
+        <div class="panel book-bar">
+          <div class="book-tabs" id="bookTabs"></div>
+          <button class="chip icon" id="bookAddPage" title="New sheet">+</button>
+          <button class="chip icon" id="bookDelPage" title="Delete this sheet">×</button>
+          <span class="sep"></span>
+          <label class="check small"><input type="checkbox" id="bookSnap" checked> Snap</label>
+          <button class="chip" id="bookFit" title="Fit the drawing (F)">Fit</button>
+          <button class="chip" id="bookClear" title="Clear this sheet">Clear</button>
+        </div>
+        <div class="hint book-hint" id="bookHint"></div>
+        <div class="book-status" id="bookStatus"></div>
+      </div>
     </main>
 
     <!-- Side panel -->

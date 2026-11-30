@@ -161,6 +161,26 @@ try {
     const st = await (await req('/api/state', { token: token() })).json();
     assert.equal(st.model.title, 'Smoke', 'model restored after takeover');
   });
+  await step('sketchbook sheets reach the agent as 2D entities in mm', async () => {
+    const st = await (await req('/api/state', { token: token() })).json();
+    const sidB = st.sessions.find(x => x.name === 'Session B')?.id;
+    assert.ok(sidB, 'session B registered');
+    const r = await req('/api/submit', { token: token(), origin: ORIGIN, method: 'POST', body: {
+      target: sidB, message: 'New clip idea', annotations: [],
+      sheets: [{ n: 1, name: 'Clip', units: 'mm', entities: [
+        { n: 1, type: 'rect', intent: 'add', corner1: [0, 0], corner2: [20, 10], width: 20, height: 10, center: [10, 5] },
+        { n: 2, type: 'circle', intent: 'remove', center: [10, 5], diameter: 4 },
+        { n: 3, type: 'text', intent: 'note', at: [0, 12], text: 'snap fit here', height: 3 },
+      ] }],
+    } });
+    assert.equal(r.status, 200);
+    const got = text(await B.client.callTool({ name: 'get_markup', arguments: {} }));
+    assert.match(got, /Sketchbook sheet 1 "Clip"/);
+    assert.ok(got.includes('S1#1 RECTANGLE [add] 20.00 × 10.00 mm'), 'rectangle');
+    assert.ok(got.includes('S1#2 CIRCLE [remove] Ø4.00 mm at (10, 5)'), 'circle');
+    assert.ok(got.includes('S1#3 TEXT [note] "snap fit here"'), 'text');
+    assert.doesNotMatch(got, /No annotations drawn/);
+  });
   await step('the hub owner exits when its agent closes stdin (no stray process holding the port)', async () => {
     const { spawn } = await import('node:child_process');
     const port = PORT + 1, data = fs.mkdtempSync(path.join(os.tmpdir(), 'cad-markup-smoke-'));

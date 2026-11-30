@@ -117,6 +117,20 @@ Cut faces are filled orange. Picking and drawing ignore the part that's cut away
 - Sketches are marks like any other, with a number, a colour and a note, and can be edited again later. The agent
   receives each entity in plane coordinates (u, v) and in model 3D (mm), plus each plane's definition.
 
+### Sketchbook
+
+**Sketchbook** in the top bar switches to blank 2D sheets for ideas that don't start on a model: a new
+part, a profile, a layout. Sheets are in real mm with a grid; each has its own origin (the crosshair),
+x right and y up.
+
+- Tools: **P** freehand, **L** line, **R** rectangle, **C** circle, **A** arrow, **D** dimension, **T** text,
+  **E** erase, **V** pan. Shift snaps lines to 15° and makes squares. Points snap to the grid (untick Snap to stop).
+- Wheel zooms, middle/right-drag or Space pans, **F** fits, **Ctrl+Z** / **Ctrl+Y** undo and redo, **1–4** colours.
+- **+** adds a sheet; double-click a sheet's tab to rename it.
+- Sheets stay in this browser between reloads. Everything on them goes with the next **Send**: each entity in
+  mm (numbered per sheet, e.g. `S1#2`), plus an image of each sheet. If you only drew on sheets, the 3D
+  screenshots are left out.
+
 ## Which session receives it
 
 Every agent session that has the server configured shows up in the **Send to** menu. One process
@@ -144,6 +158,8 @@ How a session is named in the menu, first match wins:
   model coordinates, in mm.
 - Up to three screenshots: your current view, a close-up of the marks, and an overview.
   Each one has numbered badges.
+- Sketchbook sheets with anything on them: 2D entities in mm (lines, rectangles, circles, arrows,
+  dimensions, text, freehand) and an image of each sheet.
 
 ## Tools
 
