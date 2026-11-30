@@ -6,8 +6,9 @@ that delivers the user's markup to agent sessions. Read `README.md` for what it 
 
 - **`main` always works.** Never commit to `main` directly. Create a branch, commit there, and
   open a pull request.
-- **Whoever opens a PR doesn't merge it.** Don't merge a PR that you or the person you work for
-  opened; the other maintainer reviews and merges. Never merge unless your person asks you to.
+- **The project lead reviews everyone else's PRs.** The lead (`charlieliu333`) may merge their own
+  PRs without review. Every other PR, including other maintainers', is reviewed and merged by the
+  lead. Never merge unless your person asks you to, and only if the rule allows it for them.
 - **Never force-push to `main`.** Never rewrite history others have pulled.
 - **Never commit `data/`** or anything from `~/.cad-markup/` (CAD models, screenshots, the hub
   token), and never add models from real projects as test data. `test/demo.mjs` generates one.
