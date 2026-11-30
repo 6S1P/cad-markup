@@ -161,6 +161,22 @@ try {
     const st = await (await req('/api/state', { token: token() })).json();
     assert.equal(st.model.title, 'Smoke', 'model restored after takeover');
   });
+  await step('the hub owner exits when its agent closes stdin (no stray process holding the port)', async () => {
+    const { spawn } = await import('node:child_process');
+    const port = PORT + 1, data = fs.mkdtempSync(path.join(os.tmpdir(), 'cad-markup-smoke-'));
+    const env = { ...process.env, CAD_MARKUP_PORT: String(port), CAD_MARKUP_DATA: data, CAD_MARKUP_NO_BROWSER: '1' };
+    const child = spawn(process.execPath, [path.join(ROOT, 'server.mjs')], { env, stdio: ['pipe', 'ignore', 'ignore'] });
+    let up = false;
+    for (let i = 0; i < 40 && !up; i++) { await new Promise(r => setTimeout(r, 150)); up = await fetch(`http://127.0.0.1:${port}/`).then(r => r.ok, () => false); }
+    assert.ok(up, 'it started the hub');
+    assert.equal(child.exitCode, null, 'still running while the agent is connected');
+    const exited = new Promise(r => child.once('exit', r));
+    child.stdin.end();
+    const code = await Promise.race([exited, new Promise(r => setTimeout(() => r('timeout'), 5000))]);
+    if (code === 'timeout') child.kill();
+    fs.rmSync(data, { recursive: true, force: true });
+    assert.equal(code, 0);
+  });
 } finally {
   await A.client.close().catch(() => {});
   await B.client.close().catch(() => {});

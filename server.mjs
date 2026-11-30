@@ -686,4 +686,9 @@ if (process.argv.includes('--hub-only')) {
   setInterval(heartbeat, 15_000).unref();
   ensureHub().then(heartbeat).catch(e => log(e.message));
   await mcp.connect(new StdioServerTransport());
+  // The agent closed its end (session ended, or the client was killed): exit instead of
+  // lingering and holding the port. If we were the hub, the next session's call takes over.
+  const bye = () => { log('agent disconnected, exiting'); process.exit(0); };
+  process.stdin.once('end', bye);
+  process.stdin.once('close', bye);
 }
