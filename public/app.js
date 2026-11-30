@@ -123,9 +123,13 @@ async function loadParts(parts) {
     const fmt = part.format || part.name.split('.').pop().toLowerCase();
     const loader = loaders[fmt];
     if (!loader) throw new Error(`Unsupported format: ${fmt}`);
-    let result;
-    if (part.buffer) result = fmt === 'obj' ? loader.parse(new TextDecoder().decode(part.buffer)) : fmt === 'glb' || fmt === 'gltf' ? await loader.parseAsync(part.buffer, '') : loader.parse(part.buffer);
-    else result = await loader.loadAsync(part.url);
+    let buffer = part.buffer;
+    if (!buffer) {   // served by the hub, which wants the token (loader.loadAsync can't send it)
+      const r = await hubFetch(part.url);
+      if (!r.ok) throw new Error(`Could not load ${part.name} (HTTP ${r.status})`);
+      buffer = await r.arrayBuffer();
+    }
+    const result = fmt === 'obj' ? loader.parse(new TextDecoder().decode(buffer)) : fmt === 'glb' || fmt === 'gltf' ? await loader.parseAsync(buffer, '') : loader.parse(buffer);
     let obj;
     if (result.isBufferGeometry) obj = new THREE.Mesh(result, partMaterial(i));
     else obj = result.scene || result;
@@ -765,7 +769,7 @@ async function send() {
       section: features?.serializeSection() || null,
       images: state.model ? captureViews() : [],
     };
-    const r = await fetch('/api/submit', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
+    const r = await hubFetch('/api/submit', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
     const j = await r.json();
     if (r.status === 409) { await refreshState(); throw new Error('that session disconnected. Pick a session in "Send to" and press Send again.'); }
     if (!r.ok) throw new Error(j.error || r.statusText);
@@ -778,6 +782,23 @@ async function send() {
 $('#composer').onsubmit = (e) => { e.preventDefault(); send(); };
 
 // ───────────────────────── Hub connection ─────────────────────────
+// The hub embeds a random token in index.html (other sites can't read it) and wants
+// it on every API call. A new hub (after a takeover) has a new token: fetch it again
+// from the page instead of reloading, so unsent markup survives.
+let hubToken = document.querySelector('meta[name="cad-sketch-token"]')?.content || '';
+async function refreshToken() {
+  try {
+    const html = await (await fetch('/', { cache: 'no-store' })).text();
+    const m = /name="cad-sketch-token" content="([0-9a-f]+)"/.exec(html);
+    if (m) hubToken = m[1];
+  } catch { /* hub down: retried later */ }
+}
+async function hubFetch(url, opts = {}, retry = true) {
+  const r = await fetch(url, { ...opts, headers: { ...(opts.headers || {}), 'x-cad-sketch-token': hubToken } });
+  if (r.status === 403 && retry) { await refreshToken(); return hubFetch(url, opts, false); }
+  return r;
+}
+
 function renderSessions(sessions, preferred) {
   state.sessions = sessions;
   const sel = $('#sessionSelect');
@@ -821,7 +842,7 @@ function addMessage(m) {
 let lastModelId = null;
 async function refreshState(first = false) {
   try {
-    const s = await (await fetch('/api/state')).json();
+    const s = await (await hubFetch('/api/state')).json();
     renderSessions(s.sessions, s.model?.sessionId);
     if (first) renderThread(s.messages);
     if (s.model && s.model.id !== lastModelId) { lastModelId = s.model.id; showModel(s.model); }
@@ -829,12 +850,16 @@ async function refreshState(first = false) {
 }
 
 function connect() {
-  const es = new EventSource('/events');
+  const es = new EventSource('/events?token=' + encodeURIComponent(hubToken));
   es.addEventListener('hello', () => refreshState(true));
   es.addEventListener('state', () => refreshState());
   es.addEventListener('model', (e) => { const m = JSON.parse(e.data); lastModelId = m.id; state._lastPreferred = null; showModel(m); refreshState(); });
   es.addEventListener('message', (e) => { const m = JSON.parse(e.data); addMessage(m); if (m.from === 'claude') toast('New message from Claude'); });
-  es.onerror = () => renderSessions([], null);
+  es.onerror = () => {
+    renderSessions([], null);
+    // A 403 (new hub, new token) closes the stream for good: get the token again and reconnect.
+    if (es.readyState === EventSource.CLOSED) setTimeout(async () => { await refreshToken(); connect(); }, 1500);
+  };
 }
 connect();
 setInterval(() => refreshState(), 20000);
