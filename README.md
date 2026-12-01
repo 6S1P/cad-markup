@@ -18,6 +18,10 @@ It's a small local web app (three.js) plus an MCP server. It works with **Claude
 desktop app, IDE) and **Codex**, and with any MCP client that runs stdio servers. Everything stays
 on your machine.
 
+## Desktop app (new)
+
+`app/` is a standalone Windows CAD app: the parametric engine, an OpenCascade 3D view, a feature tree and Claude in a chat sidebar (no API key: it relays to Claude Code sessions). See [app/README.md](app/README.md).
+
 ## Quick start
 
 You need [Node.js](https://nodejs.org) 18.17 or newer.
