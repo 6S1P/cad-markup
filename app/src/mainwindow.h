@@ -53,6 +53,7 @@ public:
   cad::json sheets() const;
   void openSheet(const QString& id);
   void newSheet();
+  void showModel() { updateStage(true); }  // leaves a sheet for the 3D view
 
 protected:
   void closeEvent(QCloseEvent* e) override;
@@ -87,6 +88,7 @@ private:
   void onRebuilt(BuildPtr r);
   void syncMeshes();
   void updateStage(bool toModel = false);
+  void updateUndo();
   void showProperties(const QString& id);
   void setTool(const QString& tool);
   void autosave();

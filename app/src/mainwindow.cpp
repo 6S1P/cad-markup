@@ -81,13 +81,8 @@ MainWindow::MainWindow() {
   connect(model_, &AppModel::rebuilt, this, &MainWindow::onRebuilt);
   connect(model_, &AppModel::busyChanged, this, [this](bool b) { busy_->setText(b ? "Rebuilding…" : ""); });
   connect(model_, &AppModel::dirtyChanged, this, [this]() { updateTitle(); });
-  connect(model_, &AppModel::historyChanged, this, [this]() {
-    const cad::History& h = model_->history();
-    undoAct_->setEnabled(h.canUndo());
-    redoAct_->setEnabled(h.canRedo());
-    undoAct_->setText(h.canUndo() ? "Undo " + QString::fromStdString(h.nextUndo()->label) : "Undo");
-    redoAct_->setText(h.canRedo() ? "Redo " + QString::fromStdString(h.nextRedo()->label) : "Redo");
-  });
+  connect(model_, &AppModel::historyChanged, this, &MainWindow::updateUndo);
+  connect(markup_, &Markup::changed, this, &MainWindow::updateUndo);
   connect(&autosaveTimer_, &QTimer::timeout, this, &MainWindow::autosave);
   autosaveTimer_.start(30'000);
 
@@ -329,7 +324,15 @@ void MainWindow::buildMenu(QMenu* m) {
   refreshRecent();
 
   QMenu* editM = m->addMenu("Edit");
-  undoAct_ = add(editM, "Undo", QKeySequence::Undo, [this]() { model_->undo(); });
+  undoAct_ = add(editM, "Undo", QKeySequence::Undo, [this]() {
+    // While marking up (a markup tool is on), Ctrl+Z takes back the mark being drawn, then the
+    // last mark, before it touches the model.
+    if (stageStack_->currentWidget() == viewArea_ && viewer_->tool() != "select") {
+      if (viewer_->cancelDrafting()) return;
+      if (!markup_->isEmpty()) { markup_->remove(markup_->marks().back().uid); return; }
+    }
+    model_->undo();
+  });
   redoAct_ = add(editM, "Redo", QKeySequence::Redo, [this]() { model_->redo(); });
   undoAct_->setEnabled(false);
   redoAct_->setEnabled(false);
@@ -591,6 +594,7 @@ void MainWindow::setTool(const QString& tool) {
   if (toolButtons_.contains(tool)) toolButtons_[tool]->setChecked(true);
   refreshIcons();
   if (tool != "select") viewer_->setFocus();
+  updateUndo();
 }
 
 void MainWindow::applyTheme(bool dark) {
@@ -832,6 +836,18 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       click(0.40, 0.25);
       click(0.62, 0.40);
       setTool("pin");
+      // CAD_MARKUP_DEMO_EDIT: drag mark 1's badge to another spot, then Ctrl+Z the last mark.
+      if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_EDIT") && markup_->count() == 4) {
+        P3 a = markup_->marks()[0].points[0];
+        QPointF from = viewer_->toScreenPublic(a);
+
+        QPointF to = snap(QPointF(0.5, 0.5));
+        to = QPointF(viewer_->width() * to.x(), viewer_->height() * to.y());
+        mouse(QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton);
+        for (int i = 1; i <= 10; ++i) mouse(QEvent::MouseMove, from + (to - from) * (i / 10.0), Qt::NoButton, Qt::LeftButton);
+        mouse(QEvent::MouseButtonRelease, to, Qt::LeftButton, Qt::NoButton);
+        undoAct_->trigger();
+      }
     }
     // CAD_MARKUP_DEMO_SHEET: draw a sketch sheet with the Sketchbook tools, like a user.
     if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_SHEET")) {
@@ -865,6 +881,16 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       wait = 5000;
     }
     QTimer::singleShot(wait, this, [this, path]() {
+      // CAD_MARKUP_DEMO_EDIT with a send: click the first mark row of the sent message, which
+      // shows its marks on the model again.
+      if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_EDIT"))
+        for (QLabel* l : chat_->findChildren<QLabel*>())
+          if (l->property("recallIndex").isValid() && l->property("recallIndex").toInt() == 0) {
+            QMouseEvent e(QEvent::MouseButtonPress, QPointF(2, 2), l->mapToGlobal(QPointF(2, 2)), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(l, &e);
+            break;
+          }
+      QApplication::processEvents();
       // What the window really shows (the 3D view as drawn, not re-rendered offscreen),
       // captured even when other windows cover it.
       QString screenPath = path;
@@ -895,13 +921,15 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       json marks = json::array();
       for (const Mark& m : markup_->marks())
         marks.push_back({{"type", m.type.toStdString()}, {"intent", m.intent.toStdString()},
-                         {"owner", m.owner.toStdString()}, {"points", int(m.points.size())}, {"note", m.note.toStdString()}});
+                         {"owner", m.owner.toStdString()}, {"points", int(m.points.size())}, {"note", m.note.toStdString()},
+                         {"at", {m.points.value(0)[0], m.points.value(0)[1], m.points.value(0)[2]}}});
       json report = {{"marks", marks}, {"viewRect", viewRect}, {"features", 0}, {"errors", 0}, {"faces", 0},
                      {"describe", markup_->describe([this](const QString& id) { return id; }).toStdString()}};
       json sheetCounts = json::array();
       for (const auto& s : sheets()) sheetCounts.push_back(sheet::count(s));
       report["sheets"] = sheetCounts;
       report["sheetOpen"] = stageStack_->currentWidget() == sheetArea_;
+      report["recalled"] = viewer_->recalledCount();
       if (BuildPtr b = model_->last()) {
         int errors = 0;
         for (const auto& f : b->features) errors += f.status == "error";
@@ -1260,4 +1288,15 @@ void MainWindow::newSheet() {
   editSheet(s, "New sketch sheet");
   openSheet(id);
   sheetView_->setTool("line");
+}
+
+// Undo takes back marks first while a markup tool is on (see the Undo action), so it is
+// available then even when the model has no history.
+void MainWindow::updateUndo() {
+  const cad::History& h = model_->history();
+  bool marking = stageStack_ && stageStack_->currentWidget() == viewArea_ && viewer_->tool() != "select" && !markup_->isEmpty();
+  undoAct_->setEnabled(h.canUndo() || marking);
+  redoAct_->setEnabled(h.canRedo());
+  undoAct_->setText(marking ? "Undo the last mark" : h.canUndo() ? "Undo " + QString::fromStdString(h.nextUndo()->label) : "Undo");
+  redoAct_->setText(h.canRedo() ? "Redo " + QString::fromStdString(h.nextRedo()->label) : "Redo");
 }

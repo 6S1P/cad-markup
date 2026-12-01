@@ -9,6 +9,7 @@
 #pragma once
 
 #include <QComboBox>
+#include <QHash>
 #include <nlohmann/json.hpp>
 #include <vector>
 #include <QFrame>
@@ -24,6 +25,7 @@
 #include <QVBoxLayout>
 
 #include "claudeprocess.h"
+#include "markup.h"
 
 class MainWindow;
 class Relay;
@@ -60,7 +62,8 @@ private:
   Page& page(const QString& sessionId);
   QWidget* makeEmptyState();
   void addRow(const QString& sid, QWidget* w, Qt::Alignment align = {});
-  QLabel* bubble(const QString& sessionId, const QString& text, bool mine, const QImage& shot = {}, const QStringList& marks = {});
+  QLabel* bubble(const QString& sessionId, const QString& text, bool mine, const QImage& shot = {}, const QStringList& marks = {},
+                 const QVector<Mark>& sentMarks = {});
   void addStep(const QString& sessionId, const QString& text, bool error = false);
   void addNote(const QString& sessionId, const QString& text);
   void updateCard(const QString& sessionId, const QString& group);
@@ -97,6 +100,7 @@ private:
   QWidget* marksBox_;
   QVBoxLayout* marksLay_;
   QMap<int, QWidget*> markRows_;
+  QHash<QObject*, QVector<Mark>> recall_;  // sent bubble -> the marks it carried
   QLabel* selection_;
   QPlainTextEdit* input_;
   QLabel* hint_;
