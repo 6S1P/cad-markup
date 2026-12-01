@@ -14,7 +14,7 @@ committed or pushed to `main`, and #7 (`m2-desktop` into `main`) is still open f
 | 6 | Mark editing: drag badges, Ctrl+Z marks, zoom from chat rows, sent marks shown again | [#16](https://github.com/6S1P/cad-markup/pull/16) | done |
 | 7 | Feature references: "#3" in replies links to and selects feature #3 | [#17](https://github.com/6S1P/cad-markup/pull/17) | done |
 | 8 | Assemblies: `parts` (own features, placed with at/rotate), tree rows, move/turn dialog | [#18](https://github.com/6S1P/cad-markup/pull/18) | done (simple: no mates) |
-| 9 | Speed and feel: Claude Code starts when a chat opens; per-chat model; progress line | see the "Speed and feel" PR (this branch) | done |
+| 9 | Speed and feel: Claude Code starts when a chat opens; per-chat model; progress line | [#19](https://github.com/6S1P/cad-markup/pull/19) | done |
 
 ## What you need to do
 - Review and merge #7 (`m2-desktop` into `main`).
