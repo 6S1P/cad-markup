@@ -36,7 +36,9 @@ void collectParams(const json& v, const Params& params, std::set<std::string>& o
 // parameters it uses. Changing one parameter changes the key of the first feature using
 // it, and through the chain every feature after it.
 std::string stepKey(const std::string& prev, const Feature& f, const Params& params) {
-  std::string text = prev + "\n" + f.data.dump();
+  json data = f.data;
+  data.erase("name");  // renaming a feature does not change its geometry
+  std::string text = prev + "\n" + data.dump();
   std::set<std::string> used;
   collectParams(f.data, params, used);
   char buf[64];
@@ -90,6 +92,7 @@ RebuildResult Engine::rebuild(const Document& doc) {
     if (hit != cache_.end()) {
       st = hit->second.state;
       fs = hit->second.status;
+      fs.name = f.name;  // the name is not part of the key
       fs.cached = true;
       fs.ms = 0;
       ++res.reused;

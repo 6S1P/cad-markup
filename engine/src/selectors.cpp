@@ -65,6 +65,11 @@ void checkKeys(const json& sel, const std::set<std::string>& allowed, const char
   }
 }
 
+std::string featureId(const json& sel) {
+  if (!sel["feature"].is_string()) throw FeatureError("selector \"feature\" must be a feature id string");
+  return sel["feature"].get<std::string>();
+}
+
 template <class C>
 std::string join(const C& items, const std::string& sep) {
   std::string s;
@@ -177,7 +182,7 @@ std::vector<int> selectFaces(Kernel& k, const State& st, const json& sel, const 
     picked = out;
   };
   if (sel.contains("feature")) {
-    std::string id = sel["feature"].get<std::string>();
+    std::string id = featureId(sel);
     filter([&](const FaceInfo&, int i) { return size_t(i) < st.faceOwner.size() && st.faceOwner[i] == id; });
   }
   if (sel.contains("type")) {
@@ -233,7 +238,7 @@ std::vector<int> selectEdges(Kernel& k, const State& st, const json& sel, const 
     picked = out;
   };
   if (sel.contains("feature")) {
-    std::string id = sel["feature"].get<std::string>();
+    std::string id = featureId(sel);
     filter([&](const EdgeInfo& e) {
       for (int f : e.faces) {
         if (f >= 0 && size_t(f) < st.faceOwner.size() && st.faceOwner[f] == id) return true;

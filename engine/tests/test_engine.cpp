@@ -381,3 +381,13 @@ TEST_CASE("examples build cleanly") {
     for (const auto& f : r.features) CHECK(f.warning.empty());
   }
 }
+
+TEST_CASE("renaming a feature reuses the cache") {
+  Engine e(kernel());
+  build(e, doc(std::string("[") + kBox + "]", kBoxParams));
+  std::string renamed = std::string("[") + kBox + "]";
+  renamed.replace(renamed.find("\"id\": \"base\""), 12, "\"id\": \"base\", \"name\": \"Plate\"");
+  auto r = build(e, doc(renamed, kBoxParams));
+  CHECK(r.reused == 2);
+  CHECK(status(r, "base").name == "Plate");
+}
