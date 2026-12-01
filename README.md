@@ -131,15 +131,36 @@ x right and y up.
   mm (numbered per sheet, e.g. `S1#2`), plus an image of each sheet. If you only drew on sheets, the 3D
   screenshots are left out.
 
+## Talk to Claude in the app
+
+The sidebar is a chat. Type a message, draw on the model, or both, and press Enter. Replies
+appear in the same sidebar, so you never have to switch windows. Marks stay on the model after
+you send them; they are only sent again if you change them.
+
+There are two kinds of sessions in the menu at the top of the sidebar:
+
+- **Sessions you already have** (Claude Code, Codex...) that connected through this MCP server.
+  They answer in the sidebar with `reply_in_app` and keep listening (`wait_for_markup`) until you
+  say you're done. If a session isn't listening, your message waits for it, and the thread says so.
+- **New sessions started from the app** (**+ New**, marked *(app)*): pick a project folder and the
+  app runs Claude Code there. Replies stream in as they are written, tool steps show as short
+  lines, and anything that needs permission (commands, web access, and file edits unless you let
+  it edit freely) shows up as an **Allow / Deny** card. **Stop** ends the current turn.
+  These are ordinary Claude Code sessions saved on disk: **⋯ → Continue in Claude** gives you the
+  `claude --resume <id>` command to open the same conversation in a terminal (stop it in the app
+  first). They use Claude Code's own login: if you only use the Claude desktop app, run `claude`
+  in a terminal once and type `/login`.
+
 ## Which session receives it
 
-Every agent session that has the server configured shows up in the **Send to** menu. One process
-(the first to start) serves the app; the others register with it, and if it exits, the next one
-takes over, so the app keeps working while sessions come and go.
+Every agent session that has the server configured shows up in the sidebar's session menu. One
+process (the first to start) serves the app; the others register with it, and if it exits, the
+next one takes over, so the app keeps working while sessions come and go. Sessions started from
+the app run inside that process, so they stop if it exits; your next message starts them again.
 
 The session that showed the model is picked by default. A green pulsing dot means that session is
-actively waiting (`wait_for_markup`). Otherwise the markup waits in that session's inbox until the
-agent calls `get_markup` (for example when you say "check my markup").
+actively waiting (`wait_for_markup`) or working. Otherwise the markup waits in that session's inbox
+until the agent calls `get_markup` (for example when you say "check my markup").
 
 How a session is named in the menu, first match wins:
 
@@ -198,6 +219,9 @@ How a session is named in the menu, first match wins:
   sessions read it from `data/hub-<port>.token` (readable only by you); the app gets it inside its
   own page, which other sites cannot read. Requests from other origins are refused.
 - `show_model` only copies files with model extensions and refuses symbolic links.
+- The chat history is kept in `data/messages.json` and the app-started sessions in `data/chats.json`.
+  Starting a session from the app needs the same token as everything else, so other web pages
+  cannot start one.
 
 ## Configuration
 
@@ -205,8 +229,9 @@ How a session is named in the menu, first match wins:
 | --- | --- | --- |
 | `CAD_MARKUP_PORT` | `4317` | Port of the app and hub |
 | `CAD_MARKUP_DATA` | `data/` next to `server.mjs` (`~/.cad-markup` via npx) | Where models, markup and the token live. All sessions must use the same one. |
-| `CAD_MARKUP_SESSION_NAME` | folder name | Label in the Send to menu |
+| `CAD_MARKUP_SESSION_NAME` | folder name | Label in the session menu |
 | `CAD_MARKUP_NO_BROWSER` | unset | Never open a browser window |
+| `CAD_MARKUP_CLAUDE` | `claude` on PATH | Claude Code executable for sessions started from the app |
 
 ## Running from a clone
 
