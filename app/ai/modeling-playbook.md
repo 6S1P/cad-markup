@@ -46,6 +46,13 @@ Values may be numbers or expressions with parameters ("w/2 + 3", sin/cos in degr
 - hole: {"plane": like a sketch plane (usually {"face": ...}), "points": [[x,y],...], "size": "M3", "kind": "clearance"|"tap" | "d", "depth" | "through": true}
 - fillet: {"edges": selector, "r"} · chamfer: {"edges": selector, "d"}
 - shell: {"faces": selector (faces to remove), "thickness"} (inward)
+- linear_pattern: {"features": [ids] | "faces": selector, "direction": "x"|[dx,dy,dz]|{"edge": selector}, "count" (incl. the original), "spacing" | "extent", "direction2"?, "count2"?, "spacing2"?}
+- circular_pattern: {"features", "axis": "z"|{"point","dir"}|{"edge": selector}|{"face": selector (cylinder)}, "count", "angle"?: 360}
+- mirror: {"features", "plane": like a sketch plane, or {"face": selector}} (keeps the originals)
+  Patterns and mirror repeat what extrude/revolve/hole/import (or another pattern) added or cut,
+  with the same op. Copies belong to the pattern: fillet them with {"feature": "<pattern id>"}.
+  For evenly spaced holes or bosses, prefer one feature + a pattern with count and spacing as
+  parameters over listing every point.
 - feature "suppressed": true skips it; document "rollback": id stops the rebuild after it.
 
 ## Selectors

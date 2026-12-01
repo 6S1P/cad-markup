@@ -187,7 +187,32 @@ Walls grow inward, so the outside stays where it was.
 | clearance (ISO 273 normal) | 2.4 | 2.9 | 3.4 | 4.5 | 5.5 | 6.6 | 9 | 11 | 13.5 |
 | tap drill | 1.6 | 2.05 | 2.5 | 3.3 | 4.2 | 5.0 | 6.8 | 8.5 | 10.2 |
 
-Pattern, mirror and sketch constraints come later.
+**`linear_pattern`**, **`circular_pattern`**, **`mirror`** repeat the solids that earlier
+features added or cut (`extrude`, `revolve`, `hole`, `import`, or another pattern / mirror),
+with the same op: a pattern of a hole drills more holes, a pattern of a boss adds more
+bosses. The originals stay. Which features: `features: ["h1", "boss"]` (or one id), or
+`faces: selector` (the features that made those faces). Copies are owned by the pattern, so
+`{"feature": "p1"}` selects them (to fillet them all, say). Fillets, chamfers and shells
+can't be repeated: pattern what they round, then fillet the pattern.
+
+- `linear_pattern`: `direction` (`"x"`, `"-y"`, `[dx, dy, dz]` or `{"edge": selector}`, a
+  straight edge), `count` (with the original, >= 2), `spacing` (between neighbours) or
+  `extent` (first to last). Optional second direction for a grid: `direction2`, `count2`,
+  `spacing2` / `extent2`.
+- `circular_pattern`: `axis` (`"z"` through the origin, `{"point": [x, y, z], "dir": "z"}`,
+  `{"edge": selector}` (a circle edge's axis) or `{"face": selector}` (a cylinder's axis)),
+  `count`, `angle` (default 360: spread evenly all around; less: the last copy is at `angle`).
+- `mirror`: `plane` like a sketch plane (`"YZ"`, `{"origin", "normal"}`, `offset`), or
+  `{"face": selector}` (a flat face: the copy lands on the other side of it).
+
+```json
+{"id": "p1", "type": "linear_pattern", "features": ["h1"], "direction": "x", "count": 4, "spacing": "pitch"}
+{"id": "c1", "type": "circular_pattern", "features": ["rib"], "axis": {"face": {"feature": "hub", "type": "cylinder"}}, "count": 6}
+{"id": "m1", "type": "mirror", "features": ["boss", "h2"], "plane": "YZ"}
+```
+
+Errors say what to do instead (e.g. a pattern of a fillet lists the features that can be
+repeated). Sketch constraints come later.
 
 ### Selectors
 
@@ -244,7 +269,7 @@ Examples:
 | `src/engine.*` | rebuild loop, cache, statuses |
 | `src/main.cpp` | CLI |
 | `tests/` | doctest suite (`ctest`) |
-| `examples/` | `bracket` (M3 holes, fillets), `knob` (revolve), `enclosure` (shell) |
+| `examples/` | `bracket` (M3 holes, fillets), `knob` (revolve), `enclosure` (shell), `flange` (circular pattern, mirror) |
 
 ## Known limits (v1)
 

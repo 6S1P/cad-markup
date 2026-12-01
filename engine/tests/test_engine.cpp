@@ -376,7 +376,7 @@ TEST_CASE("mesh has per-face ranges") {
 }
 
 TEST_CASE("examples build cleanly") {
-  for (const char* name : {"bracket", "knob", "enclosure"}) {
+  for (const char* name : {"bracket", "knob", "enclosure", "flange"}) {
     CAPTURE(name);
     Engine e(kernel());
     auto r = build(e, loadDocument(std::string(CADENGINE_EXAMPLES_DIR) + "/" + name + ".cad.json"));
