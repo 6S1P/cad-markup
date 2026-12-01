@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "units": "mm",
+  "parameters": {"r": 15, "grip_h": 12, "stem_r": 4, "stem_h": 8, "shaft_d": 6},
+  "features": [
+    {"id": "profile", "type": "sketch", "name": "Half profile", "plane": "XZ",
+     "entities": [{"type": "polygon", "points": [
+       [0, 0], ["r", 0], ["r", "grip_h - 4"], ["r - 3", "grip_h"],
+       ["stem_r", "grip_h"], ["stem_r", "grip_h + stem_h"], [0, "grip_h + stem_h"]]}]},
+    {"id": "body", "type": "revolve", "name": "Knob body", "sketch": "profile", "axis": "y"},
+    {"id": "stem_round", "type": "fillet", "name": "Round stem top",
+     "edges": {"type": "circle", "at": "+z"}, "r": 1},
+    {"id": "shaft", "type": "hole", "name": "Shaft bore",
+     "plane": {"face": {"normal": "-z"}}, "points": [[0, 0]], "d": "shaft_d", "depth": 10}
+  ]
+}

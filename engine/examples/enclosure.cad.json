@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "units": "mm",
+  "parameters": {"w": 80, "d": 50, "h": 30, "wall": 2, "corner_r": 6},
+  "features": [
+    {"id": "outline", "type": "sketch", "plane": "XY",
+     "entities": [{"type": "rectangle", "width": "w", "height": "d", "r": "corner_r"}]},
+    {"id": "block", "type": "extrude", "name": "Block", "sketch": "outline", "depth": "h"},
+    {"id": "bottom_round", "type": "fillet", "name": "Round bottom edges",
+     "edges": {"feature": "block", "at": "-z"}, "r": 3},
+    {"id": "hollow", "type": "shell", "name": "Hollow, open top",
+     "faces": {"feature": "block", "normal": "+z"}, "thickness": "wall"},
+    {"id": "usb_sketch", "type": "sketch", "name": "USB-C cutout",
+     "plane": {"face": {"feature": "block", "normal": "-y"}},
+     "entities": [{"type": "rectangle", "center": [0, 12], "width": 10, "height": 4, "r": 1.5}]},
+    {"id": "usb", "type": "extrude", "sketch": "usb_sketch", "op": "cut", "depth": "wall + 1"},
+    {"id": "screw_holes", "type": "hole", "name": "Lid screw holes (tap)",
+     "plane": {"face": {"feature": "hollow", "normal": "+z", "at": "+z"}},
+     "points": [["-w/2 + 1", 0], ["w/2 - 1", 0]], "size": "M2", "kind": "tap", "depth": 6}
+  ]
+}
