@@ -1,8 +1,10 @@
 # Instructions for AI agents (Codex, Claude Code, others)
 
-You are working on CAD Markup: a local three.js markup app plus an MCP server (`server.mjs`)
-that delivers the user's markup to agent sessions. Read `README.md` for what it does and
-`CONTRIBUTING.md` for the full rules. The rules that matter most for you:
+You are working on CAD Markup: a Windows desktop CAD app (Qt 6 + OpenCascade) where the user
+marks up a part and Claude builds it through the app's `cad_*` tools. `app/` is the UI, `engine/`
+the parametric `.cad.json` engine, `server.mjs` a small MCP bridge that forwards existing Claude
+Code sessions to the app. Read `README.md`, `app/README.md`, `engine/README.md` and
+`CONTRIBUTING.md`. The rules that matter most for you:
 
 - **`main` always works.** Never commit to `main` directly. Create a branch, commit there, and
   open a pull request.
@@ -10,20 +12,24 @@ that delivers the user's markup to agent sessions. Read `README.md` for what it 
   PRs without review. Every other PR, including other maintainers', is reviewed and merged by the
   lead. Never merge unless your person asks you to, and only if the rule allows it for them.
 - **Never force-push to `main`.** Never rewrite history others have pulled.
-- **Never commit `data/`** or anything from `~/.cad-markup/` (CAD models, screenshots, the hub
-  token), and never add models from real projects as test data. `test/demo.mjs` generates one.
+- **Never commit `data/`** or anything from `~/.cad-markup/` (CAD models, screenshots, the token),
+  and never add models from real projects as test data.
 - **Small commits**, each with a message that says why.
-- Run `npm test` before opening or updating a PR, and say in the PR what you ran and what you
-  checked by hand in the app.
+- Before opening or updating a PR: build the engine and the app, run `ctest` (engine) and
+  `npm test` (bridge), and say in the PR what you ran and what you checked by hand.
 
 ## Working on the code
 
-- `server.mjs` is both the MCP stdio server and the HTTP hub. Logs go to stderr only (stdout is
-  the MCP channel).
-- Every hub endpoint except static files requires the per-start token (`x-cad-markup-token`
-  header or `?token=`) and refuses foreign `Origin`s. New endpoints must keep that; add a test
-  case in `test/smoke.mjs`.
-- `npm test` uses port 4399 and a temp data folder, so it's safe while the user's own hub runs
-  on 4317. Don't kill processes on 4317: that is the user's live app.
-- The app has no build step: plain ES modules in `public/`, three.js served from `node_modules`.
-- `window.__cadmarkup` in the app exposes state for debugging.
+- Toolchain: MSYS2 UCRT64 (`export PATH=/c/msys64/ucrt64/bin:$PATH`); commands in CONTRIBUTING.md.
+- Check the UI without clicking: `app/build/cadmarkup.exe [file] --shot out.png [--demo]
+  [--light|--dark]` writes `out.png` and `out-screen.png` (the real window; only it shows
+  on-screen bugs). Always set `CAD_MARKUP_PROFILE` to a temp folder; `CAD_MARKUP_CLAUDE=test/fake-claude.mjs`
+  stands in for Claude Code and `CAD_MARKUP_DEMO_SEND="text"` sends a message.
+- The user may be running the installed app and its tool endpoint. Never kill processes you
+  didn't start, and don't rebuild `app/dist` while the installed app runs from it.
+- The relay (`app/src/relay.cpp`) needs the token and refuses foreign `Origin`s; keep that for
+  new endpoints. `server.mjs` logs to stderr only (stdout is the MCP channel).
+- OpenCascade: display AIS objects with a real selection mode (not -1) or picking breaks; marker
+  images are read bottom-up and drawn as square sprites; the view learns its size only via
+  `MustBeResized`.
+- Don't rewrite source files with PowerShell `Get-Content`/`Set-Content` (it double-encodes UTF-8).
