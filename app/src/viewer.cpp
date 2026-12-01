@@ -1,4 +1,4 @@
-#include "viewer.h"
+﻿#include "viewer.h"
 
 #include <QMouseEvent>
 #include <QWheelEvent>
@@ -89,10 +89,28 @@ void Viewer::setDark(bool dark) {
   update();
 }
 
-void Viewer::showEvent(QShowEvent*) { init(); }
+void Viewer::showEvent(QShowEvent*) {
+  init();
+  view_->MustBeResized();  // shown after being hidden: the window may have a new size
+  view_->Invalidate();
+  update();
+}
 
 void Viewer::paintEvent(QPaintEvent*) {
   init();
+  // The view learns its window's size only when told (MustBeResized). Qt can give the
+  // native window its real size after the resize event it sends us, e.g. when the view
+  // first appears from behind the welcome screen; the view then kept drawing at the
+  // placeholder size into a corner, the rest black. So: resize whenever the window's
+  // size differs from the size the view last drew at.
+  int w = 0, h = 0;
+  view_->Window()->Size(w, h);
+  if (w != drawnW_ || h != drawnH_) {
+    drawnW_ = w;
+    drawnH_ = h;
+    view_->MustBeResized();
+    view_->Invalidate();
+  }
   view_->InvalidateImmediate();
   FlushViewEvents(ctx_, view_, true);
 }

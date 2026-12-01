@@ -123,6 +123,7 @@ private:
   QList<Pick> picks_;
   QTimer flashTimer_;
   bool xray_ = false, section_ = false, edges_ = true, dark_ = false, firstFit_ = true;
+  int drawnW_ = -1, drawnH_ = -1;  // window size the view last drew at (see paintEvent)
 
   // Reference meshes.
   QMap<QString, Handle(AIS_Shape)> meshes_;      // mesh id -> shown mesh
