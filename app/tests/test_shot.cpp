@@ -135,6 +135,31 @@ int main(int argc, char** argv) {
     check(sel.size() == 1 && sel[0].toString() == "wall", "link: clicking #4 in the reply selected feature #4 (" +
                                                               (sel.size() ? sel[0].toString() : QString("nothing")) + ")");
   }
+  // Speed and feel: the chat's model reaches Claude Code (--model), and while Claude edits,
+  // the status line says what it is doing to which feature.
+  {
+    QString base = tmp.filePath("progress");
+    QString log = tmp.filePath("fake-claude.log");
+    QProcess p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-progress"));
+    env.insert("CAD_MARKUP_CLAUDE", QDir(examples.filePath("../../test")).absoluteFilePath("fake-claude.mjs"));
+    env.insert("FAKE_CLAUDE_LOG", log);
+    env.insert("CAD_MARKUP_MODEL", "haiku");
+    env.insert("CAD_MARKUP_DEMO_SEND", "edit please, slow");
+    p.setProcessEnvironment(env);
+    p.start(exe, {examples.filePath("bracket.cad.json"), "--shot", base + ".png", "--light"});
+    bool done = p.waitForFinished(90000);
+    if (!done) p.kill();
+    check(done && p.exitCode() == 0, "progress: app ran and quit");
+    QFile rf(base + "-report.json");
+    QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+    QString st = rep["chatStatus"].toString();
+    check(st.contains("Editing") && st.contains("Upright wall") && st.contains("Haiku"), "progress: status says what Claude edits (" + st + ")");
+    QFile lf(log);
+    QString args = lf.open(QIODevice::ReadOnly) ? QString::fromUtf8(lf.readAll()) : QString();
+    check(args.contains("\"--model\",\"haiku\""), "progress: Claude Code started with --model haiku");
+  }
   // The Sketchbook: a sheet drawn with its tools (CAD_MARKUP_DEMO_SHEET), shown in the stage.
   {
     QString base = tmp.filePath("sheet");

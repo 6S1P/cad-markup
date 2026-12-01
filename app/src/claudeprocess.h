@@ -25,6 +25,13 @@ public:
   bool running() const { return proc_ && proc_->state() != QProcess::NotRunning; }
   bool busy() const { return busy_; }
   QString resumeCommand() const;
+  // The model for this chat: "" (Claude Code's default), "opus", "sonnet", "haiku". Changing
+  // it restarts the process on the next message (the conversation resumes).
+  QString model() const { return model_; }
+  void setModel(const QString& model);
+  static QString modelLabel(const QString& model);
+  // Starts Claude Code now (a chat was opened), so the first message doesn't wait for it.
+  bool warm() { return start(); }
 
   // mcpUrl/token: the relay; systemPrompt: appended to Claude Code's own.
   void configure(const QString& mcpUrl, const QString& token, const QString& systemPrompt);
@@ -41,6 +48,7 @@ signals:
   void delta(const QString& text);
   void text(const QString& text);
   void tool(const QString& summary);
+  void toolUse(const QString& name, const QJsonObject& input);  // the same, with the tool's input
   void toolError(const QString& text);
   void busyChanged(bool busy);
   void error(const QString& message);
@@ -52,7 +60,7 @@ private:
   void onLine(const QByteArray& line);
   void setBusy(bool b);
 
-  QString id_, name_, cwd_;
+  QString id_, name_, cwd_, model_;
   bool started_;
   QString mcpUrl_, token_, systemPrompt_;
   QProcess* proc_ = nullptr;

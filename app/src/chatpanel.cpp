@@ -2,6 +2,11 @@
 
 #include <QAbstractTextDocumentLayout>
 #include <QApplication>
+#include <QDateTime>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QMenu>
+#include <QRegularExpression>
 #include <QDesktopServices>
 #include <QUrl>
 #include <QClipboard>
@@ -136,16 +141,41 @@ ChatPanel::ChatPanel(MainWindow* win, Relay* relay, Markup* markup)
 
   connect(input_->document(), &QTextDocument::contentsChanged, this, [this]() { fitInput(); updateComposer(); });
   connect(sendBtn_, &QToolButton::clicked, this, &ChatPanel::send);
-  connect(newBtn_, &QToolButton::clicked, this, [this]() {
-    ClaudeProcess* p = newAppSession();
-    sessions_->setCurrentIndex(sessions_->findData(p->id()));
-    input_->setFocus();
+  // + New: pick the model (speed) for the new chat; the last pick becomes the default.
+  auto* newMenu = new QMenu(newBtn_);
+  for (auto [m, label] : std::initializer_list<std::pair<const char*, const char*>>{
+           {"", "Default model (your Claude Code setting)"}, {"opus", "Opus · best, slower"},
+           {"sonnet", "Sonnet · balanced"}, {"haiku", "Haiku · fastest"}}) {
+    QString model = m;
+    newMenu->addAction(QString("New chat · %1").arg(label), this, [this, model]() {
+      QSettings().setValue("defaultModel", model);
+      ClaudeProcess* p = newAppSession({}, model);
+      sessions_->setCurrentIndex(sessions_->findData(p->id()));
+      warm(p);
+      input_->setFocus();
+    });
+  }
+  newBtn_->setMenu(newMenu);
+  newBtn_->setPopupMode(QToolButton::InstantPopup);
+  newBtn_->setStyleSheet("QToolButton::menu-indicator { image: none; }");
+  moreBtn_ = more;
+  connect(more, &QToolButton::clicked, this, &ChatPanel::showMoreMenu);
+  progressTimer_ = new QTimer(this);
+  progressTimer_->setInterval(1000);
+  connect(progressTimer_, &QTimer::timeout, this, &ChatPanel::updateProgress);
+  // Typing into an empty chat starts a session right away, so Claude Code is up by Send.
+  connect(input_->document(), &QTextDocument::contentsChanged, this, [this]() {
+    if (current().isEmpty() && !input_->toPlainText().trimmed().isEmpty()) {
+      ClaudeProcess* p = newAppSession();
+      sessions_->setCurrentIndex(sessions_->findData(p->id()));
+      warm(p);
+    }
   });
-  connect(more, &QToolButton::clicked, this, &ChatPanel::showConnectHelp);
   connect(stopBtn_, &QToolButton::clicked, this, [this]() { if (auto* a = app(current())) a->interrupt(); });
   connect(sessions_, &QComboBox::currentIndexChanged, this, [this]() {
     QString id = current();
     if (!id.isEmpty()) pages_->setCurrentWidget(page(id).scroll);
+    if (ClaudeProcess* p = app(id)) warm(p);  // opening a chat starts its Claude Code
     refreshSessions();
   });
   connect(relay_, &Relay::sessionsChanged, this, &ChatPanel::refreshSessions);
@@ -193,10 +223,13 @@ ChatPanel::ChatPanel(MainWindow* win, Relay* relay, Markup* markup)
   for (const QVariant& v : QSettings().value("appSessions").toList()) {
     QVariantMap m = v.toMap();
     auto* p = new ClaudeProcess(m["id"].toString(), m["name"].toString(), m["cwd"].toString(), m["started"].toBool(), this);
+    p->setModel(m["model"].toString());
     apps_ << p;
     relay_->touch(p->id(), p->name(), "app");
   }
   refreshSessions();
+  // The chat that is open at start starts its Claude Code now (in the background).
+  if (ClaudeProcess* p = app(current())) QTimer::singleShot(500, this, [this, p]() { warm(p); });
   fitInput();
   updateComposer();
 }
@@ -224,12 +257,27 @@ QString ChatPanel::systemPrompt() const {
          Relay::playbook();
 }
 
-ClaudeProcess* ChatPanel::newAppSession(const QString& nameIn) {
+QString ChatPanel::defaultModel() const {
+  if (qEnvironmentVariableIsSet("CAD_MARKUP_MODEL")) return qEnvironmentVariable("CAD_MARKUP_MODEL");
+  return QSettings().value("defaultModel").toString();
+}
+
+void ChatPanel::warm(ClaudeProcess* p) {
+  if (!p || p->running() || signIn_->running() || !retry_.isEmpty()) return;
+  p->configure(relay_->mcpUrl(p->id()), relay_->token(), systemPrompt());
+  wire(p);
+  p->warm();
+  refreshSessions();
+}
+
+ClaudeProcess* ChatPanel::newAppSession(const QString& nameIn, const QString& modelIn) {
+  const QString model = modelIn == "default" ? defaultModel() : modelIn;
   QString base = win_->model()->path().isEmpty() ? "New part" : QFileInfo(win_->model()->path()).completeBaseName().remove(".cad");
   QString name = nameIn.isEmpty() ? base : nameIn;
   QString cwd = win_->model()->path().isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)
                                                 : QFileInfo(win_->model()->path()).absolutePath();
   auto* p = new ClaudeProcess(QUuid::createUuid().toString(QUuid::WithoutBraces), name, cwd, false, this);
+  p->setModel(model);
   apps_ << p;
   relay_->touch(p->id(), name, "app");
   saveAppSessions();
@@ -239,7 +287,7 @@ ClaudeProcess* ChatPanel::newAppSession(const QString& nameIn) {
 
 void ChatPanel::saveAppSessions() {
   QVariantList list;
-  for (ClaudeProcess* p : apps_) list << QVariantMap{{"id", p->id()}, {"name", p->name()}, {"cwd", p->cwd()}, {"started", p->started()}};
+  for (ClaudeProcess* p : apps_) list << QVariantMap{{"id", p->id()}, {"name", p->name()}, {"cwd", p->cwd()}, {"started", p->started()}, {"model", p->model()}};
   QSettings().setValue("appSessions", list);
 }
 
@@ -267,14 +315,15 @@ void ChatPanel::refreshSessions() {
   if (ClaudeProcess* p = app(id)) {
     busy = p->busy();
     live = p->running();
-    st = busy ? "Working…" : p->running() ? "Ready" : "Starts when you send a message";
+    st = busy ? activity_.value(id, "Working…") : p->running() ? "Ready" : "Starts when you open or type";
+    st += " · " + ClaudeProcess::modelLabel(p->model());
   } else if (RelaySession* s = relay_->session(id)) {
     busy = s->working;
     live = s->listening;
     st = s->listening ? "Listening" : s->working ? "Working…" : "Connected, not listening. In that Claude session, say “listen to the CAD app”.";
     if (!s->inbox.empty()) st += QString(" · %1 message(s) waiting").arg(s->inbox.size());
   } else {
-    st = "Uses your Claude login · starts when you send";
+    st = "Uses your Claude login · starts when you type";
   }
   if (signIn_->running() || !retry_.isEmpty()) st = "Waiting for you to sign in";
   status_->setText(st);
@@ -673,13 +722,35 @@ void ChatPanel::wire(ClaudeProcess* p) {
     else bubble(p->id(), t, false);
     pg.live = nullptr;
   });
-  connect(p, &ClaudeProcess::tool, this, [this, p](const QString& t) { addStep(p->id(), t); });
+  connect(p, &ClaudeProcess::toolUse, this, [this, p](const QString& name, const QJsonObject& input) {
+    QString what = describeTool(name, input);
+    activity_[p->id()] = what + "…";
+    addStep(p->id(), what);
+    updateProgress();
+  });
+  connect(p, &ClaudeProcess::delta, this, [this, p]() {
+    if (activity_.value(p->id()) != "Writing…") { activity_[p->id()] = "Writing…"; updateProgress(); }
+  });
   connect(p, &ClaudeProcess::toolError, this, [this, p](const QString& t) { addStep(p->id(), t.left(300), true); });
   connect(p, &ClaudeProcess::error, this, [this, p](const QString& t) {
     if (isAuthError(t)) needSignIn(p->id());
     else if (!retry_.contains(p->id())) addNote(p->id(), t);
   });
-  connect(p, &ClaudeProcess::busyChanged, this, [this]() { refreshSessions(); });
+  connect(p, &ClaudeProcess::busyChanged, this, [this, p](bool busy) {
+    if (busy) {
+      turnStart_[p->id()] = QDateTime::currentMSecsSinceEpoch();
+      activity_[p->id()] = "Thinking…";
+      progressTimer_->start();
+    } else {
+      activity_.remove(p->id());
+      turnStart_.remove(p->id());
+      bool any = false;
+      for (ClaudeProcess* a : apps_) any |= a->busy();
+      if (!any) progressTimer_->stop();
+    }
+    refreshSessions();
+    updateProgress();
+  });
   connect(p, &ClaudeProcess::startedChanged, this, [this]() { saveAppSessions(); });
 }
 
@@ -862,3 +933,81 @@ std::vector<json> ChatPanel::pendingSheets() const {
   }
   return out;
 }
+
+// ── progress ─────────────────────────────────────────────────────────────────────
+
+QString ChatPanel::describeTool(const QString& name, const QJsonObject& in) const {
+  auto feature = [this](const QString& id) {
+    QString l = win_->ownerLabel(id);  // feature #3 "Upright wall" [wall]
+    l.remove(QRegularExpression(R"(\s*\[[^\]]*\]$)"));
+    return l.startsWith("feature ") ? l.mid(8) : l;
+  };
+  if (name == "cad_read") {
+    QString what = in["what"].toString("summary");
+    if (what == "feature") return "Reading " + feature(in["id"].toString());
+    if (what == "playbook") return "Reading the modeling playbook";
+    if (what == "document") return "Reading the whole document";
+    return "Reading the model";
+  }
+  if (name == "cad_edit") {
+    QStringList parts;
+    for (const QJsonValue& v : in["ops"].toArray()) {
+      QJsonObject op = v.toObject();
+      QString kind = op["op"].toString();
+      if (kind == "insert") {
+        QJsonObject f = op["feature"].toObject();
+        parts << "adding \"" + f["name"].toString(f["id"].toString()) + "\"";
+      } else if (kind == "param") {
+        parts << "parameter " + op["name"].toString();
+      } else if (kind == "delete") {
+        parts << "deleting " + feature(op["id"].toString());
+      } else if (op.contains("id") && !op["id"].isNull()) {
+        parts << feature(op["id"].toString());
+      } else if (!kind.isEmpty()) {
+        parts << kind;
+      }
+    }
+    parts.removeDuplicates();
+    QString list = parts.mid(0, 3).join(", ") + (parts.size() > 3 ? QString(" and %1 more").arg(parts.size() - 3) : QString());
+    QString summary = in["summary"].toString();
+    return "Editing " + (list.isEmpty() ? QString("the model") : list) + (summary.isEmpty() ? QString() : " (" + summary + ")");
+  }
+  if (name == "cad_select") return "Testing a selector on the " + in["kind"].toString("faces");
+  if (name == "cad_view") return "Looking at the " + (in["view"].toString().isEmpty() ? QString("view") : in["view"].toString() + " view");
+  if (name == "cad_export_step") return "Exporting a STEP file";
+  return name;
+}
+
+void ChatPanel::updateProgress() {
+  QString id = current();
+  ClaudeProcess* p = app(id);
+  if (!p || !p->busy()) return;
+  qint64 t0 = turnStart_.value(id, 0);
+  int s = t0 ? int((QDateTime::currentMSecsSinceEpoch() - t0) / 1000) : 0;
+  status_->setText(QString("%1 %2 s · %3").arg(activity_.value(id, "Working…")).arg(s).arg(ClaudeProcess::modelLabel(p->model())));
+}
+
+void ChatPanel::showMoreMenu() {
+  QMenu m(this);
+  if (ClaudeProcess* p = app(current())) {
+    QMenu* models = m.addMenu("Model for this chat");
+    for (auto [mid, label] : std::initializer_list<std::pair<const char*, const char*>>{
+             {"", "Default (your Claude Code setting)"}, {"opus", "Opus · best, slower"},
+             {"sonnet", "Sonnet · balanced"}, {"haiku", "Haiku · fastest"}}) {
+      QString model = mid;
+      QAction* a = models->addAction(label, this, [this, p, model]() {
+        p->setModel(model);
+        saveAppSessions();
+        refreshSessions();
+        if (!p->busy()) QTimer::singleShot(800, this, [this, p]() { warm(p); });
+      });
+      a->setCheckable(true);
+      a->setChecked(p->model() == model);
+    }
+    m.addSeparator();
+  }
+  m.addAction("Connect a session · continue in a terminal…", this, &ChatPanel::showConnectHelp);
+  m.exec(moreBtn_->mapToGlobal(QPoint(0, moreBtn_->height())));
+}
+
+QString ChatPanel::statusText() const { return status_->text(); }
