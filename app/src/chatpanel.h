@@ -11,6 +11,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSet>
 #include <QStackedWidget>
 #include <QVBoxLayout>
 
@@ -66,5 +67,6 @@ private:
   QPushButton* sendBtn_;
   QPushButton* stopBtn_;
   QList<ClaudeProcess*> apps_;
+  QSet<ClaudeProcess*> wired_;
   bool dark_ = false;
 };

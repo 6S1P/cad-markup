@@ -321,15 +321,16 @@ void ChatPanel::send() {
   bubble(sid, text + (sel.isEmpty() ? "" : "\n— selected: " + sel), true);
   page(sid).live = nullptr;
   if (ClaudeProcess* p = app(sid)) {
-    if (!p->running()) {
-      p->configure(relay_->mcpUrl(p->id()), relay_->token(), systemPrompt());
+    p->configure(relay_->mcpUrl(p->id()), relay_->token(), systemPrompt());
+    if (!wired_.contains(p)) {  // connect once (Qt::UniqueConnection does not work with lambdas)
+      wired_.insert(p);
       connect(p, &ClaudeProcess::delta, this, [this, p](const QString& t) {
         Page& pg = page(p->id());
         if (!pg.live) { pg.liveText.clear(); pg.live = bubble(p->id(), "", false); }
         pg.liveText += t;
         pg.live->setText(pg.liveText);
         scrollDown(p->id());
-      }, Qt::UniqueConnection);
+      });
       connect(p, &ClaudeProcess::text, this, [this, p](const QString& t) {
         Page& pg = page(p->id());
         if (pg.live) pg.live->setText(t);
@@ -337,12 +338,12 @@ void ChatPanel::send() {
         pg.live = nullptr;
         if (t.contains("authenticate") || t.contains("/login"))
           addNote(p->id(), "Claude Code isn't logged in. Open a terminal, run `claude`, type /login once, then send again.");
-      }, Qt::UniqueConnection);
-      connect(p, &ClaudeProcess::tool, this, [this, p](const QString& t) { page(p->id()).live = nullptr; addStep(p->id(), t); }, Qt::UniqueConnection);
-      connect(p, &ClaudeProcess::toolError, this, [this, p](const QString& t) { addStep(p->id(), t.left(300), true); }, Qt::UniqueConnection);
-      connect(p, &ClaudeProcess::error, this, [this, p](const QString& t) { addNote(p->id(), t); }, Qt::UniqueConnection);
-      connect(p, &ClaudeProcess::busyChanged, this, [this]() { refreshSessions(); }, Qt::UniqueConnection);
-      connect(p, &ClaudeProcess::startedChanged, this, [this]() { saveAppSessions(); }, Qt::UniqueConnection);
+      });
+      connect(p, &ClaudeProcess::tool, this, [this, p](const QString& t) { page(p->id()).live = nullptr; addStep(p->id(), t); });
+      connect(p, &ClaudeProcess::toolError, this, [this, p](const QString& t) { addStep(p->id(), t.left(300), true); });
+      connect(p, &ClaudeProcess::error, this, [this, p](const QString& t) { addNote(p->id(), t); });
+      connect(p, &ClaudeProcess::busyChanged, this, [this]() { refreshSessions(); });
+      connect(p, &ClaudeProcess::startedChanged, this, [this]() { saveAppSessions(); });
     }
     p->send(contextFor(text));
   } else {
