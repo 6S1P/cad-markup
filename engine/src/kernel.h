@@ -112,6 +112,9 @@ public:
   // Planar region(s) bounded by the profile's loops.
   virtual Shape region(const Profile& profile) = 0;
   virtual Shape translate(const Shape& s, Vec3 by) = 0;
+  virtual Shape rotate(const Shape& s, Vec3 origin, Vec3 axis, double angleDeg) = 0;
+  // Mirror image across the plane through `point` with normal `normal`.
+  virtual Shape mirror(const Shape& s, Vec3 point, Vec3 normal) = 0;
   virtual Shape prism(const Shape& region, Vec3 vec) = 0;
   virtual Shape revolve(const Shape& region, Vec3 origin, Vec3 axis, double angleDeg) = 0;
   virtual Shape cylinder(Vec3 base, Vec3 dir, double radius, double height) = 0;
