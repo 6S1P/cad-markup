@@ -13,6 +13,7 @@
 //   {"op": "move", "id": "f7", "after": "f2"}                  after null = first
 //   {"op": "param", "name": "w", "value": 60}                 value null deletes the parameter
 //   {"op": "rollback", "id": "f4"}                             id null = no rollback
+//   {"op": "meshes", "value": [{"id", "name", "file"}]}       reference meshes (null = none)
 #pragma once
 
 #include <stdexcept>

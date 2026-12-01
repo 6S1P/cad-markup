@@ -184,8 +184,18 @@ void applyOne(json& root, const json& op, json& inverse, std::string& line, std:
     inverse = {{"op", "rollback"}, {"id", old}};
     line = value.is_null() ? "Rollback cleared" : "Rolled back to " + nameOf(features(root)[requireIndex(root, value.get<std::string>())]);
     id = value.is_null() ? "" : value.get<std::string>();
+  } else if (kind == "meshes") {
+    // Reference meshes (STL) shown next to the model for markup; the engine ignores them.
+    json old = root.contains("meshes") ? root["meshes"] : json();
+    json value = op.contains("value") ? op["value"] : json();
+    if (!value.is_null() && !value.is_array()) throw DocError("\"meshes\" must be a list");
+    if (value.is_null() || value.empty()) root.erase("meshes");
+    else root["meshes"] = value;
+    inverse = {{"op", "meshes"}, {"value", old}};
+    size_t before = old.is_array() ? old.size() : 0, after = value.is_array() ? value.size() : 0;
+    line = after > before ? "Added a reference mesh" : after < before ? "Removed a reference mesh" : "Changed reference meshes";
   } else {
-    throw DocError("unknown op \"" + kind + "\" (use set, insert, delete, move, param, rollback)");
+    throw DocError("unknown op \"" + kind + "\" (use set, insert, delete, move, param, rollback, meshes)");
   }
 }
 
