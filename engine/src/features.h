@@ -1,0 +1,52 @@
+// Feature implementations (sketch, extrude, revolve, fillet, chamfer, shell, hole) and
+// the state they pass along the feature tree. Used by engine.cpp.
+#pragma once
+
+#include <map>
+#include <memory>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "kernel.h"
+#include "model.h"
+
+namespace cad {
+
+using Params = std::map<std::string, double>;
+
+// A feature failed. `suggestion` tells the user (or the AI) how to fix it.
+class FeatureError : public std::runtime_error {
+public:
+  explicit FeatureError(const std::string& message, std::string suggestion = "")
+      : std::runtime_error(message), suggestion(std::move(suggestion)) {}
+  std::string suggestion;
+};
+
+struct SketchData {
+  Profile profile;
+  Shape region;
+};
+
+// Everything one step of the rebuild hands to the next. Cheap to copy (shared handles).
+struct State {
+  Shape body;                          // null until the first solid exists
+  std::vector<std::string> faceOwner;  // feature id per face of `body`
+  std::map<std::string, std::shared_ptr<const SketchData>> sketches;
+  std::set<std::string> failed;        // features that failed
+  std::set<std::string> suppressed;    // features that were skipped on purpose
+};
+
+// Runs one feature, updating `state`. Returns a warning ("" if none). Throws
+// FeatureError / KernelError on failure; `state` may then be partly changed, so the
+// caller passes a copy.
+std::string runFeature(Kernel& k, const Feature& f, const Params& params, State& state);
+
+// Number or expression -> value. `what` names the field in error messages.
+double evalValue(const json& v, const Params& params, const std::string& what);
+
+// "M3" -> clearance or tap drill diameter (ISO 273 normal / ISO coarse tap drills).
+double holeDiameter(const std::string& size, const std::string& kind);
+
+}  // namespace cad
