@@ -351,11 +351,28 @@ QString Relay::summary() const {
     params << s(it.key()) + "=" + v;
   }
   out << "Parameters: " + (params.isEmpty() ? QString("(none)") : params.join(", "));
+  const bool hasParts = doc.contains("parts") && doc["parts"].is_array() && !doc["parts"].empty();
+  if (hasParts) {
+    out << "Parts (an assembly: each part's features build its own solid, which is then placed; features without \"part\" belong to the first):";
+    for (const auto& p : doc["parts"]) {
+      QString line = QString("  %1 · \"%2\"").arg(s(p.value("id", "")), s(p.value("name", p.value("id", ""))));
+      if (p.contains("at")) line += " · at " + s(p["at"].dump());
+      if (p.contains("rotate")) line += " · rotate " + s(p["rotate"].dump());
+      if (b)
+        for (const auto& pr : b->parts)
+          if (pr.id == p.value("id", "")) {
+            line += QString(" · %1 mm³").arg(fmt(pr.volume));
+            if (!pr.error.empty()) line += " · ERROR: " + s(pr.error);
+          }
+      out << line;
+    }
+  }
   out << "Features (numbered as in the app's feature tree; ids are permanent):";
   int number = 0;
   for (const auto& f : doc["features"]) {
     QString id = s(f.value("id", ""));
     QString line = QString("  #%1 %2 · %3 · \"%4\"").arg(++number).arg(id, s(f.value("type", "")), s(f.value("name", f.value("id", ""))));
+    if (hasParts) line += " · part " + s(f.value("part", doc["parts"][0].value("id", "")));
     if (f.value("suppressed", false)) line += " · suppressed";
     if (const cad::FeatureStatus* st = b ? b->status(id.toStdString()) : nullptr) {
       if (st->status == "error") line += " · ERROR: " + s(st->message) + (st->suggestion.empty() ? "" : " → " + s(st->suggestion));

@@ -112,6 +112,7 @@ void AppModel::scheduleRebuild() {
       r->body = rr.body;
       r->faceOwner = rr.faceOwner;
       r->features = rr.features;
+      r->parts = rr.parts;
       r->params = rr.parameters;
       r->rebuilt = rr.rebuilt;
       r->reused = rr.reused;

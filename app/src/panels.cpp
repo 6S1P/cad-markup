@@ -99,7 +99,8 @@ public:
     const bool dim = status == "skipped" || idx.data(Qt::ForegroundRole).isValid();
     // Number pill.
     QString num = kind == "mesh" ? "M" + idx.data(NumRole).toString()
-                  : kind == "sheet" ? "S" + idx.data(NumRole).toString() : idx.data(NumRole).toString();
+                  : kind == "sheet" ? "S" + idx.data(NumRole).toString()
+                  : kind == "part" ? "P" + idx.data(NumRole).toString() : idx.data(NumRole).toString();
     QFont nf = opt.font;
     nf.setPointSizeF(nf.pointSizeF() - 1);
     nf.setWeight(QFont::DemiBold);
@@ -169,6 +170,7 @@ FeatureTree::FeatureTree(QWidget* parent) : QTreeWidget(parent) {
   setIconSize(QSize(16, 16));
   connect(this, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* it) {
     if (it && it->data(0, KindRole).toString() == "sheet") emit openSheet(it->data(0, IdRole).toString());
+    if (it && it->data(0, KindRole).toString() == "part") emit partAction(it->data(0, IdRole).toString(), "select");
   });
   connect(this, &QTreeWidget::itemSelectionChanged, this, [this]() {
     if (!refreshing_) emit selectionIds(selectedIds());
@@ -180,6 +182,7 @@ FeatureTree::FeatureTree(QWidget* parent) : QTreeWidget(parent) {
     QString name = it->text(0).trimmed();
     if (name.isEmpty()) return;
     if (it->data(0, KindRole).toString() == "sheet") { emit renameSheet(id, name); return; }
+    if (it->data(0, KindRole).toString() == "part") { emit partAction(id, "rename:" + name); return; }
     emit editOps({{{"op", "set"}, {"id", id.toStdString()}, {"path", "name"}, {"value", name.toStdString()}}}, "Rename");
   });
 }
@@ -189,16 +192,61 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
   QStringList keep = selectedIds();
   clear();
   std::string rollback = doc.value("rollback", "");
-  bool past = false;
-  int number = 0;
-  for (const auto& f : doc["features"]) {
+  const json& features = doc["features"];
+  int rollbackAt = -1;
+  for (size_t i = 0; i < features.size(); ++i)
+    if (!rollback.empty() && features[i].value("id", "") == rollback) rollbackAt = int(i);
+  // Assemblies: a header row per part, then its features. Numbers stay the document order
+  // (what Claude's summary uses), so they can skip inside a part.
+  std::vector<std::pair<int, int>> rows;  // (part index or -1, feature index or -1 for the header)
+  const bool hasParts = doc.contains("parts") && doc["parts"].is_array() && !doc["parts"].empty();
+  if (!hasParts) {
+    for (size_t i = 0; i < features.size(); ++i) rows.push_back({-1, int(i)});
+  } else {
+    const json& parts = doc["parts"];
+    for (size_t p = 0; p < parts.size(); ++p) {
+      rows.push_back({int(p), -1});
+      for (size_t i = 0; i < features.size(); ++i) {
+        std::string part = features[i].value("part", std::string());
+        if (part.empty()) part = parts[0].value("id", "");
+        if (part == parts[p].value("id", "")) rows.push_back({int(p), int(i)});
+      }
+    }
+  }
+  int number = 0, partNo = 0;
+  for (auto [pIndex, fIndex] : rows) {
+    if (fIndex < 0) {
+      const json& p = doc["parts"][pIndex];
+      QString pid = QString::fromStdString(p.value("id", ""));
+      auto* it = new QTreeWidgetItem(this);
+      it->setText(0, QString::fromStdString(p.value("name", p.value("id", ""))));
+      it->setData(0, IdRole, pid);
+      it->setData(0, NumRole, ++partNo);
+      it->setData(0, TypeRole, "part");
+      it->setData(0, KindRole, "part");
+      QString tip = QString("Part P%1 · %2").arg(partNo).arg(pid);
+      if (p.contains("at")) tip += "\nat " + QString::fromStdString(p["at"].dump());
+      if (p.contains("rotate")) tip += "\nrotate " + QString::fromStdString(p["rotate"].dump());
+      if (build)
+        for (const auto& pr : build->parts)
+          if (pr.id == pid.toStdString()) {
+            tip += QString("\n%1 mm³").arg(pr.volume, 0, 'f', 1);
+            if (!pr.error.empty()) { tip += "\n" + QString::fromStdString(pr.error); it->setData(0, StatusRole, "error"); }
+          }
+      it->setToolTip(0, tip + "\nRight-click to move it.");
+      it->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsEditable);
+      continue;
+    }
+    const json& f = features[fIndex];
+    number = fIndex + 1;
+    const bool past = rollbackAt >= 0 && fIndex > rollbackAt;
     QString id = QString::fromStdString(f.value("id", ""));
     QString name = QString::fromStdString(f.value("name", f.value("id", "")));
     QString type = QString::fromStdString(f.value("type", ""));
     auto* it = new QTreeWidgetItem(this);
     it->setText(0, name);
     it->setData(0, Qt::UserRole, id);
-    it->setData(0, NumRole, ++number);
+    it->setData(0, NumRole, number);
     it->setData(0, TypeRole, typeLabel(type));
     it->setData(0, AiRole, aiChanged.contains(id));
     it->setData(0, KindRole, "feature");
@@ -218,14 +266,14 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
     it->setToolTip(0, QString("#%1 · ").arg(number) + tip);
     if (past || status == "skipped") it->setForeground(0, palette().color(QPalette::Disabled, QPalette::Text));
     if (keep.contains(id)) it->setSelected(true);
-    if (!rollback.empty() && f.value("id", "") == rollback) {
+    if (fIndex == rollbackAt) {
       auto* bar = new QTreeWidgetItem(this);
       bar->setData(0, KindRole, "rollback");
       bar->setToolTip(0, "Features below the line are rolled back. Right-click a feature → Roll to end.");
       bar->setFlags(Qt::ItemIsEnabled);
-      past = true;
     }
   }
+  number = int(features.size());
   int meshNo = 0;
   if (doc.contains("meshes") && doc["meshes"].is_array()) {
     for (const auto& m : doc["meshes"]) {
@@ -318,6 +366,15 @@ void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
     m.exec(e->globalPos());
     return;
   }
+  if (it && it->data(0, KindRole).toString() == "part") {
+    m.addAction("Move or turn…", [this, id]() { emit partAction(id, "move"); });
+    m.addAction("Rename", [this, it]() { editItem(it, 0); });
+    m.addAction("New part", [this]() { emit partAction({}, "new"); });
+    m.addSeparator();
+    m.addAction("Delete part (when empty)", [this, id]() { emit partAction(id, "delete"); });
+    m.exec(e->globalPos());
+    return;
+  }
   if (it && it->data(0, KindRole).toString() == "sheet") {
     m.addAction("Open", [this, id]() { emit openSheet(id); });
     m.addAction("Rename", [this, it]() { editItem(it, 0); });
@@ -342,6 +399,8 @@ void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
   }
   m.addAction("Roll to end", [this]() { emit editOps({{{"op", "rollback"}, {"id", nullptr}}}, "Roll to end"); });
   m.addSeparator();
+  if (it && it->data(0, KindRole).toString() == "feature") m.addAction("Move to part…", [this, id]() { emit partAction(id, "assign"); });
+  m.addAction("New part", [this]() { emit partAction({}, "new"); });
   m.addAction("New sketch sheet", [this]() { emit newSheet(); });
   m.exec(e->globalPos());
 }

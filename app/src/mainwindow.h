@@ -54,7 +54,8 @@ public:
   void openSheet(const QString& id);
   void newSheet();
   void showModel() { updateStage(true); }  // leaves a sheet for the 3D view
-  bool selectFeatureNumber(int n);         // the #n in the tree
+  bool selectFeatureNumber(int n);
+  void partAction(const QString& id, const QString& action);  // assembly parts (see FeatureTree::partAction)         // the #n in the tree
 
 protected:
   void closeEvent(QCloseEvent* e) override;

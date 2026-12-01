@@ -60,6 +60,11 @@ Values may be numbers or expressions with parameters ("w/2 + 3", sin/cos in degr
   with the same op. Copies belong to the pattern: fillet them with {"feature": "<pattern id>"}.
   For evenly spaced holes or bosses, prefer one feature + a pattern with count and spacing as
   parameters over listing every point.
+- Assemblies: document "parts": [{"id", "name", "at": [x,y,z], "rotate": {"axis": "z", "angle"}}];
+  each feature's "part": id (default: the first part). A part builds alone (selectors, "new",
+  patterns see only it) and is then turned about its origin and moved. Build each part at the
+  origin in its own coordinates and place it with "at"; set the list with {op: "parts", value}.
+  Use parts only when the user wants separate pieces (box + lid), not for features of one solid.
 - feature "suppressed": true skips it; document "rollback": id stops the rebuild after it.
 
 ## Selectors

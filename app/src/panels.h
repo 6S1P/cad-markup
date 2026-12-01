@@ -39,6 +39,8 @@ signals:
   void removeSheet(const QString& id);
   void renameSheet(const QString& id, const QString& name);
   void newSheet();
+  // Assembly parts: action = select | move | assign (a feature to a part) | new | delete | rename:<name>
+  void partAction(const QString& id, const QString& action);
   void countChanged(int features, int meshes, int sheets);
 
 protected:

@@ -15,6 +15,7 @@
 //   {"op": "rollback", "id": "f4"}                             id null = no rollback
 //   {"op": "meshes", "value": [{"id", "name", "file"}]}       reference meshes (null = none)
 //   {"op": "sheets", "value": [{"id", "name", "entities"}]}  Sketchbook sheets (null = none)
+//   {"op": "parts", "value": [{"id", "name", "at", "rotate"}]}  assembly parts (null = one part)
 #pragma once
 
 #include <stdexcept>

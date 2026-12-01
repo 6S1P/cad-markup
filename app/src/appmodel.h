@@ -22,6 +22,7 @@ struct BuildResult {
   cad::Shape body;
   std::vector<std::string> faceOwner;
   std::vector<cad::FeatureStatus> features;
+  std::vector<cad::PartResult> parts;  // assemblies: one per part (empty = a single part)
   std::map<std::string, double> params;
   QString error;  // the whole document failed (bad parameters, unreadable)
   double volume = 0;

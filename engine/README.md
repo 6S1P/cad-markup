@@ -214,6 +214,34 @@ can't be repeated: pattern what they round, then fillet the pattern.
 Errors say what to do instead (e.g. a pattern of a fillet lists the features that can be
 repeated). Sketch constraints come later.
 
+### Assemblies (parts)
+
+A document can hold several parts. List them in `"parts"` and give each feature a
+`"part"` (features without one belong to the first part):
+
+```json
+"parts": [
+  {"id": "box", "name": "Box"},
+  {"id": "lid", "name": "Lid", "at": [0, 0, "h + 15"], "rotate": {"axis": "z", "angle": 90}}
+],
+"features": [
+  {"id": "s1", "type": "sketch", "plane": "XY", "entities": [...]},
+  {"id": "lid_plate", "type": "extrude", "part": "lid", "sketch": "s2", "depth": 3}, ...
+]
+```
+
+- Each part builds its own solid from its own features, in document order, with its own
+  cache chain: selectors, `op: "new"`, patterns only see that part. A feature can only refer
+  to features of its own part (checked when the file is read).
+- Then each part is placed: `rotate` (about its own origin; `axis` `"x"`/`"y"`/`"z"` or
+  `[x, y, z]`, `angle` in degrees) and then `at` (a move). Both take expressions. Moving a part
+  rebuilds nothing; a bad placement is reported on the part (`parts[].error`).
+- The result is a compound of the placed parts; every face still knows its feature. The CLI
+  report lists `parts` with volume and face count. Parts don't cut or join each other.
+- A document without `"parts"` is a single part, exactly as before.
+- Doc op: `{"op": "parts", "value": [...]}` sets the list (a part still used by features
+  can't be removed). Move a feature with `{"op": "set", "id", "path": "part", "value": "lid"}`.
+
 ### Selectors
 
 A selector is an object; all its keys must match. An array of selectors is a union.
@@ -273,7 +301,8 @@ Examples:
 
 ## Known limits (v1)
 
-- One body per model. `op: "new"` only starts it; the next solid must `add` or `cut`.
+- One body per part. `op: "new"` only starts it; the next solid must `add` or `cut`. Parts
+  are placed side by side; they never cut or join each other, and there are no mates.
 - Sketch loops must not cross each other.
 - Selectors look at geometry rules only; there is no "this exact edge, tracked through
   edits" naming yet.

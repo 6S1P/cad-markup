@@ -1,0 +1,95 @@
+// Assemblies: several parts in one document, each with its own features, then placed.
+#include <doctest/doctest.h>
+
+#include <memory>
+
+#include "engine.h"
+#include "kernel.h"
+#include "model.h"
+
+using namespace cad;
+
+namespace {
+
+Kernel& kernel() {
+  static std::unique_ptr<Kernel> k = makeOcctKernel();
+  return *k;
+}
+
+const char* kTwoParts = R"({"version": 1, "units": "mm", "parameters": {"gap": 30},
+  "parts": [{"id": "base", "name": "Base"}, {"id": "lid", "name": "Lid", "at": [0, 0, "gap"], "rotate": {"axis": "z", "angle": 90}}],
+  "features": [
+    {"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 40, "height": 20}]},
+    {"id": "b1", "type": "extrude", "sketch": "s1", "depth": 10},
+    {"id": "s2", "type": "sketch", "part": "lid", "plane": "XY", "entities": [{"type": "rectangle", "width": 40, "height": 20}]},
+    {"id": "l1", "type": "extrude", "part": "lid", "sketch": "s2", "depth": 2},
+    {"id": "h1", "type": "hole", "part": "lid", "plane": {"face": {"normal": "+z"}}, "points": [[0, 0]], "d": 4, "through": true},
+    {"id": "f1", "type": "fillet", "edges": {"feature": "b1", "parallel": "z"}, "r": 2}]})";
+
+}  // namespace
+
+TEST_CASE("two parts: each builds on its own, the lid is moved and turned") {
+  Engine e(kernel());
+  auto r = e.rebuild(parseDocument(kTwoParts));
+  REQUIRE(r.ok());
+  REQUIRE(r.body);
+  REQUIRE(r.parts.size() == 2);
+  CHECK(r.parts[0].id == "base");
+  CHECK(r.parts[1].name == "Lid");
+  CHECK(r.parts[1].volume == doctest::Approx(40 * 20 * 2 - 3.14159265 * 4 * 2).epsilon(1e-4));
+  // The lid's selectors ("+z" face for the hole) only saw the lid, not the taller base.
+  for (const auto& f : r.features) CHECK(f.part == (f.id[0] == 's' && f.id == "s2" ? "lid" : f.id == "l1" || f.id == "h1" ? "lid" : "base"));
+  // Face owners line up with the compound's faces, part by part.
+  const auto& faces = kernel().faces(r.body);
+  REQUIRE(faces.size() == r.faceOwner.size());
+  CHECK(r.parts[1].faceStart == r.parts[0].faceCount);
+  for (int i = r.parts[1].faceStart; i < r.parts[1].faceStart + r.parts[1].faceCount; ++i) {
+    CHECK((r.faceOwner[i] == "l1" || r.faceOwner[i] == "h1"));
+    CHECK(faces[i].centroid.z >= 29.9);  // placed at z = gap
+  }
+  // Turned 90 degrees: the lid is 20 wide in x and 40 in y.
+  auto b = kernel().bounds(r.body);
+  CHECK(b[1].z == doctest::Approx(32).epsilon(1e-6));
+  CHECK(b[0].y == doctest::Approx(-20).epsilon(1e-6));
+}
+
+TEST_CASE("parts: a document without parts is unchanged; features default to the first part") {
+  Engine e(kernel());
+  auto r = e.rebuild(parseDocument(R"({"version": 1, "units": "mm", "features": [
+    {"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "circle", "r": 5}]},
+    {"id": "b1", "type": "extrude", "sketch": "s1", "depth": 10}]})"));
+  REQUIRE(r.ok());
+  CHECK(r.parts.empty());
+  CHECK(r.features[1].part.empty());
+}
+
+TEST_CASE("parts: errors") {
+  CHECK_THROWS_WITH_AS(parseDocument(R"({"version": 1, "features": [
+    {"id": "s1", "type": "sketch", "part": "lid", "plane": "XY", "entities": []}]})"),
+                       doctest::Contains("not in \"parts\""), ParseError);
+  CHECK_THROWS_WITH_AS(parseDocument(R"({"version": 1, "parts": [{"id": "a"}, {"id": "b"}], "features": [
+    {"id": "s1", "type": "sketch", "part": "a", "plane": "XY", "entities": [{"type": "circle", "r": 5}]},
+    {"id": "b1", "type": "extrude", "part": "b", "sketch": "s1", "depth": 1}]})"),
+                       doctest::Contains("features only build on features of their own part"), ParseError);
+  CHECK_THROWS_WITH_AS(parseDocument(R"({"version": 1, "parts": [{"id": "a"}, {"id": "a"}], "features": []})"),
+                       doctest::Contains("used twice"), ParseError);
+  // A bad placement is reported on the part, the rest still builds.
+  Engine e(kernel());
+  auto r = e.rebuild(parseDocument(R"({"version": 1, "parts": [{"id": "a", "at": [1, 2]}], "features": [
+    {"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "circle", "r": 5}]},
+    {"id": "b1", "type": "extrude", "sketch": "s1", "depth": 1}]})"));
+  REQUIRE(r.parts.size() == 1);
+  CHECK(r.parts[0].error.find("[x, y, z]") != std::string::npos);
+  CHECK(r.body);
+}
+
+TEST_CASE("parts: moving a part reuses every cached feature step") {
+  Engine e(kernel());
+  e.rebuild(parseDocument(kTwoParts));
+  std::string moved = kTwoParts;
+  moved.replace(moved.find("\"gap\": 30"), 9, "\"gap\": 50");
+  auto r = e.rebuild(parseDocument(moved));
+  REQUIRE(r.ok());
+  CHECK(r.rebuilt == 0);
+  CHECK(kernel().bounds(r.body)[1].z == doctest::Approx(52).epsilon(1e-6));
+}

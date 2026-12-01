@@ -4,6 +4,12 @@
 #include "mainwindow.h"
 
 #include <QActionGroup>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QDoubleSpinBox>
+#include <QFormLayout>
+#include <QInputDialog>
 #include <set>
 #include <QApplication>
 #include <QButtonGroup>
@@ -169,6 +175,7 @@ void MainWindow::buildUi() {
     treeCount_->setText(parts.join(" · "));
   });
   connect(tree_, &FeatureTree::openSheet, this, &MainWindow::openSheet);
+  connect(tree_, &FeatureTree::partAction, this, &MainWindow::partAction);
   connect(tree_, &FeatureTree::newSheet, this, &MainWindow::newSheet);
   connect(tree_, &FeatureTree::removeSheet, this, [this](const QString& id) {
     json keep = json::array();
@@ -1329,4 +1336,142 @@ bool MainWindow::selectFeatureNumber(int n) {
   showProperties(id);
   chat_->selectionChanged();
   return true;
+}
+
+// ── Assemblies ────────────────────────────────────────────────────────────────────
+
+void MainWindow::partAction(const QString& id, const QString& action) {
+  const json& doc = model_->doc();
+  json parts = doc.contains("parts") && doc["parts"].is_array() ? doc["parts"] : json::array();
+  auto partOf = [&](const json& f) {
+    std::string p = f.value("part", std::string());
+    return p.empty() && !parts.empty() ? parts[0].value("id", "") : p;
+  };
+  auto report = [this](const QString& err) { if (!err.isEmpty()) QMessageBox::warning(this, "Parts", err); };
+  if (action == "select") {
+    QStringList ids;
+    for (const auto& f : doc["features"]) if (partOf(f) == id.toStdString()) ids << QString::fromStdString(f.value("id", ""));
+    showModel();
+    tree_->selectIds(ids);
+    viewer_->highlightFeatures(ids);
+    chat_->selectionChanged();
+    return;
+  }
+  auto newPartId = [&]() {
+    for (int i = 1;; ++i) {
+      std::string pid = "part" + std::to_string(i);
+      bool used = false;
+      for (const auto& p : parts) used |= p.value("id", "") == pid;
+      if (!used) return pid;
+    }
+  };
+  if (action == "new") {
+    if (parts.empty()) parts.push_back({{"id", newPartId()}, {"name", "Part 1"}});
+    std::string pid = newPartId();
+    parts.push_back({{"id", pid}, {"name", "Part " + std::to_string(parts.size() + 1)}});
+    report(edit({{{"op", "parts"}, {"value", parts}}}, "New part"));
+    hint_->setText("New part: ask Claude to build it (\"in the new part, make ...\"), or right-click a feature → Move to part");
+    return;
+  }
+  if (action.startsWith("rename:")) {
+    for (auto& p : parts) if (p.value("id", "") == id.toStdString()) p["name"] = action.mid(7).toStdString();
+    report(edit({{{"op", "parts"}, {"value", parts}}}, "Rename part"));
+    return;
+  }
+  if (action == "delete") {
+    json keep = json::array();
+    for (const auto& p : parts) if (p.value("id", "") != id.toStdString()) keep.push_back(p);
+    for (const auto& f : doc["features"])
+      if (partOf(f) == id.toStdString()) {
+        report("This part still has features. Delete them or move them to another part first.");
+        return;
+      }
+    // Features without "part" belong to the first part; if that one goes, pin them to theirs.
+    std::vector<json> ops;
+    if (!parts.empty() && parts[0].value("id", "") == id.toStdString() && keep.size() == 1) keep = json(nullptr);
+    ops.push_back({{"op", "parts"}, {"value", keep}});
+    report(edit(ops, "Delete part"));
+    return;
+  }
+  if (action == "move") {
+    json* part = nullptr;
+    for (auto& p : parts) if (p.value("id", "") == id.toStdString()) part = &p;
+    if (!part) return;
+    QDialog d(this);
+    d.setWindowTitle("Move or turn " + QString::fromStdString(part->value("name", "")));
+    auto* form = new QFormLayout(&d);
+    auto num = [&](double v, double lo, double hi, const QString& suffix) {
+      auto* s = new QDoubleSpinBox(&d);
+      s->setRange(lo, hi);
+      s->setDecimals(2);
+      s->setSuffix(suffix);
+      s->setValue(v);
+      return s;
+    };
+    json at = part->value("at", json::array({0, 0, 0}));
+    auto val = [](const json& v) { return v.is_number() ? v.get<double>() : 0.0; };
+    QDoubleSpinBox* x = num(val(at[0]), -1e5, 1e5, " mm");
+    QDoubleSpinBox* y = num(val(at[1]), -1e5, 1e5, " mm");
+    QDoubleSpinBox* z = num(val(at[2]), -1e5, 1e5, " mm");
+    json rot = part->value("rotate", json::object());
+    auto* axis = new QComboBox(&d);
+    axis->addItems({"z", "y", "x"});
+    if (rot.contains("axis") && rot["axis"].is_string()) axis->setCurrentText(QString::fromStdString(rot["axis"].get<std::string>()));
+    QDoubleSpinBox* angle = num(rot.contains("angle") ? val(rot["angle"]) : 0, -360, 360, "°");
+    form->addRow("X", x);
+    form->addRow("Y", y);
+    form->addRow("Z", z);
+    form->addRow("Turn about", axis);
+    form->addRow("Angle", angle);
+    auto* note = new QLabel("The part turns about its own origin, then moves.", &d);
+    note->setObjectName("panelHint");
+    form->addRow(note);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &d);
+    connect(buttons, &QDialogButtonBox::accepted, &d, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+    form->addRow(buttons);
+    if (d.exec() != QDialog::Accepted) return;
+    if (x->value() == 0 && y->value() == 0 && z->value() == 0) part->erase("at");
+    else (*part)["at"] = {x->value(), y->value(), z->value()};
+    if (angle->value() == 0) part->erase("rotate");
+    else (*part)["rotate"] = {{"axis", axis->currentText().toStdString()}, {"angle", angle->value()}};
+    report(edit({{{"op", "parts"}, {"value", parts}}}, "Move part"));
+    return;
+  }
+  if (action == "assign") {
+    // The feature goes with everything it is tied to (its sketch, the features built on it).
+    std::set<std::string> group = {id.toStdString()};
+    for (bool grew = true; grew;) {
+      grew = false;
+      for (const auto& f : doc["features"]) {
+        std::string fid = f.value("id", "");
+        for (const auto& ref : cad::featureRefs(f)) {
+          if (group.count(fid) && !group.count(ref)) { group.insert(ref); grew = true; }
+          if (group.count(ref) && !group.count(fid)) { group.insert(fid); grew = true; }
+        }
+      }
+    }
+    QStringList names;
+    for (const auto& p : parts) names << QString::fromStdString(p.value("name", p.value("id", "")));
+    names << "New part";
+    bool ok = false;
+    QString pick = QInputDialog::getItem(this, "Move to part",
+                                         group.size() > 1 ? QString("Moves %1 features (this one and the ones tied to it) to:").arg(group.size())
+                                                          : QString("Move it to:"),
+                                         names, 0, false, &ok);
+    if (!ok) return;
+    std::vector<json> ops;
+    std::string target;
+    int index = int(names.indexOf(pick));
+    if (index == names.size() - 1) {
+      if (parts.empty()) parts.push_back({{"id", newPartId()}, {"name", "Part 1"}});
+      target = newPartId();
+      parts.push_back({{"id", target}, {"name", "Part " + std::to_string(parts.size() + 1)}});
+      ops.push_back({{"op", "parts"}, {"value", parts}});
+    } else {
+      target = parts[index].value("id", "");
+    }
+    for (const auto& fid : group) ops.push_back({{"op", "set"}, {"id", fid}, {"path", "part"}, {"value", target}});
+    report(edit(ops, "Move to part"));
+  }
 }
