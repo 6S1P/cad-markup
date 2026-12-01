@@ -1,5 +1,9 @@
 ; Inno Setup script for the CAD Markup desktop app. Built by app/deploy.sh.
 #define AppVersion "0.2.0"
+; deploy.sh passes /DDist=<folder> when DIST is set.
+#ifndef Dist
+  #define Dist "dist"
+#endif
 
 [Setup]
 AppId={{5C7A2F6E-3B1D-4E52-9C1A-CADA0D0E0F02}
@@ -10,7 +14,7 @@ DefaultDirName={autopf}\CAD Markup
 DefaultGroupName=CAD Markup
 UninstallDisplayIcon={app}\CADMarkup.exe
 SetupIconFile=icon.ico
-OutputDir=dist
+OutputDir={#Dist}
 OutputBaseFilename=CADMarkup-Setup
 Compression=lzma2
 SolidCompression=yes
@@ -23,7 +27,7 @@ WizardStyle=modern
 Name: "desktopicon"; Description: "Create a desktop icon"; GroupDescription: "Shortcuts:"
 
 [Files]
-Source: "dist\CAD Markup\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
+Source: "{#Dist}\CAD Markup\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
 
 [Icons]
 Name: "{group}\CAD Markup"; Filename: "{app}\CADMarkup.exe"
