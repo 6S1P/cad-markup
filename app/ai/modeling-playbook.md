@@ -12,6 +12,10 @@ request plus a selection ("make this 10 mm") should give a clean, manufacturable
   features). Edit the feature that owns it.
 - **Edit, don't pile up.** Change an existing feature's values instead of adding a new feature
   on top. Delete what you replace.
+- **Sketchbook sheets are intent, not geometry to copy.** A sheet (S1, S2 ...) is a 2D sketch
+  in mm with dimensions and notes. Build the part it describes with proper features and named
+  parameters; a dimension the user typed ("the user wants 45") wins over what was drawn. Pick
+  a sensible thickness and plane if the sheet doesn't say, and mention it.
 - **Keep replies short.** Say what changed and the assumptions. The app shows the exact edits
   in a change card; don't repeat them line by line.
 

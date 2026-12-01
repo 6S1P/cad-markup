@@ -44,6 +44,15 @@ as a skill and in the MCP server later).
   remove, note. Every mark gets a number on the model and a row in the chat box with its
   own note field. Send sends your text, each mark (type, intent, note, coordinates in mm,
   the numbered feature under it) and a screenshot of the view with the numbers on it.
+- **Sketchbook:** a blank 2D sheet in mm for an idea that has no model yet (*Sketch an idea*
+  on the start screen, Edit → New sketch sheet (Ctrl+Shift+K), or right-click the tree). Tools:
+  select [V], line [L] (keeps going until Esc or right-click), rectangle [R], circle [C], arc [A]
+  (center, start, end), dimension [D] (two points, then where the line goes) and note [T]. Points
+  snap to ends and centers, then to the grid (hold Shift to place freely); wheel zooms, right- or
+  middle-drag pans, F fits. Double-click a dimension to type the value you mean ("45"), Delete
+  removes the selected entity, Ctrl+Z undoes. Sheets are in the tree as S1, S2 ... and saved in
+  the file. A sheet that changed goes with your next message: its entities in mm and an image,
+  as design intent for Claude to build properly (not trace). The cube button goes back to the model.
 - **Signing in:** if Claude Code isn't signed in (or the sign-in expired), the chat shows a
   *Sign in* card. It runs `claude auth login`, which opens the browser; paste the code into
   the card if the page shows one. The message is sent again once you're in. No terminal.
@@ -91,6 +100,8 @@ taking over all JSON files; the app also opens a file passed on the command line
 | `src/claudeprocess.*` | Claude Code sessions started by the app |
 | `src/chatpanel.*` | the chat sidebar: marks with notes, change cards, sign-in |
 | `src/viewer_markup.cpp` | markup tools on the view, numbered badges, reference meshes |
+| `src/sheet.*` | Sketchbook sheets: entities in mm, their text for Claude |
+| `src/sketchbook.*` | the Sketchbook editor (2D canvas, tools, snapping) and the image sent to Claude |
 | `src/markup.*` | the marks (pin / stroke / arrow / measure) and their text for Claude |
 | `src/theme.*` | colors (light / dark), the style sheet, line icons |
 | `ai/modeling-playbook.md` | rules for the AI |
