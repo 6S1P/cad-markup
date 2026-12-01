@@ -12,6 +12,7 @@
 #include <QStyledItemDelegate>
 #include <QMap>
 
+#include "sheet.h"
 #include "theme.h"
 
 using cad::json;
@@ -97,7 +98,8 @@ public:
     const QString status = idx.data(StatusRole).toString();
     const bool dim = status == "skipped" || idx.data(Qt::ForegroundRole).isValid();
     // Number pill.
-    QString num = kind == "mesh" ? "M" + idx.data(NumRole).toString() : idx.data(NumRole).toString();
+    QString num = kind == "mesh" ? "M" + idx.data(NumRole).toString()
+                  : kind == "sheet" ? "S" + idx.data(NumRole).toString() : idx.data(NumRole).toString();
     QFont nf = opt.font;
     nf.setPointSizeF(nf.pointSizeF() - 1);
     nf.setWeight(QFont::DemiBold);
@@ -165,6 +167,9 @@ FeatureTree::FeatureTree(QWidget* parent) : QTreeWidget(parent) {
   setDefaultDropAction(Qt::MoveAction);
   setEditTriggers(QAbstractItemView::EditKeyPressed | QAbstractItemView::SelectedClicked);
   setIconSize(QSize(16, 16));
+  connect(this, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* it) {
+    if (it && it->data(0, KindRole).toString() == "sheet") emit openSheet(it->data(0, IdRole).toString());
+  });
   connect(this, &QTreeWidget::itemSelectionChanged, this, [this]() {
     if (!refreshing_) emit selectionIds(selectedIds());
   });
@@ -174,6 +179,7 @@ FeatureTree::FeatureTree(QWidget* parent) : QTreeWidget(parent) {
     if (id.isEmpty()) return;
     QString name = it->text(0).trimmed();
     if (name.isEmpty()) return;
+    if (it->data(0, KindRole).toString() == "sheet") { emit renameSheet(id, name); return; }
     emit editOps({{{"op", "set"}, {"id", id.toStdString()}, {"path", "name"}, {"value", name.toStdString()}}}, "Rename");
   });
 }
@@ -233,8 +239,22 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
       it->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
     }
   }
+  int sheetNo = 0;
+  if (doc.contains("sheets") && doc["sheets"].is_array()) {
+    for (const auto& s : doc["sheets"]) {
+      auto* it = new QTreeWidgetItem(this);
+      it->setText(0, QString::fromStdString(s.value("name", s.value("id", ""))));
+      it->setData(0, IdRole, QString::fromStdString(s.value("id", "")));
+      it->setData(0, NumRole, ++sheetNo);
+      it->setData(0, TypeRole, "sheet");
+      it->setData(0, KindRole, "sheet");
+      it->setToolTip(0, QString("Sketchbook sheet S%1: a 2D sketch in mm (%2). Click to open it; it goes to Claude with your next message when it changed.")
+                            .arg(sheetNo).arg(sheet::summary(s)));
+      it->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsEditable);
+    }
+  }
   refreshing_ = false;
-  emit countChanged(number, meshNo);
+  emit countChanged(number, meshNo, sheetNo);
 }
 
 int FeatureTree::numberOf(const QString& id) const {
@@ -291,6 +311,16 @@ void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
     m.exec(e->globalPos());
     return;
   }
+  if (it && it->data(0, KindRole).toString() == "sheet") {
+    m.addAction("Open", [this, id]() { emit openSheet(id); });
+    m.addAction("Rename", [this, it]() { editItem(it, 0); });
+    m.addSeparator();
+    m.addAction("Delete sheet", [this, id]() { emit removeSheet(id); });
+    m.addSeparator();
+    m.addAction("New sketch sheet", [this]() { emit newSheet(); });
+    m.exec(e->globalPos());
+    return;
+  }
   if (!id.isEmpty()) {
     std::string sid = id.toStdString();
     m.addAction("Rename", [this, it]() { editItem(it, 0); });
@@ -304,6 +334,8 @@ void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
     m.addAction("Delete", [this, sid]() { emit editOps({{{"op", "delete"}, {"id", sid}}}, "Delete"); });
   }
   m.addAction("Roll to end", [this]() { emit editOps({{{"op", "rollback"}, {"id", nullptr}}}, "Roll to end"); });
+  m.addSeparator();
+  m.addAction("New sketch sheet", [this]() { emit newSheet(); });
   m.exec(e->globalPos());
 }
 

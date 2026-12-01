@@ -14,6 +14,7 @@
 //   {"op": "param", "name": "w", "value": 60}                 value null deletes the parameter
 //   {"op": "rollback", "id": "f4"}                             id null = no rollback
 //   {"op": "meshes", "value": [{"id", "name", "file"}]}       reference meshes (null = none)
+//   {"op": "sheets", "value": [{"id", "name", "entities"}]}  Sketchbook sheets (null = none)
 #pragma once
 
 #include <stdexcept>

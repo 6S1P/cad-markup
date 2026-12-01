@@ -23,6 +23,8 @@
 #include "mainwindow.h"
 #include "markup.h"
 #include "relay.h"
+#include "sheet.h"
+#include "sketchbook.h"
 #include "theme.h"
 #include "viewer.h"
 
@@ -159,6 +161,7 @@ ChatPanel::ChatPanel(MainWindow* win, Relay* relay, Markup* markup)
       for (const QString& g : it.value().cards.keys()) updateCard(it.key(), g);
   });
   connect(markup_, &Markup::changed, this, &ChatPanel::rebuildMarks);
+  connect(win_->model(), &AppModel::docChanged, this, [this]() { updateComposer(); });
   connect(signIn_, &ClaudeSignIn::changed, this, &ChatPanel::refreshSignInCards);
   connect(signIn_, &ClaudeSignIn::finished, this, [this](bool ok, const QString& err) {
     signInError_ = err;
@@ -527,17 +530,22 @@ void ChatPanel::fitInput() {
 void ChatPanel::updateComposer() {
   const bool hasText = !input_->toPlainText().trimmed().isEmpty();
   const int n = markup_->count();
-  sendBtn_->setEnabled(hasText || n > 0);
-  hint_->setText(n ? QString("%1 mark%2 go%3 with your message").arg(n).arg(n > 1 ? "s" : "").arg(n > 1 ? "" : "es")
-                   : "Draw on the model to point at things");
-  input_->setPlaceholderText(n ? "Anything else? (optional)" : "Ask Claude to build or change the part…");
+  const int sheets = int(pendingSheets().size());
+  sendBtn_->setEnabled(hasText || n > 0 || sheets > 0);
+  QStringList going;
+  if (n) going << QString("%1 mark%2").arg(n).arg(n > 1 ? "s" : "");
+  if (sheets) going << QString("%1 sketch sheet%2").arg(sheets).arg(sheets > 1 ? "s" : "");
+  hint_->setText(going.isEmpty() ? "Draw on the model to point at things"
+                                 : going.join(" and ") + (n + sheets > 1 ? " go" : " goes") + " with your message");
+  input_->setPlaceholderText(n || sheets ? "Anything else? (optional)" : "Ask Claude to build or change the part…");
 }
 
 // ── sending ──────────────────────────────────────────────────────────────────────
 
 void ChatPanel::send() {
   QString text = input_->toPlainText().trimmed();
-  if (text.isEmpty() && markup_->isEmpty()) return;
+  const std::vector<json> sheets = pendingSheets();
+  if (text.isEmpty() && markup_->isEmpty() && sheets.empty()) return;
   QString sid = current();
   if (sid.isEmpty()) {  // no session yet: start one, seamlessly
     ClaudeProcess* p = newAppSession();
@@ -560,6 +568,25 @@ void ChatPanel::send() {
       QString note = m.note.trimmed().isEmpty() ? theme::css("<span style='color:{muted}'>" + markTypeLabel(m.type) + "</span>") : m.note.toHtmlEscaped();
       markLines << QString("<span style='background:%1;color:white;border-radius:8px;font-weight:600'>&nbsp;%2&nbsp;</span>&nbsp; %3")
                        .arg(theme::markColor(m.intent).name()).arg(i + 1).arg(note);
+    }
+  }
+  if (!sheets.empty()) {
+    full += QString(full.isEmpty() ? "" : "\n\n") +
+            "Sketchbook (design intent for a new part, drawn on blank 2D sheets in mm; build it as proper parametric "
+            "features with named dimensions, not by tracing the lines; an image of each sheet comes with the message):";
+    const json all = win_->sheets();
+    for (const json& s : sheets) {
+      int number = 0;
+      for (size_t i = 0; i < all.size(); ++i)
+        if (all[i].value("id", "") == s.value("id", "")) number = int(i) + 1;
+      full += "\n" + sheet::describe(s, number);
+      QImage img = SheetView::render(s, QSize(1000, 750));
+      msg.images << img;
+      if (shot.isNull()) shot = img;
+      markLines << QString("<b>S%1</b>&nbsp; %2 <span style='color:%3'>(%4)</span>")
+                       .arg(number)
+                       .arg(QString::fromStdString(s.value("name", "")).toHtmlEscaped(), theme::t().muted.name(), sheet::summary(s));
+      sentSheets_[s.value("id", "")] = s.dump();
     }
   }
   QString sel = win_->selectionContext();
@@ -776,4 +803,14 @@ void ChatPanel::shutdown() {
   saveAppSessions();
   signIn_->cancel();
   for (ClaudeProcess* p : apps_) p->close();
+}
+
+std::vector<json> ChatPanel::pendingSheets() const {
+  std::vector<json> out;
+  for (const json& s : win_->sheets()) {
+    if (!sheet::count(s)) continue;
+    auto it = sentSheets_.find(s.value("id", ""));
+    if (it == sentSheets_.end() || it->second != s.dump()) out.push_back(s);
+  }
+  return out;
 }

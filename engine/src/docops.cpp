@@ -184,18 +184,20 @@ void applyOne(json& root, const json& op, json& inverse, std::string& line, std:
     inverse = {{"op", "rollback"}, {"id", old}};
     line = value.is_null() ? "Rollback cleared" : "Rolled back to " + nameOf(features(root)[requireIndex(root, value.get<std::string>())]);
     id = value.is_null() ? "" : value.get<std::string>();
-  } else if (kind == "meshes") {
-    // Reference meshes (STL) shown next to the model for markup; the engine ignores them.
-    json old = root.contains("meshes") ? root["meshes"] : json();
+  } else if (kind == "meshes" || kind == "sheets") {
+    // Reference meshes (STL) shown next to the model for markup, and Sketchbook sheets (2D
+    // sketches in mm, design intent for Claude). The engine ignores both.
+    json old = root.contains(kind) ? root[kind] : json();
     json value = op.contains("value") ? op["value"] : json();
-    if (!value.is_null() && !value.is_array()) throw DocError("\"meshes\" must be a list");
-    if (value.is_null() || value.empty()) root.erase("meshes");
-    else root["meshes"] = value;
-    inverse = {{"op", "meshes"}, {"value", old}};
+    if (!value.is_null() && !value.is_array()) throw DocError("\"" + kind + "\" must be a list");
+    if (value.is_null() || value.empty()) root.erase(kind);
+    else root[kind] = value;
+    inverse = {{"op", kind}, {"value", old}};
     size_t before = old.is_array() ? old.size() : 0, after = value.is_array() ? value.size() : 0;
-    line = after > before ? "Added a reference mesh" : after < before ? "Removed a reference mesh" : "Changed reference meshes";
+    std::string what = kind == "meshes" ? "reference mesh" : "sketch sheet";
+    line = after > before ? "Added a " + what : after < before ? "Removed a " + what : kind == "meshes" ? "Changed reference meshes" : "Edited a sketch sheet";
   } else {
-    throw DocError("unknown op \"" + kind + "\" (use set, insert, delete, move, param, rollback, meshes)");
+    throw DocError("unknown op \"" + kind + "\" (use set, insert, delete, move, param, rollback, meshes, sheets)");
   }
 }
 

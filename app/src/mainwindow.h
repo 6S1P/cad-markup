@@ -15,6 +15,7 @@ class ParamsPanel;
 class ChatPanel;
 class Relay;
 class Markup;
+class SheetView;
 class QMenu;
 class QAction;
 class QAbstractButton;
@@ -48,6 +49,10 @@ public:
   QImage viewShot();
   // For docs and checks: optionally draw a few marks like a user, save the window, quit.
   void runShot(const QString& path, bool demoMarks);
+  // Sketchbook: the sheets in the document, and opening one in the stage.
+  cad::json sheets() const;
+  void openSheet(const QString& id);
+  void newSheet();
 
 protected:
   void closeEvent(QCloseEvent* e) override;
@@ -60,6 +65,8 @@ private:
   QWidget* buildLeftPanel();
   QWidget* buildStage();
   QWidget* buildWelcome();
+  QWidget* buildSheetArea();
+  void editSheet(const cad::json& sheet, const QString& label);
   void buildMenu(QMenu* menu);
   void applyTheme(bool dark);
   QToolButton* iconButton(const QString& icon, const QString& tip, QWidget* parent);
@@ -79,7 +86,7 @@ private:
   void updateTitle();
   void onRebuilt(BuildPtr r);
   void syncMeshes();
-  void updateStage();
+  void updateStage(bool toModel = false);
   void showProperties(const QString& id);
   void setTool(const QString& tool);
   void autosave();
@@ -97,6 +104,10 @@ private:
   QStackedWidget* stageStack_;
   QWidget* welcome_;
   QWidget* viewArea_;
+  QWidget* sheetArea_ = nullptr;
+  SheetView* sheetView_ = nullptr;
+  QLabel* sheetTitle_ = nullptr;
+  QMap<QString, QToolButton*> sheetTools_;
   QTabWidget* details_;
   QLabel* docTitle_ = nullptr;
   QLabel* docSub_ = nullptr;

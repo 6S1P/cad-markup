@@ -85,6 +85,28 @@ int main(int argc, char** argv) {
             tag + QString(": 3D view in -screen.png is not mostly black (%1% black)").arg(int(share * 100)));
     }
   }
+  // The Sketchbook: a sheet drawn with its tools (CAD_MARKUP_DEMO_SHEET), shown in the stage.
+  {
+    QString base = tmp.filePath("sheet");
+    QProcess p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-sheet"));
+    env.insert("CAD_MARKUP_DEMO_SHEET", "1");
+    env.remove("CAD_MARKUP_DEMO_SEND");
+    p.setProcessEnvironment(env);
+    p.start(exe, {"--shot", base + ".png", "--dark"});
+    bool done = p.waitForFinished(90000);
+    if (!done) p.kill();
+    check(done && p.exitCode() == 0, "sheet: app ran and quit");
+    QFile rf(base + "-report.json");
+    QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+    QJsonArray sheets = rep["sheets"].toArray();
+    check(sheets.size() == 1 && sheets[0].toInt() == 7, QString("sheet: one sheet with the 7 drawn entities (%1)").arg(sheets.size() ? sheets[0].toInt() : -1));
+    check(rep["sheetOpen"].toBool(), "sheet: the sheet is open in the stage");
+    QImage screen(base + "-screen.png");
+    QJsonArray vr = rep["viewRect"].toArray();
+    check(!screen.isNull(), "sheet: -screen.png written");
+  }
   if (failures) {
     tmp.setAutoRemove(false);
     std::printf("kept the images in %s\n", qPrintable(QDir::toNativeSeparators(tmp.path())));
