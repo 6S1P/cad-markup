@@ -115,3 +115,39 @@ TEST_CASE("history: undo, redo, grouping, single-line revert") {
   h.apply({{{"op", "set"}, {"id", "round"}, {"path", "r"}, {"value", 1}}}, "Edit");
   CHECK_FALSE(h.canRedo());
 }
+
+TEST_CASE("meshes: add, change, remove reference meshes, each undoable") {
+  json doc = sample();
+  json one = json::array({{{"id", "m1"}, {"name", "Housing"}, {"file", "housing.stl"}}});
+  json two = one;
+  two.push_back({{"id", "m2"}, {"name", "Lid"}, {"file", "lid.stl"}});
+
+  auto a = applyOps(doc, {{{"op", "meshes"}, {"value", one}}});
+  CHECK(doc["meshes"] == one);
+  CHECK(a.lines[0] == "Added a reference mesh");
+  auto b = applyOps(doc, {{{"op", "meshes"}, {"value", two}}});
+  CHECK(doc["meshes"].size() == 2);
+  auto c = applyOps(doc, {{{"op", "meshes"}, {"value", json::array({two[1]})}}});
+  CHECK(c.lines[0] == "Removed a reference mesh");
+  auto d = applyOps(doc, {{{"op", "meshes"}, {"value", json::array({{{"id", "m2"}, {"name", "Cover"}, {"file", "lid.stl"}}})}}});
+  CHECK(d.lines[0] == "Changed reference meshes");
+  auto e = applyOps(doc, {{{"op", "meshes"}, {"value", nullptr}}});
+  CHECK_FALSE(doc.contains("meshes"));  // none: the key goes away, not an empty list
+
+  // Undo in reverse order gets back to the start, features untouched throughout.
+  for (auto* x : {&e, &d, &c, &b, &a}) applyOps(doc, x->inverse);
+  CHECK(doc == sample());
+}
+
+TEST_CASE("meshes: an empty list removes the key; a non-list is refused and changes nothing") {
+  json doc = sample();
+  applyOps(doc, {{{"op", "meshes"}, {"value", json::array({{{"id", "m1"}, {"file", "a.stl"}}})}}});
+  applyOps(doc, {{{"op", "meshes"}, {"value", json::array()}}});
+  CHECK_FALSE(doc.contains("meshes"));
+  json before = doc;
+  CHECK_THROWS_AS(applyOps(doc, {{{"op", "meshes"}, {"value", "a.stl"}}}), DocError);
+  CHECK(doc == before);
+  // All or nothing: a good meshes op followed by a bad op leaves no meshes behind.
+  CHECK_THROWS(applyOps(doc, {{{"op", "meshes"}, {"value", json::array({{{"id", "m1"}}})}}, {{"op", "nope"}}}));
+  CHECK(doc == before);
+}

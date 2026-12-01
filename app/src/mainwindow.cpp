@@ -755,12 +755,27 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       QMouseEvent e(t, at, viewer_->mapToGlobal(at), b, held, Qt::NoModifier);
       QApplication::sendEvent(viewer_, &e);
     };
+    // The nearest point to (fx, fy) (fractions of the view) that is on the model, so the
+    // demo marks land on any part, not only the one they were placed for.
+    auto snap = [this](QPointF f) {
+      auto hits = [this](QPointF g) { return viewer_->hitsModel(QPointF(viewer_->width() * g.x(), viewer_->height() * g.y())); };
+      if (hits(f)) return f;
+      for (double r = 0.02; r < 0.5; r += 0.02)
+        for (int k = 0; k < 16; ++k) {
+          QPointF g = f + QPointF(r * std::cos(k * M_PI / 8), r * std::sin(k * M_PI / 8));
+          if (g.x() > 0.02 && g.x() < 0.98 && g.y() > 0.02 && g.y() < 0.98 && hits(g)) return g;
+        }
+      return f;
+    };
     auto click = [&](double fx, double fy) {
-      QPointF at(viewer_->width() * fx, viewer_->height() * fy);
+      QPointF s = snap(QPointF(fx, fy));
+      QPointF at(viewer_->width() * s.x(), viewer_->height() * s.y());
       mouse(QEvent::MouseButtonPress, at, Qt::LeftButton, Qt::LeftButton);
       mouse(QEvent::MouseButtonRelease, at, Qt::LeftButton, Qt::NoButton);
     };
     auto drag = [&](QList<QPointF> pts) {
+      QPointF shift = snap(pts.first()) - pts.first();
+      for (QPointF& p : pts) p += shift;
       auto px = [this](QPointF f) { return QPointF(viewer_->width() * f.x(), viewer_->height() * f.y()); };
       mouse(QEvent::MouseButtonPress, px(pts.first()), Qt::LeftButton, Qt::LeftButton);
       for (const QPointF& p : pts) mouse(QEvent::MouseMove, px(p), Qt::NoButton, Qt::LeftButton);
@@ -813,8 +828,30 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       DeleteObject(bmp);
       DeleteDC(dc);
       ReleaseDC(nullptr, screenDc);
+      RECT vr;
+      GetWindowRect((HWND)viewer_->winId(), &vr);
+      json viewRect = {vr.left - rc.left, vr.top - rc.top, vr.right - vr.left, vr.bottom - vr.top};
+#else
+      json viewRect = json::array();
 #endif
       screenshot().save(path);  // after: rendering offscreen must not disturb the view
+      // A report next to the images for automated checks (app/tests): what was drawn and
+      // where the 3D view is in -screen.png (x, y, w, h in its pixels).
+      json marks = json::array();
+      for (const Mark& m : markup_->marks())
+        marks.push_back({{"type", m.type.toStdString()}, {"intent", m.intent.toStdString()},
+                         {"owner", m.owner.toStdString()}, {"points", int(m.points.size())}, {"note", m.note.toStdString()}});
+      json report = {{"marks", marks}, {"viewRect", viewRect}, {"features", 0}, {"errors", 0}, {"faces", 0},
+                     {"describe", markup_->describe([this](const QString& id) { return id; }).toStdString()}};
+      if (BuildPtr b = model_->last()) {
+        int errors = 0;
+        for (const auto& f : b->features) errors += f.status == "error";
+        report["features"] = int(b->features.size());
+        report["errors"] = errors;
+        report["faces"] = b->faceCount;
+      }
+      QFile rf(screenPath + "-report.json");
+      if (rf.open(QIODevice::WriteOnly)) rf.write(QByteArray::fromStdString(report.dump(2)));
       model_->markSaved();  // a screenshot run never asks to save
       close();
     });
