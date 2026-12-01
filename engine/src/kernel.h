@@ -77,6 +77,7 @@ struct EdgeInfo {
   Vec3 mid;         // middle point of the edge
   double length = 0;
   std::vector<int> faces;  // indices of the faces this edge borders
+  bool seam = false;       // seam of a closed surface or a degenerate edge: rules never pick it
 };
 
 struct Mesh {
@@ -114,6 +115,8 @@ public:
   virtual Shape prism(const Shape& region, Vec3 vec) = 0;
   virtual Shape revolve(const Shape& region, Vec3 origin, Vec3 axis, double angleDeg) = 0;
   virtual Shape cylinder(Vec3 base, Vec3 dir, double radius, double height) = 0;
+  // Groups several shapes into one (e.g. all the drill bodies of one hole feature).
+  virtual Shape compound(const std::vector<Shape>& parts) = 0;
 
   enum class Bool { Fuse, Cut };
   virtual OpResult boolean(const Shape& body, const Shape& tool, Bool op) = 0;
