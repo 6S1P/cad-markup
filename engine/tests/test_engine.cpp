@@ -393,3 +393,23 @@ TEST_CASE("renaming a feature reuses the cache") {
   CHECK(r.reused == 2);
   CHECK(status(r, "base").name == "Plate");
 }
+
+TEST_CASE("import: a STEP file is the base body, and later features build on it") {
+  Engine e(kernel());
+  auto r = build(e, doc(std::string("[") + kBox + "]", kBoxParams));
+  auto path = (std::filesystem::temp_directory_path() / "cadengine_test_import.step").string();
+  kernel().writeStep(r.body, path, "imported");
+  std::string file = path;
+  for (char& c : file) if (c == '\\') c = '/';  // JSON-safe path
+  Engine e2(kernel());
+  auto r2 = build(e2, doc(R"([{"id": "base", "type": "import", "file": ")" + file + R"("},
+    {"id": "s2", "type": "sketch", "plane": "XY", "entities": [{"type": "circle", "r": 4}]},
+    {"id": "cut1", "type": "extrude", "sketch": "s2", "through_all": true, "op": "cut"}])"));
+  CHECK(status(r2, "base").status == "ok");
+  CHECK(status(r2, "cut1").status == "ok");
+  CHECK(kernel().volume(r2.body) == doctest::Approx(kernel().volume(r.body) - kPi * 16 * 10).epsilon(1e-3));
+  auto r3 = build(e2, doc(R"([{"id": "m", "type": "import", "file": "C:/nope/part.stl"}])"), false);
+  CHECK(status(r3, "m").status == "error");
+  CHECK(status(r3, "m").suggestion.find("reference mesh") != std::string::npos);
+  std::filesystem::remove(path);
+}

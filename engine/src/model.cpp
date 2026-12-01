@@ -12,7 +12,7 @@ namespace cad {
 
 const std::vector<std::string>& knownFeatureTypes() {
   static const std::vector<std::string> types = {"sketch", "extrude", "revolve", "fillet",
-                                                 "chamfer", "shell", "hole"};
+                                                 "chamfer", "shell", "hole", "import"};
   return types;
 }
 

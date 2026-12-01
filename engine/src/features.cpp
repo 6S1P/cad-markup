@@ -1,6 +1,7 @@
 #include "features.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <sstream>
 
@@ -445,6 +446,27 @@ std::string shell(Kernel& k, const Feature& f, const Params& p, State& st) {
   return "";
 }
 
+// A solid from a STEP file: the start of a design made elsewhere, edited further here.
+std::string importStep(Kernel& k, const Feature& f, const Params& p, State& st) {
+  std::string file = str(f.data, "file", "");
+  if (file.empty()) throw FeatureError("import needs \"file\" (a .step / .stp path)");
+  std::string ext = file.size() > 4 ? file.substr(file.find_last_of('.') + 1) : "";
+  std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+  if (ext != "step" && ext != "stp") {
+    throw FeatureError("import reads STEP files (.step / .stp), not ." + ext,
+                       "meshes (STL, OBJ) can be marked up but not edited: add them as a reference mesh");
+  }
+  Shape s;
+  try {
+    s = k.readStep(file);
+  } catch (const KernelError& e) {
+    throw FeatureError(e.what(), "check that the file exists and is a valid STEP file");
+  }
+  if (f.data.contains("at")) s = k.translate(s, vec3(f.data["at"], p, "import \"at\""));
+  if (k.solidCount(s) == 0) throw FeatureError("the STEP file has no solids (only surfaces or wires)");
+  return applyOp(k, st, s, str(f.data, "op", st.body ? "add" : "new"), f.id);
+}
+
 std::string hole(Kernel& k, const Feature& f, const Params& p, State& st) {
   if (!st.body) throw FeatureError("there is no body to drill into yet");
   Frame fr = resolvePlane(k, need(f.data, "plane", "hole"), f.data, p, st);
@@ -515,6 +537,7 @@ std::string runFeature(Kernel& k, const Feature& f, const Params& p, State& st) 
   }
   if (f.type == "shell") return shell(k, f, p, st);
   if (f.type == "hole") return hole(k, f, p, st);
+  if (f.type == "import") return importStep(k, f, p, st);
   throw FeatureError("unknown feature type \"" + f.type + "\"");
 }
 
