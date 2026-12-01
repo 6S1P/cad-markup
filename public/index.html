@@ -55,11 +55,6 @@
           </div>
         </div>
       </div>
-      <div class="target">
-        <span class="dot" id="statusDot"></span>
-        <label for="sessionSelect" class="muted">Send to</label>
-        <select id="sessionSelect"></select>
-      </div>
     </header>
 
     <!-- Viewport -->
@@ -145,21 +140,53 @@
 
     <!-- Side panel -->
     <aside class="side">
-      <section class="markup">
-        <div class="side-head">
-          <h3>Markup <span class="count" id="markCount">0</span></h3>
-          <button class="ghost" id="clearAll" title="Clear all">Clear</button>
+      <!-- Chat: who you talk to -->
+      <div class="chat-head">
+        <span class="dot" id="statusDot"></span>
+        <select id="sessionSelect" aria-label="Talk to"></select>
+        <div class="settings-wrap">
+          <button class="chip icon" id="sessionMenuBtn" title="Session options" aria-haspopup="true" hidden>⋯</button>
+          <div class="popover panel session-menu" id="sessionMenu" hidden>
+            <div class="pop-title">Continue in Claude</div>
+            <p class="muted small">This is a normal Claude Code session. In a terminal:</p>
+            <div class="cmd"><code id="resumeCmd"></code><button class="ghost small" id="copyResume">Copy</button></div>
+            <p class="muted small">Stop it here first, so two windows don't write to the same session.</p>
+            <div class="menu-row">
+              <button class="ghost" id="closeSession">Stop session</button>
+              <button class="ghost danger" id="removeSession">Remove from list</button>
+            </div>
+          </div>
         </div>
-        <ol id="markList" class="marks"></ol>
-        <p class="muted small" id="markEmpty">Pick a tool on the left and mark the model. Each mark gets a number you can refer to.</p>
-      </section>
+        <div class="settings-wrap">
+          <button class="chip" id="newSessionBtn" title="Start a new Claude Code session from here" aria-haspopup="true">+ New</button>
+          <form class="popover panel new-session" id="newSession" hidden>
+            <div class="pop-title">New Claude session</div>
+            <label class="pm-field">Name <input id="nsName" placeholder="e.g. Bracket redesign" maxlength="80"></label>
+            <label class="pm-field">Project folder <input id="nsCwd" placeholder="C:\path\to\your\project" spellcheck="false"></label>
+            <label class="check small"><input type="checkbox" id="nsEdits" checked> Let Claude edit files without asking</label>
+            <p class="muted small">Runs Claude Code with your own login. Anything else it wants to do (commands, web) asks you here first. You can continue it in Claude later.</p>
+            <div class="menu-row"><span></span><button type="submit" class="primary">Start</button></div>
+          </form>
+        </div>
+      </div>
+      <div class="chat-status" id="chatStatus"></div>
 
       <section class="thread" id="thread"></section>
 
+      <section class="markup" id="markupBox">
+        <div class="side-head">
+          <h3>Markup <span class="count" id="markCount">0</span> <span class="muted small" id="markNote"></span></h3>
+          <button class="ghost" id="clearAll" title="Clear all">Clear</button>
+        </div>
+        <ol id="markList" class="marks"></ol>
+        <p class="muted small" id="markEmpty">Draw on the model with the tools on the left. Each mark gets a number you can refer to (“make #1 3 mm thick”).</p>
+      </section>
+
       <form class="composer" id="composer">
-        <textarea id="message" rows="3" placeholder="Describe your idea… e.g. “Thicken the wall at #1 to 3 mm and add a lip along the green line.”"></textarea>
+        <textarea id="message" rows="2" placeholder="Message Claude… e.g. “Thicken the wall at #1 to 3 mm and add a lip along the green line.”"></textarea>
         <div class="composer-row">
-          <span class="muted small" id="sendInfo">Ctrl+Enter to send</span>
+          <span class="muted small" id="sendInfo">Enter to send · Shift+Enter new line</span>
+          <button type="button" class="ghost" id="stopBtn" hidden>Stop</button>
           <button type="submit" class="primary" id="sendBtn">
             <svg viewBox="0 0 24 24" width="16" height="16"><path d="M3 20.5 21 12 3 3.5 3 10l12 2-12 2v6.5Z" fill="currentColor"/></svg>
             Send

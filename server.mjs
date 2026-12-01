@@ -559,7 +559,7 @@ function lockedMsg() {
 // (Claude Code in a terminal, Codex, any MCP client), fall back to parent process +
 // folder, which is stable across MCP restarts.
 //
-// Name shown in the app's "Send to" menu, first match wins:
+// Name shown in the app's session menu, first match wins:
 //   1. the Claude desktop app's own session title (Windows only, read-only, optional);
 //   2. the session_name the agent passed to show_model;
 //   3. the CAD_MARKUP_SESSION_NAME environment variable of the MCP server;
@@ -580,7 +580,7 @@ function defaultName(cwd) {
 
 // The desktop app keeps each session's metadata (including the sidebar title) in
 // <LOCALAPPDATA>/Claude-Data/*/claude-code-sessions/<account>/<org>/<sessionId>.json.
-// Read the title from there so the "Send to" menu matches the app exactly and
+// Read the title from there so the session menu matches the app exactly and
 // follows renames. Purely optional: without CLAUDE_CODE_HOST_SESSION_ID and
 // LOCALAPPDATA (any other client or OS) this is skipped, and any failure falls back.
 let metaFile = null;
