@@ -36,6 +36,9 @@ public:
   int add(Mark m);  // returns its uid
   void remove(int uid);
   void setNote(int uid, const QString& note);
+  // Moves a mark (dragging its badge): new points and what is under them. `done` = the drag
+  // ended (lists refresh then; during the drag only the view redraws).
+  void move(int uid, const Mark& moved, bool done);
   void clear();
 
   QString intent() const { return intent_; }
@@ -47,6 +50,7 @@ public:
 signals:
   void changed();               // list changed (add / remove / clear)
   void noteChanged(int uid);
+  void moved(int uid);          // points changed (dragging)
   void intentChanged(const QString& intent);
   void focusRequested(int uid); // the chat asks the view to show this mark
 

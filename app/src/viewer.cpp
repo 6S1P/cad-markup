@@ -1,5 +1,6 @@
 ﻿#include "viewer.h"
 
+#include <QLineF>
 #include <QMouseEvent>
 #include <QWheelEvent>
 
@@ -147,19 +148,51 @@ Aspect_VKeyMouse Viewer::buttons(Qt::MouseButtons b) const {
 
 void Viewer::mousePressEvent(QMouseEvent* e) {
   setFocus();
-  if (e->button() == Qt::LeftButton && tool_ != "select") { markupPress(e); return; }
-  if (e->button() == Qt::LeftButton && markup_) {  // clicking a mark's badge selects it in the chat
-    if (int uid = markAt(e->position())) { emit markClicked(uid); pulseMark(uid); return; }
+  // On a mark's badge (any tool but erase): drag to move the mark, click to go to its note.
+  if (e->button() == Qt::LeftButton && markup_ && tool_ != "erase" && !drafting_) {
+    int point = -1;
+    if (int uid = markAt(e->position(), &point)) {
+      dragUid_ = uid;
+      dragPoint_ = point;
+      dragged_ = false;
+      dragFrom_ = e->position();
+      return;
+    }
   }
+  if (e->button() == Qt::LeftButton && tool_ != "select") { markupPress(e); return; }
   if (PressMouseButton(pos(e->position()), buttons(e->button()), flags(e->modifiers()), false)) update();
 }
 
 void Viewer::mouseReleaseEvent(QMouseEvent* e) {
+  if (e->button() == Qt::LeftButton && dragUid_) {
+    int uid = dragUid_;
+    if (dragged_) dragMark(e->position(), true);
+    else { emit markClicked(uid); pulseMark(uid); }
+    dragUid_ = 0;
+    unsetCursor();
+    setCursor(tool_ == "select" ? Qt::ArrowCursor : Qt::CrossCursor);
+    return;
+  }
   if (e->button() == Qt::LeftButton && tool_ != "select") { markupRelease(e); return; }
   if (ReleaseMouseButton(pos(e->position()), buttons(e->button()), flags(e->modifiers()), false)) update();
 }
 
 void Viewer::mouseMoveEvent(QMouseEvent* e) {
+  if (dragUid_ && (e->buttons() & Qt::LeftButton)) {
+    if (!dragged_ && QLineF(dragFrom_, e->position()).length() < 4) return;
+    if (!dragged_) setCursor(Qt::ClosedHandCursor);
+    dragged_ = true;
+    dragMark(e->position(), false);
+    return;
+  }
+  // Over a badge: show that it can be moved.
+  if (!(e->buttons() & Qt::LeftButton) && markup_ && tool_ != "erase") {
+    bool over = markAt(e->position()) != 0;
+    if (over != overBadge_) {
+      overBadge_ = over;
+      setCursor(over ? Qt::OpenHandCursor : tool_ == "select" ? Qt::ArrowCursor : Qt::CrossCursor);
+    }
+  }
   if (tool_ != "select") {
     markupMove(e);
     if (e->buttons() & Qt::LeftButton) return;  // drawing: not a view gesture
@@ -170,6 +203,7 @@ void Viewer::mouseMoveEvent(QMouseEvent* e) {
 void Viewer::keyPressEvent(QKeyEvent* e) {
   if (e->key() == Qt::Key_Escape) {
     if (drafting_) cancelDraft();
+    else if (!recalled_.isEmpty()) hideRecalled();
     else if (tool_ != "select") setTool("select");
     else clearPicks();
     return;

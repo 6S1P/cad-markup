@@ -65,6 +65,13 @@ public:
   void setTool(const QString& tool);  // select | pin | pen | arrow | measure | erase
   QString tool() const { return tool_; }
   void pulseMark(int uid);            // briefly enlarges a mark's badge
+  void zoomToMark(int uid);           // brings a mark into view (keeps the direction) and pulses it
+  // Shows marks from a sent message again (lighter), until Esc or hideRecalled().
+  void showRecalled(const QVector<Mark>& marks, int focus);
+  void hideRecalled();
+  int recalledCount() const { return int(recalled_.size()); }
+  QPointF toScreenPublic(const P3& p) const { return toScreen(p); }
+  bool cancelDrafting();              // drops a mark being drawn; false if there was none
   QString hint() const;
   bool hasGeometry() const;
 
@@ -102,10 +109,12 @@ private:
   bool surfaceAt(const QPointF& p, Hit& hit);
   gp_Pnt onViewPlane(const QPointF& p, const gp_Pnt& through) const;
   QPointF toScreen(const P3& p) const;
-  int markAt(const QPointF& p) const;  // uid of the mark under the cursor, or 0
+  int markAt(const QPointF& p, int* point = nullptr) const;  // uid of the mark under the cursor (0 = none); which point
+  P3 anchorOf(const Mark& m) const;   // where its badge is
+  void dragMark(const QPointF& p, bool done);
+  void drawMark(const Mark& m, int number, bool draft, bool recalled);
   double modelSize() const;
   void drawMarks();
-  void drawMark(const Mark& m, int number, bool draft);
   void markupPress(QMouseEvent* e);
   void markupMove(QMouseEvent* e);
   void markupRelease(QMouseEvent* e);
@@ -140,5 +149,9 @@ private:
   QPointF pressPos_;
   QPointF lastScreen_;
   int pulseUid_ = 0;
+  int dragUid_ = 0, dragPoint_ = -1;  // the mark whose badge is being dragged; measure end being moved (-1 = all)
+  bool dragged_ = false, overBadge_ = false;
+  QPointF dragFrom_;
+  QVector<Mark> recalled_;
   QTimer pulseTimer_;
 };

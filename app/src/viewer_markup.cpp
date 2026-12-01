@@ -147,10 +147,12 @@ void Viewer::setMarkup(Markup* markup) {
   connect(markup_, &Markup::intentChanged, this, [this]() {
     if (drafting_) { draft_.intent = markup_->intent(); drawMarks(); }
   });
-  connect(markup_, &Markup::focusRequested, this, &Viewer::pulseMark);
+  connect(markup_, &Markup::moved, this, &Viewer::drawMarks);
+  connect(markup_, &Markup::focusRequested, this, &Viewer::zoomToMark);
 }
 
 QString Viewer::hint() const {
+  if (!recalled_.isEmpty()) return "Showing the marks of a sent message · Esc hides them";
   if (tool_ == "pin") return "Click the model to pin a note";
   if (tool_ == "pen") return "Draw on the model · middle-drag to rotate";
   if (tool_ == "arrow") return "Drag from the surface to show a direction · click for an arrow at the surface";
@@ -174,6 +176,73 @@ void Viewer::cancelDraft() {
   drafting_ = false;
   draft_ = Mark();
   if (was) { drawMarks(); emit hintChanged(hint()); }
+}
+
+bool Viewer::cancelDrafting() {
+  if (!drafting_) return false;
+  cancelDraft();
+  return true;
+}
+
+P3 Viewer::anchorOf(const Mark& m) const {
+  if (m.type == "measure" && m.points.size() == 2)
+    return {(m.points[0][0] + m.points[1][0]) / 2, (m.points[0][1] + m.points[1][1]) / 2, (m.points[0][2] + m.points[1][2]) / 2};
+  return m.points.value(0);
+}
+
+void Viewer::zoomToMark(int uid) {
+  const Mark* m = nullptr;
+  if (markup_)
+    for (const Mark& x : markup_->marks()) if (x.uid == uid) m = &x;
+  for (const Mark& x : recalled_) if (x.uid == uid) m = &x;
+  if (!m || m->points.isEmpty() || view_.IsNull()) return;
+  Bnd_Box box;
+  for (const P3& p : m->points) box.Add(toPnt(p));
+  // At least a third of the model around it, so a pin shows its surroundings.
+  double r = modelSize() * 0.3;
+  gp_Pnt c = toPnt(anchorOf(*m));
+  box.Add(c.Translated(gp_Vec(-r, -r, -r)));
+  box.Add(c.Translated(gp_Vec(r, r, r)));
+  view_->FitAll(box, 0.05, false);
+  pulseMark(uid);
+}
+
+void Viewer::showRecalled(const QVector<Mark>& marks, int focus) {
+  cancelDraft();
+  recalled_ = marks;
+  emit hintChanged(hint());
+  if (focus >= 0 && focus < marks.size()) zoomToMark(marks[focus].uid);
+  else drawMarks();
+}
+
+void Viewer::hideRecalled() {
+  if (recalled_.isEmpty()) return;
+  recalled_.clear();
+  emit hintChanged(hint());
+  drawMarks();
+}
+
+void Viewer::dragMark(const QPointF& p, bool done) {
+  int i = markup_ ? markup_->indexOf(dragUid_) : -1;
+  if (i < 0) return;
+  Mark m = markup_->marks()[i];
+  Hit h;
+  bool hit = surfaceAt(p, h);
+  if (m.type == "measure" && dragPoint_ >= 0 && dragPoint_ < 2) {  // one end: it stays on the surface
+    if (!hit) return;
+    m.points[dragPoint_] = p3(h.point);
+  } else {
+    P3 a = anchorOf(m);
+    gp_Pnt target = hit ? h.point : onViewPlane(p, toPnt(a));
+    gp_Vec d(toPnt(a), target);
+    for (P3& q : m.points) q = p3(toPnt(q).Translated(d));
+    if (hit) {
+      m.owner = h.owner;
+      m.face = h.face;
+      if (m.type == "pin") m.normal = {h.normal.X(), h.normal.Y(), h.normal.Z()};
+    }
+  }
+  markup_->move(dragUid_, m, done);
 }
 
 void Viewer::pulseMark(int uid) {
@@ -242,19 +311,20 @@ QPointF Viewer::toScreen(const P3& p) const {
   return QPointF(x / r, y / r);
 }
 
-int Viewer::markAt(const QPointF& p) const {
+int Viewer::markAt(const QPointF& p, int* point) const {
   if (!markup_ || view_.IsNull()) return 0;
-  int best = 0;
+  int best = 0, bestPoint = -1;
   double bestD = 13;
   for (const Mark& m : markup_->marks()) {
     QVector<P3> pts = m.points;
-    if (m.type == "measure" && pts.size() == 2) pts.push_back({(pts[0][0] + pts[1][0]) / 2, (pts[0][1] + pts[1][1]) / 2, (pts[0][2] + pts[1][2]) / 2});
-    for (const P3& q : pts) {
-      QPointF s = toScreen(q);
+    if (m.type == "measure" && pts.size() == 2) pts.push_back(anchorOf(m));
+    for (int k = 0; k < pts.size(); ++k) {
+      QPointF s = toScreen(pts[k]);
       double d = std::hypot(s.x() - p.x(), s.y() - p.y());
-      if (d < bestD) { bestD = d; best = m.uid; }
+      if (d < bestD) { bestD = d; best = m.uid; bestPoint = m.type == "measure" && k < 2 ? k : -1; }
     }
   }
+  if (point) *point = bestPoint;
   return best;
 }
 
@@ -363,14 +433,16 @@ void Viewer::drawMarks() {
   markObjs_.clear();
   if (markup_) {
     const auto& marks = markup_->marks();
-    for (int i = 0; i < marks.size(); ++i) drawMark(marks[i], i + 1, false);
-    if (drafting_ && !draft_.points.isEmpty()) drawMark(draft_, int(marks.size()) + 1, true);
+    for (int i = 0; i < marks.size(); ++i) drawMark(marks[i], i + 1, false, false);
+    if (drafting_ && !draft_.points.isEmpty()) drawMark(draft_, int(marks.size()) + 1, true, false);
   }
+  for (int i = 0; i < recalled_.size(); ++i) drawMark(recalled_[i], i + 1, false, true);
   redraw();
 }
 
-void Viewer::drawMark(const Mark& m, int number, bool draft) {
-  const QColor qc = theme::markColor(m.intent);
+void Viewer::drawMark(const Mark& m, int number, bool draft, bool recalled) {
+  // Marks of a sent message, shown again: paler, so they don't look like the ones being drawn.
+  const QColor qc = recalled ? theme::markColor(m.intent).lighter(135) : theme::markColor(m.intent);
   const Quantity_Color col = occColor(qc);
   const qreal dpr = devicePixelRatioF();
   auto show = [this](const Handle(AIS_InteractiveObject)& o) {
@@ -399,7 +471,7 @@ void Viewer::drawMark(const Mark& m, int number, bool draft) {
   QVector<gp_Pnt> pts;
   for (const P3& p : m.points) pts << toPnt(p);
   if (pts.isEmpty()) return;
-  const int badgePx = m.uid && m.uid == pulseUid_ ? 40 : 28;
+  const int badgePx = m.uid && m.uid == pulseUid_ ? 40 : recalled ? 24 : 28;
   QImage badge = theme::badge(number, qc, badgePx).toImage();
 
   if (m.type == "stroke") {
