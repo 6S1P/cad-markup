@@ -33,6 +33,7 @@ int main(int argc, char** argv) {
 
   MainWindow w;
   w.resize(1500, 920);
+  if (!shot.isEmpty()) w.setAttribute(Qt::WA_ShowWithoutActivating);  // a screenshot run does not take the focus
   w.show();
   // A file passed on the command line (double-click / "Open with") wins over recovery.
   if (!file.isEmpty()) QTimer::singleShot(0, &w, [&w, file]() { w.openFile(file); });
