@@ -754,3 +754,9 @@ private:
 std::unique_ptr<Kernel> makeOcctKernel() { return std::make_unique<OcctKernel>(); }
 
 }  // namespace cad
+
+#include "occt_access.h"
+
+namespace cad {
+const TopoDS_Shape& occtShape(const Shape& s) { return occ(s); }
+}  // namespace cad

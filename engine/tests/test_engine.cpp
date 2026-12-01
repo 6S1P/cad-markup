@@ -170,6 +170,8 @@ TEST_CASE("a failing fillet reports a suggestion; later features still run") {
   double suggested = std::stod(big.suggestion.substr(big.suggestion.find("about ") + 6));
   CHECK(suggested > 0);
   CHECK(suggested < 12);
+  CHECK(big.fix["path"] == "r");
+  CHECK(big.fix["value"].get<double>() == doctest::Approx(suggested));
   CHECK(status(r, "h1").status == "ok");
   CHECK(status(r, "after").status == "error");
   CHECK(status(r, "after").message.find("depends on big, which failed") != std::string::npos);

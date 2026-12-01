@@ -114,6 +114,7 @@ RebuildResult Engine::rebuild(const Document& doc) {
         fs.status = "error";
         fs.message = e.what();
         fs.suggestion = e.suggestion;
+        fs.fix = e.fix;
       } catch (const KernelError& e) {
         fs.status = "error";
         fs.message = e.what();

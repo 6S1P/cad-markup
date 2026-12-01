@@ -342,8 +342,10 @@ OpResult withBisect(Kernel& k, double value, const char* noun, const char* lette
   if (lo > 0) {
     double shown = std::floor(lo * 10) / 10;
     if (shown <= 0) shown = lo;
-    throw FeatureError(msg, std::string("largest ") + (letter[0] == 'r' ? "radius" : "distance") +
-                                " that works on these edges is about " + fmt(shown) + " mm");
+    FeatureError err(msg, std::string("largest ") + (letter[0] == 'r' ? "radius" : "distance") +
+                              " that works on these edges is about " + fmt(shown) + " mm");
+    err.fix = {{"path", letter}, {"value", shown}};
+    throw err;
   }
   throw FeatureError(msg, std::string("it fails even when tiny: check which edges are selected (smooth or seam edges cannot be ") +
                               noun + "ed)");

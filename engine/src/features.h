@@ -22,6 +22,7 @@ public:
   explicit FeatureError(const std::string& message, std::string suggestion = "")
       : std::runtime_error(message), suggestion(std::move(suggestion)) {}
   std::string suggestion;
+  json fix;  // optional machine-applicable fix: {"path": "r", "value": 2.9} on this feature
 };
 
 struct SketchData {

@@ -16,6 +16,7 @@ struct FeatureStatus {
   std::string status;      // "ok", "error" or "skipped"
   std::string message;     // error text, or why it was skipped
   std::string suggestion;  // how to fix an error
+  json fix;                // the same fix as an edit, when the engine can tell: {"path", "value"}
   std::string warning;     // ok, but probably not what was meant
   bool cached = false;     // result reused from the previous rebuild
   double ms = 0;           // time spent on this feature in this rebuild
