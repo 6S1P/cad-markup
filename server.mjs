@@ -745,6 +745,8 @@ Typical loop:
 3. wait_for_markup to receive what they send. Tell the user first that you are waiting and they should press Send when ready. If it times out, ask them; call get_markup later when they say they sent something.
 4. Act on the markup in the CAD tool or the code that builds the model (Fusion: map points to faces e.g. with component.findBRepUsingPoint, coordinates in cm there: divide mm by 10). reply_in_app to post a short status into the app, then re-export and show_model again so they can check.
 
+CAD Markup desktop app: when the user works in the desktop app (a parametric CAD program), the cad_* tools work on the model open there. When the user says "listen to the CAD app": call cad_listen, answer each message with cad_reply, edit with cad_edit (read the playbook first with cad_read what="playbook"), and call cad_listen again. The rest of this text is about the web markup app.
+
 The app's sidebar is a chat: the user may also just type to you there, with or without markup. They are looking at the app, not at this conversation, so answer what arrives from the app with reply_in_app (markdown is fine; a short progress line while you work helps), then call wait_for_markup again so you keep listening. Keep that loop going until the user says they are done or asks you to stop listening.
 
 Fusion export template (Python, run via the Fusion script tool; set OUT to a new empty folder).
@@ -862,6 +864,66 @@ mcp.registerTool('open_viewer', {
   const ok = await openViewerWindow();
   return { content: [{ type: 'text', text: ok ? `Opened ${BASE}/` : `Could not open a browser from here. Ask the user to open ${BASE}/ in their browser.` }] };
 });
+
+// ─────────────────── CAD Markup desktop app (app/) ───────────────────
+// The desktop app is a relay: while it runs it serves the engine as tools on localhost and
+// writes where to find it to ~/.cad-markup/desktop.json. These cad_* tools forward there, so
+// any session with this MCP server can work on the model open in the app and chat with the
+// user in its sidebar, with no extra setup.
+const DESKTOP_FILE = env('DESKTOP_FILE') || path.join(os.homedir(), '.cad-markup', 'desktop.json');
+
+async function desktop(tool, args, timeoutMs = 60_000) {
+  let info;
+  try { info = JSON.parse(await fsp.readFile(DESKTOP_FILE, 'utf8')); } catch { info = null; }
+  const down = { text: 'The CAD Markup desktop app is not running. Ask the user to open it (Start menu: CAD Markup), then try again.', isError: true };
+  if (!info?.port || !info?.token) return down;
+  refreshName();
+  try {
+    const r = await fetch(`http://127.0.0.1:${info.port}/api/tool`, {
+      method: 'POST', signal: AbortSignal.timeout(timeoutMs),
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${info.token}` },
+      body: JSON.stringify({ session: session.id, name: session.name, tool, args }),
+    });
+    if (!r.ok) return { text: `The desktop app refused the call (HTTP ${r.status}).`, isError: true };
+    return await r.json();
+  } catch (e) {
+    return e.name === 'TimeoutError' ? { text: 'The desktop app did not answer in time.', isError: true } : down;
+  }
+}
+const toMcp = (r) => ({
+  content: [{ type: 'text', text: r.text || '' }, ...(r.image ? [{ type: 'image', data: r.image, mimeType: 'image/png' }] : [])],
+  isError: !!r.isError,
+});
+const cadTool = (name, title, description, inputSchema) =>
+  mcp.registerTool(name, { title, description, inputSchema }, async (args) => toMcp(await desktop(name, args)));
+
+mcp.registerTool('cad_listen', {
+  title: 'Listen to the CAD Markup desktop app',
+  description: 'Wait for the user\'s next message from the CAD Markup desktop app\'s chat sidebar (with their selection and the model\'s state). Answer with cad_reply, then call cad_listen again to keep the conversation going.',
+  inputSchema: { timeout_seconds: z.number().int().min(5).max(3600).optional().describe('Default 600.') },
+}, async ({ timeout_seconds = 600 }, extra) => {
+  // Short polls, so a long wait survives and the client sees progress.
+  const deadline = Date.now() + timeout_seconds * 1000;
+  const token = extra?._meta?.progressToken;
+  let tick = 0;
+  for (;;) {
+    const chunk = Math.max(5, Math.min(25, Math.round((deadline - Date.now()) / 1000)));
+    const r = await desktop('cad_listen', { timeout_seconds: chunk }, (chunk + 20) * 1000);
+    if (r.isError || !/^No message yet/.test(r.text || '') || Date.now() >= deadline || extra?.signal?.aborted) return toMcp(r);
+    if (token !== undefined) await extra.sendNotification({ method: 'notifications/progress', params: { progressToken: token, progress: ++tick, message: 'Listening to the CAD Markup app' } }).catch(() => {});
+  }
+});
+cadTool('cad_reply', 'Reply in the desktop app', 'Say something to the user in the CAD Markup desktop app\'s chat sidebar (markdown). Use it for your answer and short progress notes.',
+  { text: z.string().min(1) });
+cadTool('cad_read', 'Read the CAD model', 'Read the model open in the desktop app. what=summary (default: features in order with status/errors, parameters, volume, selection), document (full .cad.json), feature (one feature + status; give id), playbook (modeling rules and the feature format: read it before your first edit).',
+  { what: z.enum(['summary', 'document', 'feature', 'playbook']).optional(), id: z.string().optional() });
+cadTool('cad_edit', 'Edit the CAD model', 'Change the model with document operations (all or nothing, on the app\'s undo stack, rebuilt right away; returns errors to fix). Ops: {op:"set",id,path,value} (path like "r" or "entities.0.width"; value null removes), {op:"insert",feature:{...},after}, {op:"delete",id}, {op:"move",id,after}, {op:"param",name,value}, {op:"rollback",id}.',
+  { ops: z.array(z.record(z.string(), z.any())).min(1), summary: z.string().optional().describe('Short label for the undo history') });
+cadTool('cad_select', 'Test a selector', 'List the faces or edges a selector matches on the current model and highlight them in the app.',
+  { selector: z.any().describe('selector object or array of them'), kind: z.enum(['faces', 'edges']) });
+cadTool('cad_view', 'See the 3D view', 'An image of the 3D view (what the user sees, or a standard view).',
+  { view: z.enum(['iso', 'front', 'back', 'left', 'right', 'top', 'bottom']).optional(), width: z.number().int().optional(), height: z.number().int().optional() });
+cadTool('cad_export_step', 'Export STEP', 'Export the current solid to a STEP file (mm).', { path: z.string() });
 
 if (process.argv.includes('--hub-only')) {
   ensureHub().catch(e => { log(e.message); process.exit(1); });

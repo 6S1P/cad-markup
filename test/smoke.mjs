@@ -51,7 +51,7 @@ fs.writeFileSync(stl, `solid t\n${F.map(f => `facet normal 0 0 0\nouter loop\n${
 function bridge(name, cwd, { legacy = false } = {}) {
   const P = legacy ? 'CAD_SKETCH_' : 'CAD_MARKUP_';
   const env = { ...process.env, [P + 'PORT']: String(PORT), [P + 'DATA']: DATA, [P + 'NO_BROWSER']: '1', [P + 'SESSION_NAME']: name,
-    [P + 'CLAUDE']: FAKE_CLAUDE, FAKE_CLAUDE_LOG };
+    [P + 'CLAUDE']: FAKE_CLAUDE, FAKE_CLAUDE_LOG, [P + 'DESKTOP_FILE']: path.join(DATA, 'desktop.json') };
   for (const k of Object.keys(env)) if (/^CAD_(MARKUP|SKETCH)_/.test(k) && !k.startsWith(P)) delete env[k];
   delete env.CLAUDE_CODE_HOST_SESSION_ID;   // behave like a plain client
   const transport = new StdioClientTransport({ command: process.execPath, args: [path.join(ROOT, 'server.mjs')], env, stderr: 'pipe', cwd });
@@ -263,6 +263,35 @@ try {
     assert.ok(saved.some(m => m.text === 'Echo: again'));
     await req('/api/chats/action', { token: token(), origin: ORIGIN, method: 'POST', body: { id: chatId, action: 'remove' } });
     assert.ok(!(await state()).sessions.some(x => x.id === chatId), 'removed from the list');
+  });
+
+  await step('cad_* tools forward to the desktop app (and say so when it is not running)', async () => {
+    const off = text(await B.client.callTool({ name: 'cad_read', arguments: {} }));
+    assert.match(off, /desktop app is not running/);
+    // A stand-in for the desktop app's relay: checks the token and echoes the call.
+    const http = await import('node:http');
+    const calls = [];
+    const srv = http.createServer(async (req, res) => {
+      let body = '';
+      for await (const c of req) body += c;
+      if (req.headers.authorization !== 'Bearer t0k') { res.writeHead(403); return res.end(); }
+      const b = JSON.parse(body);
+      calls.push(b);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(b.tool === 'cad_view' ? { text: 'view', image: 'iVBORw0KGgo=' } : { text: `did ${b.tool} ${JSON.stringify(b.args)}` }));
+    });
+    await new Promise(r => srv.listen(0, '127.0.0.1', r));
+    fs.writeFileSync(path.join(DATA, 'desktop.json'), JSON.stringify({ port: srv.address().port, token: 't0k' }));
+    try {
+      const r = text(await B.client.callTool({ name: 'cad_edit', arguments: { ops: [{ op: 'param', name: 'w', value: 50 }], summary: 'wider' } }));
+      assert.match(r, /did cad_edit .*"op":"param"/);
+      assert.equal(calls[0].name, 'Session B', 'the app sees which session is calling');
+      const v = await B.client.callTool({ name: 'cad_view', arguments: { view: 'iso' } });
+      assert.equal(v.content[1].type, 'image');
+    } finally {
+      srv.close();
+      fs.rmSync(path.join(DATA, 'desktop.json'));
+    }
   });
 
   await step('the hub owner exits when its agent closes stdin (no stray process holding the port)', async () => {

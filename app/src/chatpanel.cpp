@@ -87,11 +87,16 @@ ChatPanel::ChatPanel(MainWindow* win, Relay* relay) : QWidget(win), win_(win), r
     refreshSessions();
   });
   connect(relay_, &Relay::sessionsChanged, this, &ChatPanel::refreshSessions);
-  connect(relay_, &Relay::reply, this, [this](const QString& sid, const QString& text) { bubble(sid, text, false); });
+  // Follow the session that is talking, unless the user is in the middle of typing.
+  auto follow = [this](const QString& sid) {
+    int i = sessions_->findData(sid);
+    if (i >= 0 && i != sessions_->currentIndex() && input_->toPlainText().isEmpty()) sessions_->setCurrentIndex(i);
+  };
+  connect(relay_, &Relay::reply, this, [this, follow](const QString& sid, const QString& text) { follow(sid); bubble(sid, text, false); });
   connect(relay_, &Relay::step, this, [this](const QString& sid, const QString& text, bool err) {
     if (!app(sid) || err) addStep(sid, text, err);  // app sessions show their own tool steps
   });
-  connect(relay_, &Relay::edited, this, &ChatPanel::updateCard);
+  connect(relay_, &Relay::edited, this, [this, follow](const QString& sid, const QString& group) { follow(sid); updateCard(sid, group); });
   connect(win_->model(), &AppModel::historyChanged, this, [this]() {
     for (auto it = pageMap_.begin(); it != pageMap_.end(); ++it)
       for (const QString& g : it.value().cards.keys()) updateCard(it.key(), g);
@@ -214,10 +219,10 @@ QLabel* ChatPanel::bubble(const QString& sid, const QString& text, bool mine) {
   QString bg = mine ? (dark_ ? "#4a3428" : "#f6e3d9") : (dark_ ? "#2f2f2d" : "#f3f3f1");
   l->setStyleSheet(QString("QLabel { background: %1; border-radius: 10px; padding: 8px 10px; }").arg(bg));
   auto* row = new QHBoxLayout;
-  if (mine) row->addStretch();
-  row->addWidget(l, 0);
-  if (!mine) row->addStretch();
-  l->setMaximumWidth(qMax(220, pages_->width() - 30));
+  l->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
+  if (mine) row->addStretch(1);
+  row->addWidget(l, 6);  // bubbles take most of the width; a small gap on the other side
+  if (!mine) row->addStretch(1);
   pg.list->addLayout(row);
   scrollDown(sid);
   return l;
