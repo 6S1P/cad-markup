@@ -58,6 +58,11 @@ as a skill and in the MCP server later).
   removes the selected entity, Ctrl+Z undoes. Sheets are in the tree as S1, S2 ... and saved in
   the file. A sheet that changed goes with your next message: its entities in mm and an image,
   as design intent for Claude to build properly (not trace). The cube button goes back to the model.
+- **Assemblies:** a file can hold several parts (box and lid). Each part is a row (P1, P2)
+  in the tree with its own features under it; click a part row to highlight it. Right-click:
+  *New part*, *Move or turn…* (X/Y/Z and a rotation), rename, delete (when empty); on a
+  feature, *Move to part…* moves it with the features tied to it. Claude can build and place
+  parts too (see engine/README.md, "Assemblies").
 - **Feature links:** "#3" or "feature #3" in Claude's replies is a link: click it to select
   that feature in the tree and on the model ("pin #1", "mark #2" stay plain: those are marks).
 - **Signing in:** if Claude Code isn't signed in (or the sign-in expired), the chat shows a
