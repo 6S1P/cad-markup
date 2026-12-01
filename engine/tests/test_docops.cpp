@@ -151,3 +151,20 @@ TEST_CASE("meshes: an empty list removes the key; a non-list is refused and chan
   CHECK_THROWS(applyOps(doc, {{{"op", "meshes"}, {"value", json::array({{{"id", "m1"}}})}}, {{"op", "nope"}}}));
   CHECK(doc == before);
 }
+
+TEST_CASE("sheets: Sketchbook sheets are stored like meshes, undoable, ignored by features") {
+  json doc = sample();
+  json one = json::array({{{"id", "sheet1"}, {"name", "Idea"}, {"entities", json::array()}}});
+  auto a = applyOps(doc, {{{"op", "sheets"}, {"value", one}}});
+  CHECK(a.lines[0] == "Added a sketch sheet");
+  json edited = one;
+  edited[0]["entities"].push_back({{"type", "line"}, {"a", {0, 0}}, {"b", {10, 0}}});
+  auto b = applyOps(doc, {{{"op", "sheets"}, {"value", edited}}});
+  CHECK(b.lines[0] == "Edited a sketch sheet");
+  CHECK(doc["sheets"][0]["entities"].size() == 1);
+  CHECK(doc["features"].size() == 3);
+  CHECK_THROWS_AS(applyOps(doc, {{{"op", "sheets"}, {"value", 5}}}), DocError);
+  applyOps(doc, b.inverse);
+  applyOps(doc, a.inverse);
+  CHECK(doc == sample());
+}
