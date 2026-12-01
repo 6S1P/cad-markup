@@ -47,7 +47,7 @@ int main(int argc, char** argv) {
   struct Run { QString file, theme; };
   const QList<Run> runs = {{"bracket.cad.json", "--light"}, {"bracket.cad.json", "--dark"},
                            {"enclosure.cad.json", "--light"}, {"knob.cad.json", "--dark"},
-                           {"flange.cad.json", "--light"}};
+                           {"flange.cad.json", "--light"}, {"box_and_lid.cad.json", "--dark"}};
   QJsonArray firstPinAt;  // where the demo pin lands on the bracket (light), to compare after a drag
   for (const Run& r : runs) {
     QString tag = r.file.section('.', 0, 0) + "-" + r.theme.mid(2);
