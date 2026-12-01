@@ -1,28 +1,53 @@
 {
   "name": "cad-markup",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "mcpName": "io.github.6S1P/cad-markup",
-  "description": "Mark up your 3D CAD model (pins, strokes, arrows, measurements, sections) and send it to Claude Code or Codex as coordinates in mm. MCP server + local three.js app.",
+  "description": "MCP bridge for the CAD Markup desktop app: lets your Claude Code sessions mark up and build parts in the app through its cad_* tools.",
   "main": "server.mjs",
-  "bin": { "cad-markup": "server.mjs" },
-  "files": ["server.mjs", "chat.mjs", "public/", "docs/", "LICENSE", "README.md"],
-  "scripts": {
-    "start": "node server.mjs",
-    "hub": "node server.mjs --hub-only",
-    "test": "node test/smoke.mjs",
-    "demo": "node test/demo.mjs"
+  "bin": {
+    "cad-markup": "server.mjs"
   },
-  "engines": { "node": ">=18.17" },
-  "repository": { "type": "git", "url": "git+https://github.com/6S1P/cad-markup.git" },
+  "files": [
+    "server.mjs",
+    "LICENSE",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node test/smoke.mjs"
+  },
+  "engines": {
+    "node": ">=18.17"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/6S1P/cad-markup.git"
+  },
   "homepage": "https://github.com/6S1P/cad-markup#readme",
-  "bugs": { "url": "https://github.com/6S1P/cad-markup/issues" },
-  "keywords": ["cad", "cad-markup", "3d", "markup", "annotation", "fusion", "fusion360", "freecad", "cadquery", "stl", "mcp", "mcp-server", "model-context-protocol", "claude", "claude-code", "codex", "ai-agent", "three.js"],
+  "bugs": {
+    "url": "https://github.com/6S1P/cad-markup/issues"
+  },
+  "keywords": [
+    "cad",
+    "cad-markup",
+    "3d",
+    "markup",
+    "annotation",
+    "fusion",
+    "fusion360",
+    "freecad",
+    "cadquery",
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "claude",
+    "claude-code",
+    "codex",
+    "ai-agent"
+  ],
   "license": "MIT",
   "type": "commonjs",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "three": "^0.187.0",
-    "three-mesh-bvh": "^0.10.0",
     "zod": "^4.6.7"
   }
 }

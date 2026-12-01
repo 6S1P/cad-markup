@@ -1,4 +1,4 @@
-// A Claude Code session started by the app (C++ version of chat.mjs from the web app).
+// A Claude Code session started by the app.
 //
 // Runs `claude -p` with stream-json in and out, using the user's own Claude login (no API
 // key). Its only tools are the app's CAD tools (the relay's MCP endpoint); Claude Code's
