@@ -9,6 +9,10 @@
 #include <QMessageBox>
 #include <QPainter>
 #include <QToolButton>
+#include <QStyledItemDelegate>
+#include <QMap>
+
+#include "theme.h"
 
 using cad::json;
 
@@ -51,9 +55,110 @@ QString showValue(const json& v) {
 
 // ── Feature tree ──────────────────────────────────────────────────────────────────
 
+namespace {
+enum Role { IdRole = Qt::UserRole, NumRole, StatusRole, TypeRole, AiRole, KindRole };
+
+// One row: [ 3 ]  Upright wall   extrude        ●
+class RowDelegate : public QStyledItemDelegate {
+public:
+  using QStyledItemDelegate::QStyledItemDelegate;
+  QSize sizeHint(const QStyleOptionViewItem& o, const QModelIndex& i) const override {
+    return QSize(QStyledItemDelegate::sizeHint(o, i).width(), i.data(KindRole).toString() == "rollback" ? 26 : 34);
+  }
+  void paint(QPainter* p, const QStyleOptionViewItem& opt, const QModelIndex& idx) const override {
+    const theme::Tokens& t = theme::t();
+    p->save();
+    p->setRenderHint(QPainter::Antialiasing);
+    QRectF r = QRectF(opt.rect).adjusted(6, 1, -6, -1);
+    const QString kind = idx.data(KindRole).toString();
+    if (kind == "rollback") {
+      p->setPen(QPen(t.accent, 1.5, Qt::DashLine));
+      p->drawLine(QPointF(r.left() + 4, r.center().y()), QPointF(r.right() - 4, r.center().y()));
+      QFont f = opt.font;
+      f.setPointSizeF(f.pointSizeF() - 1);
+      p->setFont(f);
+      QString label = "  rolled back here  ";
+      QRectF lr(r.center().x() - QFontMetricsF(f).horizontalAdvance(label) / 2, r.top(), QFontMetricsF(f).horizontalAdvance(label), r.height());
+      p->fillRect(lr, t.panel);
+      p->setPen(t.accent);
+      p->drawText(lr, Qt::AlignCenter, label);
+      p->restore();
+      return;
+    }
+    const bool selected = opt.state & QStyle::State_Selected;
+    const bool hover = opt.state & QStyle::State_MouseOver;
+    if (selected || hover) {
+      p->setPen(Qt::NoPen);
+      p->setBrush(selected ? theme::t().accent : t.text);
+      p->setOpacity(selected ? 0.14 : 0.05);
+      p->drawRoundedRect(r, 8, 8);
+      p->setOpacity(1);
+    }
+    const QString status = idx.data(StatusRole).toString();
+    const bool dim = status == "skipped" || idx.data(Qt::ForegroundRole).isValid();
+    // Number pill.
+    QString num = kind == "mesh" ? "M" + idx.data(NumRole).toString() : idx.data(NumRole).toString();
+    QFont nf = opt.font;
+    nf.setPointSizeF(nf.pointSizeF() - 1);
+    nf.setWeight(QFont::DemiBold);
+    QRectF pill(r.left() + 6, r.center().y() - 10, std::max(22.0, QFontMetricsF(nf).horizontalAdvance(num) + 12), 20);
+    p->setPen(Qt::NoPen);
+    p->setBrush(selected ? t.accent : t.panel2);
+    p->drawRoundedRect(pill, 10, 10);
+    if (!selected) { p->setPen(QPen(t.line, 1)); p->setBrush(Qt::NoBrush); p->drawRoundedRect(pill.adjusted(0.5, 0.5, -0.5, -0.5), 10, 10); }
+    p->setFont(nf);
+    p->setPen(selected ? t.accentInk : t.muted);
+    p->drawText(pill, Qt::AlignCenter, num);
+    // Status dot (only when something needs attention) and the AI badge.
+    double right = r.right() - 8;
+    auto dot = [&](const QColor& c) {
+      p->setPen(Qt::NoPen);
+      p->setBrush(c);
+      p->drawEllipse(QPointF(right - 4, r.center().y()), 4, 4);
+      right -= 14;
+    };
+    if (status == "error") dot(t.danger);
+    else if (status == "warning") dot(QColor("#e0a800"));
+    if (idx.data(AiRole).toBool()) {
+      QIcon ai = theme::icon("sparkle", t.accent);
+      ai.paint(p, QRect(int(right - 14), int(r.center().y() - 7), 14, 14));
+      right -= 18;
+    }
+    // Type, right aligned and muted.
+    QFont tf = opt.font;
+    tf.setPointSizeF(tf.pointSizeF() - 1);
+    QString type = idx.data(TypeRole).toString();
+    double tw = QFontMetricsF(tf).horizontalAdvance(type);
+    p->setFont(tf);
+    p->setPen(t.muted);
+    p->drawText(QRectF(right - tw, r.top(), tw, r.height()), Qt::AlignVCenter | Qt::AlignRight, type);
+    right -= tw + 10;
+    // Name.
+    QFont f = opt.font;
+    if (idx.data(AiRole).toBool()) f.setWeight(QFont::DemiBold);
+    p->setFont(f);
+    p->setPen(dim ? t.muted : t.text);
+    QRectF nr(pill.right() + 10, r.top(), right - pill.right() - 10, r.height());
+    p->drawText(nr, Qt::AlignVCenter | Qt::AlignLeft, QFontMetricsF(f).elidedText(idx.data(Qt::DisplayRole).toString(), Qt::ElideRight, nr.width()));
+    p->restore();
+  }
+};
+
+QString typeLabel(const QString& type) {
+  static const QMap<QString, QString> m = {{"sketch", "sketch"}, {"extrude", "extrude"}, {"revolve", "revolve"}, {"fillet", "fillet"},
+                                            {"chamfer", "chamfer"}, {"shell", "shell"}, {"hole", "hole"}, {"import", "imported"}};
+  return m.value(type, type);
+}
+}  // namespace
+
 FeatureTree::FeatureTree(QWidget* parent) : QTreeWidget(parent) {
   setHeaderHidden(true);
   setRootIsDecorated(false);
+  setItemDelegate(new RowDelegate(this));
+  setMouseTracking(true);
+  setIndentation(0);
+  setUniformRowHeights(false);
+  setFocusPolicy(Qt::NoFocus);
   setSelectionMode(QAbstractItemView::ExtendedSelection);
   setDragDropMode(QAbstractItemView::InternalMove);
   setDefaultDropAction(Qt::MoveAction);
@@ -78,6 +183,7 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
   clear();
   std::string rollback = doc.value("rollback", "");
   bool past = false;
+  int number = 0;
   for (const auto& f : doc["features"]) {
     QString id = QString::fromStdString(f.value("id", ""));
     QString name = QString::fromStdString(f.value("name", f.value("id", "")));
@@ -85,6 +191,10 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
     auto* it = new QTreeWidgetItem(this);
     it->setText(0, name);
     it->setData(0, Qt::UserRole, id);
+    it->setData(0, NumRole, ++number);
+    it->setData(0, TypeRole, typeLabel(type));
+    it->setData(0, AiRole, aiChanged.contains(id));
+    it->setData(0, KindRole, "feature");
     it->setFlags(it->flags() | Qt::ItemIsEditable | Qt::ItemIsDragEnabled);
     it->setFlags(it->flags() & ~Qt::ItemIsDropEnabled);
     QString status = "ok";
@@ -97,20 +207,40 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
       if (!s->suggestion.empty()) tip += "\n→ " + QString::fromStdString(s->suggestion);
     }
     if (f.value("suppressed", false)) status = "skipped";
-    it->setIcon(0, statusIcon(status, aiChanged.contains(id)));
-    it->setToolTip(0, tip);
+    it->setData(0, StatusRole, status);
+    it->setToolTip(0, QString("#%1 · ").arg(number) + tip);
     if (past || status == "skipped") it->setForeground(0, palette().color(QPalette::Disabled, QPalette::Text));
-    if (aiChanged.contains(id)) { QFont fo = it->font(0); fo.setBold(true); it->setFont(0, fo); }
     if (keep.contains(id)) it->setSelected(true);
     if (!rollback.empty() && f.value("id", "") == rollback) {
       auto* bar = new QTreeWidgetItem(this);
-      bar->setText(0, "── Rollback ──  (right-click a feature to move it)");
-      bar->setForeground(0, QColor("#d9774b"));
+      bar->setData(0, KindRole, "rollback");
+      bar->setToolTip(0, "Features below the line are rolled back. Right-click a feature → Roll to end.");
       bar->setFlags(Qt::ItemIsEnabled);
       past = true;
     }
   }
+  int meshNo = 0;
+  if (doc.contains("meshes") && doc["meshes"].is_array()) {
+    for (const auto& m : doc["meshes"]) {
+      auto* it = new QTreeWidgetItem(this);
+      it->setText(0, QString::fromStdString(m.value("name", m.value("id", ""))));
+      it->setData(0, IdRole, QString::fromStdString(m.value("id", "")));
+      it->setData(0, NumRole, ++meshNo);
+      it->setData(0, TypeRole, "mesh");
+      it->setData(0, KindRole, "mesh");
+      it->setToolTip(0, QString::fromStdString(m.value("file", "")) + "\nA reference mesh: you can mark it up, but it can't be edited.");
+      it->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+    }
+  }
   refreshing_ = false;
+  emit countChanged(number, meshNo);
+}
+
+int FeatureTree::numberOf(const QString& id) const {
+  for (int i = 0; i < topLevelItemCount(); ++i)
+    if (topLevelItem(i)->data(0, IdRole).toString() == id && topLevelItem(i)->data(0, KindRole).toString() == "feature")
+      return topLevelItem(i)->data(0, NumRole).toInt();
+  return 0;
 }
 
 void FeatureTree::selectIds(const QStringList& ids) {
@@ -127,7 +257,7 @@ QStringList FeatureTree::selectedIds() const {
   QStringList out;
   for (auto* it : selectedItems()) {
     QString id = it->data(0, Qt::UserRole).toString();
-    if (!id.isEmpty()) out << id;
+    if (!id.isEmpty() && it->data(0, KindRole).toString() == "feature") out << id;
   }
   return out;
 }
@@ -155,6 +285,11 @@ void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
   auto* it = itemAt(e->pos());
   QString id = it ? it->data(0, Qt::UserRole).toString() : QString();
   QMenu m(this);
+  if (it && it->data(0, KindRole).toString() == "mesh") {
+    m.addAction("Remove mesh", [this, id]() { emit removeMesh(id); });
+    m.exec(e->globalPos());
+    return;
+  }
   if (!id.isEmpty()) {
     std::string sid = id.toStdString();
     m.addAction("Rename", [this, it]() { editItem(it, 0); });

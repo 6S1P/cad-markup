@@ -6,6 +6,7 @@
 #include <AIS_Shape.hxx>
 #include <Aspect_DisplayConnection.hxx>
 #include <BRepAdaptor_Surface.hxx>
+#include <QKeyEvent>
 #include <OpenGl_GraphicDriver.hxx>
 #include <Prs3d_LineAspect.hxx>
 #include <Prs3d_ShadingAspect.hxx>
@@ -43,6 +44,8 @@ Viewer::Viewer(QWidget* parent) : QWidget(parent) {
   myMouseGestureMap.Bind(Aspect_VKeyMouse_RightButton, AIS_MouseGesture_Pan);
   SetRotationMode(AIS_RotationMode_PickLast);
 
+  pulseTimer_.setSingleShot(true);
+  connect(&pulseTimer_, &QTimer::timeout, this, [this]() { pulseUid_ = 0; drawMarks(); });
   flashTimer_.setSingleShot(true);
   connect(&flashTimer_, &QTimer::timeout, this, [this]() {
     if (!ghost_.IsNull()) { ctx_->Remove(ghost_, false); ghost_.Nullify(); }
@@ -73,6 +76,8 @@ void Viewer::init() {
   view_->SetProj(V3d_XposYnegZpos);
   setDark(dark_);
   if (result_) showResult(result_);
+  if (!pendingMeshes_.isEmpty()) showMeshes(pendingMeshes_);
+  drawMarks();
 }
 
 void Viewer::setDark(bool dark) {
@@ -124,15 +129,34 @@ Aspect_VKeyMouse Viewer::buttons(Qt::MouseButtons b) const {
 
 void Viewer::mousePressEvent(QMouseEvent* e) {
   setFocus();
+  if (e->button() == Qt::LeftButton && tool_ != "select") { markupPress(e); return; }
+  if (e->button() == Qt::LeftButton && markup_) {  // clicking a mark's badge selects it in the chat
+    if (int uid = markAt(e->position())) { emit markClicked(uid); pulseMark(uid); return; }
+  }
   if (PressMouseButton(pos(e->position()), buttons(e->button()), flags(e->modifiers()), false)) update();
 }
 
 void Viewer::mouseReleaseEvent(QMouseEvent* e) {
+  if (e->button() == Qt::LeftButton && tool_ != "select") { markupRelease(e); return; }
   if (ReleaseMouseButton(pos(e->position()), buttons(e->button()), flags(e->modifiers()), false)) update();
 }
 
 void Viewer::mouseMoveEvent(QMouseEvent* e) {
+  if (tool_ != "select") {
+    markupMove(e);
+    if (e->buttons() & Qt::LeftButton) return;  // drawing: not a view gesture
+  }
   if (UpdateMousePosition(pos(e->position()), buttons(e->buttons()), flags(e->modifiers()), false)) update();
+}
+
+void Viewer::keyPressEvent(QKeyEvent* e) {
+  if (e->key() == Qt::Key_Escape) {
+    if (drafting_) cancelDraft();
+    else if (tool_ != "select") setTool("select");
+    else clearPicks();
+    return;
+  }
+  QWidget::keyPressEvent(e);
 }
 
 void Viewer::wheelEvent(QWheelEvent* e) {
@@ -157,7 +181,8 @@ void Viewer::showResult(BuildPtr result) {
     shape_->SetDisplayMode(AIS_Shaded);
     shape_->SetColor(kBody);
     shape_->SetMaterial(Graphic3d_NameOfMaterial_Satin);
-    ctx_->Display(shape_, AIS_Shaded, -1, false);
+    // Display with a selection mode: one shown with -1 is never registered for picking.
+    ctx_->Display(shape_, AIS_Shaded, AIS_Shape::SelectionMode(TopAbs_FACE), false);
     ctx_->Activate(shape_, AIS_Shape::SelectionMode(TopAbs_EDGE));
     ctx_->Activate(shape_, AIS_Shape::SelectionMode(TopAbs_FACE));
     restyle();
@@ -245,6 +270,12 @@ void Viewer::OnSelectionChanged(const Handle(AIS_InteractiveContext)& ctx, const
     if (!ctx->HasSelectedShape()) continue;
     const TopoDS_Shape& s = ctx->SelectedShape();
     Pick p;
+    QString meshId;
+    for (auto it = meshes_.begin(); it != meshes_.end(); ++it) if (it.value() == ctx->SelectedInteractive()) meshId = it.key();
+    if (!meshId.isEmpty()) {
+      picks_.push_back({"mesh", -1, meshId});
+      continue;
+    }
     if (s.ShapeType() == TopAbs_FACE) {
       p.kind = "face";
       p.index = faceMap_.FindIndex(s) - 1;

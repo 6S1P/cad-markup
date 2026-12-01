@@ -12,13 +12,16 @@ set(CMAKE_AUTORCC ON)
 set(CADENGINE_TESTS OFF CACHE BOOL "" FORCE)
 add_subdirectory(../engine engine)
 
-find_package(Qt6 REQUIRED COMPONENTS Widgets Concurrent Network HttpServer)
+find_package(Qt6 REQUIRED COMPONENTS Widgets Concurrent Network HttpServer Svg)
 find_package(OpenCASCADE REQUIRED)
 
 add_executable(cadmarkup WIN32
   src/main.cpp
   src/appmodel.cpp
   src/viewer.cpp
+  src/viewer_markup.cpp
+  src/markup.cpp
+  src/theme.cpp
   src/panels.cpp
   src/mainwindow.cpp
   src/relay.cpp
@@ -28,8 +31,8 @@ add_executable(cadmarkup WIN32
   app.rc)
 target_include_directories(cadmarkup SYSTEM PRIVATE ${OpenCASCADE_INCLUDE_DIR})
 # The 3D view is OpenCascade's own viewer (AIS/V3d), so the app links the visualization toolkits.
-target_link_libraries(cadmarkup PRIVATE cadengine Qt6::Widgets Qt6::Concurrent Qt6::Network Qt6::HttpServer
-  TKernel TKMath TKG3d TKBRep TKTopAlgo TKService TKV3d TKOpenGl)
+target_link_libraries(cadmarkup PRIVATE cadengine Qt6::Widgets Qt6::Concurrent Qt6::Network Qt6::HttpServer Qt6::Svg
+  TKernel TKMath TKG3d TKBRep TKTopAlgo TKService TKV3d TKOpenGl TKDESTL)
 target_compile_definitions(cadmarkup PRIVATE _USE_MATH_DEFINES CADMARKUP_VERSION="${PROJECT_VERSION}")
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(cadmarkup PRIVATE -Wall -Wno-deprecated-declarations)

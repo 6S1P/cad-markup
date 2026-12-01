@@ -28,10 +28,13 @@ public:
   void refresh(const cad::json& doc, BuildPtr build, const QSet<QString>& aiChanged);
   void selectIds(const QStringList& ids);
   QStringList selectedIds() const;
+  int numberOf(const QString& featureId) const;  // the #number shown in the tree (0 = none)
 
 signals:
   void selectionIds(const QStringList& ids);
   void editOps(const OpList& ops, const QString& label);
+  void removeMesh(const QString& id);
+  void countChanged(int features, int meshes);
 
 protected:
   void dropEvent(QDropEvent* e) override;

@@ -1,8 +1,16 @@
 # CAD Markup desktop app
 
-A standalone Windows CAD app: the parametric engine (`engine/`), an OpenCascade 3D view,
-the feature tree, and Claude in a chat sidebar. It opens and works without Claude, a
-terminal or a browser.
+A standalone Windows CAD app where you mark up a part and Claude builds it. The screen is
+the model with markup tools, a numbered feature tree, and a chat with Claude. The
+parametric engine (`engine/`, OpenCascade) does the building in the background.
+
+![CAD Markup: a bracket with numbered marks, the feature tree and the chat](screenshot.png)
+
+Two ways in:
+- **Import** a model (Import button, Ctrl+I, or drop a file on the window). A STEP file
+  becomes an `import` feature: the start of the solid, which Claude can build on. An STL
+  is a reference mesh: you can mark it up, but it isn't edited.
+- **Describe** a new part to Claude in the chat, or start from a simple plate.
 
 ## The AI: the app is a relay (no API key)
 The app doesn't call a model API. It serves its engine as MCP tools on
@@ -30,6 +38,15 @@ The modeling rules the AI follows are in `ai/modeling-playbook.md` (also meant t
 as a skill and in the MCP server later).
 
 ## Use
+- **Markup** (tool rail left of the view, shortcuts in brackets): select [V], pin [P],
+  draw [D], arrow [A] (drag for a direction, click for an arrow at the surface), measure
+  [M], erase [E]; Esc cancels. The four colors [1–4] say what a mark means: change, add,
+  remove, note. Every mark gets a number on the model and a row in the chat box with its
+  own note field. Send sends your text, each mark (type, intent, note, coordinates in mm,
+  the numbered feature under it) and a screenshot of the view with the numbers on it.
+- **Signing in:** if Claude Code isn't signed in (or the sign-in expired), the chat shows a
+  *Sign in* card. It runs `claude auth login`, which opens the browser; paste the code into
+  the card if the page shows one. The message is sent again once you're in. No terminal.
 - Mouse: middle-drag rotates about the point under the cursor, Ctrl+middle or right-drag
   pans, wheel zooms at the cursor, left-click picks a face/edge (its feature is selected
   in the tree). Ctrl+1–8 standard views, F fit, X x-ray; Section and Edges in View.
@@ -68,5 +85,16 @@ taking over all JSON files; the app also opens a file passed on the command line
 | `src/mainwindow.*` | window, menus, files, autosave/recovery, theme |
 | `src/relay.*` | the MCP endpoint and the CAD tools |
 | `src/claudeprocess.*` | Claude Code sessions started by the app |
-| `src/chatpanel.*` | the chat sidebar, change cards |
+| `src/chatpanel.*` | the chat sidebar: marks with notes, change cards, sign-in |
+| `src/viewer_markup.cpp` | markup tools on the view, numbered badges, reference meshes |
+| `src/markup.*` | the marks (pin / stroke / arrow / measure) and their text for Claude |
+| `src/theme.*` | colors (light / dark), the style sheet, line icons |
 | `ai/modeling-playbook.md` | rules for the AI |
+
+## Checking the UI without clicking
+`cadmarkup [file] --shot out.png [--demo] [--light|--dark]` opens the file, optionally draws
+a pin, a stroke, an arrow and a measurement like a user would (`--demo`), saves a
+screenshot of the window and quits. Set `CAD_MARKUP_PROFILE` to a folder to run a second
+copy next to the one you use (its own settings and connection file), `CAD_MARKUP_CLAUDE`
+to `test/fake-claude.mjs` to stand in for Claude Code, and `CAD_MARKUP_DEMO_SEND` to a
+message to send it.

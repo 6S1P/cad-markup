@@ -52,7 +52,9 @@ QString Relay::mcpUrl(const QString& chatId) const {
 
 bool Relay::start() {
   // The token stays the same across restarts, so a Claude config that includes it keeps working.
-  QString dir = QDir::homePath() + "/.cad-markup";
+  // CAD_MARKUP_PROFILE: a separate folder for a second (test) instance, so it does not take
+  // over the connection file of the app you use.
+  QString dir = qEnvironmentVariableIsSet("CAD_MARKUP_PROFILE") ? qEnvironmentVariable("CAD_MARKUP_PROFILE") : QDir::homePath() + "/.cad-markup";
   QDir().mkpath(dir);
   QString file = dir + "/desktop.json";
   json prev;
@@ -321,6 +323,13 @@ QString Relay::newTurn() {
 
 json Relay::done(const QString& text, bool error) const { return {{"text", text.toStdString()}, {"isError", error}}; }
 
+QString Relay::pngBase64(const QImage& img) {
+  QByteArray png;
+  QBuffer buf(&png);
+  img.save(&buf, "PNG");
+  return QString::fromLatin1(png.toBase64());
+}
+
 QString Relay::summary() const {
   AppModel* m = win_->model();
   const json& doc = m->doc();
@@ -342,10 +351,11 @@ QString Relay::summary() const {
     params << s(it.key()) + "=" + v;
   }
   out << "Parameters: " + (params.isEmpty() ? QString("(none)") : params.join(", "));
-  out << "Features (in order; ids are permanent):";
+  out << "Features (numbered as in the app's feature tree; ids are permanent):";
+  int number = 0;
   for (const auto& f : doc["features"]) {
     QString id = s(f.value("id", ""));
-    QString line = QString("  %1 · %2 · \"%3\"").arg(id, s(f.value("type", "")), s(f.value("name", f.value("id", ""))));
+    QString line = QString("  #%1 %2 · %3 · \"%4\"").arg(++number).arg(id, s(f.value("type", "")), s(f.value("name", f.value("id", ""))));
     if (f.value("suppressed", false)) line += " · suppressed";
     if (const cad::FeatureStatus* st = b ? b->status(id.toStdString()) : nullptr) {
       if (st->status == "error") line += " · ERROR: " + s(st->message) + (st->suggestion.empty() ? "" : " → " + s(st->suggestion));
@@ -355,6 +365,10 @@ QString Relay::summary() const {
     out << line;
   }
   if (doc.contains("rollback")) out << "Rolled back after: " + s(doc["rollback"].get<std::string>());
+  if (doc.contains("meshes") && doc["meshes"].is_array() && !doc["meshes"].empty()) {
+    out << "Reference meshes (shown for markup; not editable, not part of the solid):";
+    for (const auto& m : doc["meshes"]) out << QString("  %1 · \"%2\" · %3").arg(s(m.value("id", "")), s(m.value("name", "")), s(m.value("file", "")));
+  }
   QString sel = win_->selectionContext();
   if (!sel.isEmpty()) out << "The user has selected: " + sel;
   return out.join("\n");
@@ -405,6 +419,7 @@ void Relay::deliver(const QString& sessionId, const json& message) {
   }
   text += "\n\nAnswer with cad_reply. Then call cad_listen again to keep the conversation going.";
   json m = done(text);
+  if (message.contains("image")) m["image"] = message["image"];  // the view with the user's marks
   if (sess->waiter) {
     auto w = sess->waiter;
     sess->waiter.reset();
