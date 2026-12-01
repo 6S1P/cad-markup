@@ -9,6 +9,8 @@
 #pragma once
 
 #include <QComboBox>
+#include <nlohmann/json.hpp>
+#include <vector>
 #include <QFrame>
 #include <QLabel>
 #include <QMap>
@@ -74,6 +76,8 @@ private:
   QString systemPrompt() const;
   void rebuildMarks();
   void updateComposer();
+  // Sketchbook sheets that changed since they were last sent (they go with the next message).
+  std::vector<nlohmann::ordered_json> pendingSheets() const;
   void fitInput();
   // Sign-in.
   bool isAuthError(const QString& text) const;
@@ -100,6 +104,7 @@ private:
   QToolButton* stopBtn_;
   QList<ClaudeProcess*> apps_;
   QSet<ClaudeProcess*> wired_;
+  std::map<std::string, std::string> sentSheets_;  // sheet id -> what was sent
   QMap<QString, Sent> lastSent_;     // per session: what was sent last (resent after a sign-in)
   QMap<QString, Sent> retry_;        // sessions waiting for a sign-in
   ClaudeSignIn* signIn_;

@@ -34,7 +34,11 @@ signals:
   void selectionIds(const QStringList& ids);
   void editOps(const OpList& ops, const QString& label);
   void removeMesh(const QString& id);
-  void countChanged(int features, int meshes);
+  void openSheet(const QString& id);
+  void removeSheet(const QString& id);
+  void renameSheet(const QString& id, const QString& name);
+  void newSheet();
+  void countChanged(int features, int meshes, int sheets);
 
 protected:
   void dropEvent(QDropEvent* e) override;

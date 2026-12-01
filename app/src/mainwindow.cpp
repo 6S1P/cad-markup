@@ -37,6 +37,8 @@
 #include "markup.h"
 #include "panels.h"
 #include "relay.h"
+#include "sheet.h"
+#include "sketchbook.h"
 #include "theme.h"
 #include "viewer.h"
 
@@ -164,13 +166,26 @@ void MainWindow::buildUi() {
     for (const auto& m : model_->doc().value("meshes", json::array())) if (m.value("id", "") != id.toStdString()) meshes.push_back(m);
     edit({{{"op", "meshes"}, {"value", meshes}}}, "Remove mesh");
   });
-  connect(tree_, &FeatureTree::countChanged, this, [this](int features, int meshes) {
+  connect(tree_, &FeatureTree::countChanged, this, [this](int features, int meshes, int sheets) {
     QStringList parts;
     if (features) parts << QString("%1 feature%2").arg(features).arg(features == 1 ? "" : "s");
     if (meshes) parts << QString("%1 mesh%2").arg(meshes).arg(meshes == 1 ? "" : "es");
+    if (sheets) parts << QString("%1 sheet%2").arg(sheets).arg(sheets == 1 ? "" : "s");
     treeCount_->setText(parts.join(" · "));
   });
+  connect(tree_, &FeatureTree::openSheet, this, &MainWindow::openSheet);
+  connect(tree_, &FeatureTree::newSheet, this, &MainWindow::newSheet);
+  connect(tree_, &FeatureTree::removeSheet, this, [this](const QString& id) {
+    json keep = json::array();
+    for (const auto& s : sheets()) if (s.value("id", "") != id.toStdString()) keep.push_back(s);
+    edit({{{"op", "sheets"}, {"value", keep}}}, "Delete sheet");
+  });
+  connect(tree_, &FeatureTree::renameSheet, this, [this](const QString& id, const QString& name) {
+    for (json s : sheets())
+      if (s.value("id", "") == id.toStdString()) { s["name"] = name.toStdString(); editSheet(s, "Rename sheet"); }
+  });
   connect(tree_, &FeatureTree::selectionIds, this, [this](const QStringList& ids) {
+    if (!ids.isEmpty() && stageStack_->currentWidget() == sheetArea_) updateStage(true);
     viewer_->highlightFeatures(ids);
     showProperties(ids.value(0));
     chat_->selectionChanged();
@@ -320,6 +335,7 @@ void MainWindow::buildMenu(QMenu* m) {
   redoAct_->setEnabled(false);
   editM->addSeparator();
   add(editM, "Clear all marks", QKeySequence(), [this]() { markup_->clear(); });
+  add(editM, "New sketch sheet", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_K), [this]() { newSheet(); });
 
   QMenu* view = m->addMenu("View");
   const QList<QPair<QString, QString>> views = {{"Front", "front"}, {"Back", "back"}, {"Left", "left"}, {"Right", "right"},
@@ -476,6 +492,7 @@ QWidget* MainWindow::buildStage() {
   h->addWidget(rail, 0, Qt::AlignTop);
   h->addWidget(viewer_, 1);
   stageStack_->addWidget(viewArea_);
+  stageStack_->addWidget(buildSheetArea());
   v->addWidget(stageStack_, 1);
 
   // Bottom line: what the current tool does, rebuild state, model stats.
@@ -544,6 +561,7 @@ QWidget* MainWindow::buildWelcome() {
   card("import", "Import a model", "STEP or STL, or drop a file here", [this]() { importModel(); });
   card("sparkle", "Describe it to Claude", "“A 60 × 40 mm bracket with two M3 holes”", [this]() { chat_->focusInput(); });
   card("open", "Open a part", ".cad.json files made here", [this]() { open(); });
+  card("sheet", "Sketch an idea", "A blank sheet in mm: lines, circles, dimensions", [this]() { newSheet(); });
   v->addLayout(cards);
   v->addSpacing(8);
   auto* plate = new QPushButton("or start from a simple plate", col);
@@ -636,9 +654,21 @@ void MainWindow::syncMeshes() {
   if (!failed.isEmpty()) status_->setText("Could not read " + failed.join(", "));
 }
 
-void MainWindow::updateStage() {
+void MainWindow::updateStage(bool toModel) {
   const json& doc = model_->doc();
+  // An open sheet stays open (through edits and undo) until the user goes back to the model.
+  if (!toModel && sheetArea_ && stageStack_->currentWidget() == sheetArea_) {
+    for (const auto& s : sheets())
+      if (s.value("id", "") == sheetView_->sheetId().toStdString()) {
+        sheetView_->setSheet(s);
+        sheetTitle_->setText(QString::fromStdString(s.value("name", "")));
+        hint_->setVisible(true);
+        hint_->setText(sheetView_->hint());
+        return;
+      }
+  }
   bool has = !doc.value("features", json::array()).empty() || !doc.value("meshes", json::array()).empty();
+  if (stageStack_->currentWidget() == sheetArea_) hint_->setText(viewer_->hint());
   stageStack_->setCurrentWidget(has ? viewArea_ : welcome_);
   hint_->setVisible(has);
   if (!has) treeCount_->setText("empty");
@@ -803,6 +833,31 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       click(0.62, 0.40);
       setTool("pin");
     }
+    // CAD_MARKUP_DEMO_SHEET: draw a sketch sheet with the Sketchbook tools, like a user.
+    if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_SHEET")) {
+      newSheet();
+      QApplication::processEvents();
+      sheetView_->fit();
+      auto at = [this](double x, double y, QEvent::Type t) {
+        QPointF px = sheetView_->toScreen(QPointF(x, y));
+        QMouseEvent e(t, px, sheetView_->mapToGlobal(px), Qt::LeftButton, t == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(sheetView_, &e);
+      };
+      auto clicks = [&](const QString& tool, std::initializer_list<QPointF> pts) {
+        sheetView_->setTool(tool);
+        for (QPointF p : pts) { at(p.x(), p.y(), QEvent::MouseButtonPress); at(p.x(), p.y(), QEvent::MouseButtonRelease); }
+      };
+      clicks("rect", {{0, 0}, {60, 40}});
+      clicks("circle", {{15, 20}, {20, 20}});
+      clicks("circle", {{45, 20}, {50, 20}});
+      clicks("arc", {{30, 40}, {38, 40}, {22, 40}});
+      clicks("dim", {{0, 0}, {60, 0}, {30, -8}});
+      clicks("dim", {{60, 0}, {60, 40}, {68, 20}});
+      clicks("line", {{-10, 20}, {-25, 20}});
+      sheetView_->setTool("line");
+      at(-25, 30, QEvent::MouseMove);
+      sheetView_->fit();
+    }
     // CAD_MARKUP_DEMO_SEND: also send a message (with a test stand-in for Claude Code).
     int wait = 600;
     if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_SEND")) {
@@ -843,6 +898,10 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
                          {"owner", m.owner.toStdString()}, {"points", int(m.points.size())}, {"note", m.note.toStdString()}});
       json report = {{"marks", marks}, {"viewRect", viewRect}, {"features", 0}, {"errors", 0}, {"faces", 0},
                      {"describe", markup_->describe([this](const QString& id) { return id; }).toStdString()}};
+      json sheetCounts = json::array();
+      for (const auto& s : sheets()) sheetCounts.push_back(sheet::count(s));
+      report["sheets"] = sheetCounts;
+      report["sheetOpen"] = stageStack_->currentWidget() == sheetArea_;
       if (BuildPtr b = model_->last()) {
         int errors = 0;
         for (const auto& f : b->features) errors += f.status == "error";
@@ -1098,4 +1157,107 @@ void MainWindow::closeEvent(QCloseEvent* e) {
   st.setValue("split", split_->saveState());
   chat_->shutdown();
   e->accept();
+}
+
+// ── Sketchbook ────────────────────────────────────────────────────────────────────
+
+json MainWindow::sheets() const {
+  const json& doc = model_->doc();
+  return doc.contains("sheets") && doc["sheets"].is_array() ? doc["sheets"] : json::array();
+}
+
+QWidget* MainWindow::buildSheetArea() {
+  sheetArea_ = new QWidget(this);
+  auto* h = new QHBoxLayout(sheetArea_);
+  h->setContentsMargins(10, 10, 10, 0);
+  h->setSpacing(10);
+  auto* rail = new QFrame(sheetArea_);
+  rail->setObjectName("toolRail");
+  auto* rv = new QVBoxLayout(rail);
+  rv->setContentsMargins(5, 6, 5, 6);
+  rv->setSpacing(2);
+  sheetView_ = new SheetView(sheetArea_);
+  auto* group = new QButtonGroup(rail);
+  for (auto [name, tip, key] : std::initializer_list<std::tuple<const char*, const char*, Qt::Key>>{
+           {"select", "Select", Qt::Key_V}, {"line", "Line", Qt::Key_L}, {"rect", "Rectangle", Qt::Key_R},
+           {"circle", "Circle", Qt::Key_C}, {"arc", "Arc", Qt::Key_A}, {"dim", "Dimension", Qt::Key_D}, {"text", "Note", Qt::Key_T}}) {
+    auto* b = iconButton(name, QString("%1 (%2)").arg(tip, QKeySequence(key).toString()), rail);
+    b->setObjectName("railTool");
+    b->setIconSize(QSize(20, 20));
+    b->setCheckable(true);
+    QString n = name;
+    connect(b, &QToolButton::clicked, this, [this, n]() { sheetView_->setTool(n); });
+    auto* a = new QAction(this);
+    a->setShortcut(key);
+    a->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    connect(a, &QAction::triggered, this, [this, n]() { sheetView_->setTool(n); });
+    sheetArea_->addAction(a);
+    group->addButton(b);
+    rv->addWidget(b);
+    sheetTools_[n] = b;
+  }
+  rv->addStretch(1);
+  auto* back = iconButton("cube", "Back to the model", rail);
+  back->setObjectName("railTool");
+  connect(back, &QToolButton::clicked, this, [this]() { updateStage(true); });
+  rv->addWidget(back);
+  h->addWidget(rail, 0, Qt::AlignTop);
+
+  auto* col = new QVBoxLayout;
+  col->setSpacing(6);
+  auto* head = new QHBoxLayout;
+  sheetTitle_ = new QLabel(sheetArea_);
+  sheetTitle_->setObjectName("panelTitle");
+  auto* note = new QLabel("Sketchbook · goes to Claude as design intent with your next message", sheetArea_);
+  note->setObjectName("panelHint");
+  head->addWidget(sheetTitle_);
+  head->addSpacing(10);
+  head->addWidget(note);
+  head->addStretch();
+  col->addLayout(head);
+  col->addWidget(sheetView_, 1);
+  h->addLayout(col, 1);
+
+  connect(sheetView_, &SheetView::toolChanged, this, [this](const QString& t) {
+    if (auto* b = sheetTools_.value(t)) b->setChecked(true);
+  });
+  connect(sheetView_, &SheetView::hintChanged, this, [this](const QString& t) {
+    if (stageStack_->currentWidget() == sheetArea_) hint_->setText(t);
+  });
+  connect(sheetView_, &SheetView::edited, this, [this](const QString& s, const QString& label) {
+    editSheet(json::parse(s.toStdString()), label);
+  });
+  sheetView_->setTool("line");
+  return sheetArea_;
+}
+
+void MainWindow::editSheet(const json& sheet, const QString& label) {
+  json all = sheets();
+  bool found = false;
+  for (auto& s : all)
+    if (s.value("id", "") == sheet.value("id", "")) { s = sheet; found = true; }
+  if (!found) all.push_back(sheet);
+  edit({{{"op", "sheets"}, {"value", all}}}, label);
+}
+
+void MainWindow::openSheet(const QString& id) {
+  for (const auto& s : sheets())
+    if (s.value("id", "") == id.toStdString()) {
+      sheetView_->setSheet(s);
+      sheetTitle_->setText(QString::fromStdString(s.value("name", "")));
+      stageStack_->setCurrentWidget(sheetArea_);
+      hint_->setVisible(true);
+      hint_->setText(sheetView_->hint());
+      sheetView_->setFocus();
+      return;
+    }
+}
+
+void MainWindow::newSheet() {
+  json all = sheets();
+  QString id = sheet::nextId(all);
+  json s = sheet::make(id, QString("Sheet %1").arg(all.size() + 1));
+  editSheet(s, "New sketch sheet");
+  openSheet(id);
+  sheetView_->setTool("line");
 }

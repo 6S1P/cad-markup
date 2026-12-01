@@ -56,6 +56,13 @@ const QHash<QString, QString>& svgs() {
     {"layers", R"(<path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/>)"},
     {"sliders", R"(<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>)"},
     {"sparkle", R"(<path d="M12 3c.8 4.5 2.5 6.2 7 7-4.5.8-6.2 2.5-7 7-.8-4.5-2.5-6.2-7-7 4.5-.8 6.2-2.5 7-7z"/>)"},
+    {"sheet", R"(<path d="M6 3h9l4 4v14H6z"/><path d="M9 16l3-5 3 3 2-2"/>)"},
+    {"line", R"(<path d="M5 19 19 5"/><circle cx="5" cy="19" r="1.5"/><circle cx="19" cy="5" r="1.5"/>)"},
+    {"rect", R"(<rect x="4.5" y="6.5" width="15" height="11" rx="0.5"/>)"},
+    {"circle", R"(<circle cx="12" cy="12" r="7.5"/><path d="M12 11v2M11 12h2"/>)"},
+    {"arc", R"(<path d="M5 18a8 8 0 0 1 13-11"/><circle cx="5" cy="18" r="1.4"/><circle cx="18" cy="7" r="1.4"/>)"},
+    {"dim", R"(<path d="M4 8v8M20 8v8M4 12h16"/><path d="m7 10-3 2 3 2M17 10l3 2-3 2"/>)"},
+    {"text", R"(<path d="M6 6h12M12 6v13M9 19h6"/>)"},
     {"image", R"(<rect x="3.5" y="5" width="17" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m4 17 5-4.5 4 3.5 3-2.5 4 3.5"/>)"},
   };
   return m;
