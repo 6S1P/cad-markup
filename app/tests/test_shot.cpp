@@ -14,6 +14,7 @@
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QTemporaryDir>
+#include <cmath>
 #include <cstdio>
 
 static int failures = 0;
@@ -47,6 +48,7 @@ int main(int argc, char** argv) {
   const QList<Run> runs = {{"bracket.cad.json", "--light"}, {"bracket.cad.json", "--dark"},
                            {"enclosure.cad.json", "--light"}, {"knob.cad.json", "--dark"},
                            {"flange.cad.json", "--light"}};
+  QJsonArray firstPinAt;  // where the demo pin lands on the bracket (light), to compare after a drag
   for (const Run& r : runs) {
     QString tag = r.file.section('.', 0, 0) + "-" + r.theme.mid(2);
     QString base = tmp.filePath(tag);
@@ -66,6 +68,7 @@ int main(int argc, char** argv) {
     QFile rf(base + "-report.json");
     QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
     check(!rep.isEmpty(), tag + ": report written");
+    if (tag == "bracket-light") firstPinAt = rep["marks"].toArray().first()["at"].toArray();
     QStringList types;
     int onModel = 0;
     for (const QJsonValue& m : rep["marks"].toArray()) {
@@ -84,6 +87,32 @@ int main(int argc, char** argv) {
       check(view.width() > 100 && view.height() > 100 && share < 0.5,
             tag + QString(": 3D view in -screen.png is not mostly black (%1% black)").arg(int(share * 100)));
     }
+  }
+  // Mark editing (CAD_MARKUP_DEMO_EDIT): mark 1's badge dragged elsewhere, then Ctrl+Z with a
+  // markup tool on takes back the last mark (the measure).
+  {
+    QString base = tmp.filePath("edit");
+    QProcess p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-edit"));
+    env.insert("CAD_MARKUP_DEMO_EDIT", "1");
+    env.remove("CAD_MARKUP_DEMO_SEND");
+    p.setProcessEnvironment(env);
+    p.start(exe, {examples.filePath("bracket.cad.json"), "--shot", base + ".png", "--demo", "--light"});
+    bool done = p.waitForFinished(90000);
+    if (!done) p.kill();
+    check(done && p.exitCode() == 0, "edit: app ran and quit");
+    QFile rf(base + "-report.json");
+    QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+    QStringList types;
+    for (const QJsonValue& m : rep["marks"].toArray()) types << m["type"].toString();
+    check(types == QStringList({"pin", "stroke", "arrow"}), "edit: Ctrl+Z took back the last mark (" + types.join(",") + ")");
+    QJsonArray at = rep["marks"].toArray().first()["at"].toArray();
+    double moved = at.size() == 3 && firstPinAt.size() == 3
+                       ? std::hypot(at[0].toDouble() - firstPinAt[0].toDouble(), at[1].toDouble() - firstPinAt[1].toDouble(), at[2].toDouble() - firstPinAt[2].toDouble())
+                       : 0;
+    check(moved > 5, QString("edit: dragging the badge moved mark 1 (%1 mm)").arg(moved, 0, 'f', 1));
+    check(!rep["marks"].toArray().first()["owner"].toString().isEmpty(), "edit: the moved pin is still on the model");
   }
   // The Sketchbook: a sheet drawn with its tools (CAD_MARKUP_DEMO_SHEET), shown in the stage.
   {
