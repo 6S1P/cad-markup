@@ -441,6 +441,9 @@ function renderList() {
   const list = $('#markList'); list.innerHTML = '';
   $('#markCount').textContent = state.annos.length;
   $('#markEmpty').hidden = state.annos.length > 0;
+  $('#markupBox').classList.toggle('empty-marks', !state.annos.length);
+  const sent = state.annos.length && state.sentAnnoSig === JSON.stringify(serialize());
+  $('#markNote').textContent = !state.annos.length ? '' : sent ? 'sent' : 'goes with your next message';
   state.annos.forEach((a, i) => {
     const n = i + 1, it = intentOf(a.intent);
     a.label.element.textContent = labelText(a, n);
@@ -763,9 +766,14 @@ function captureViews() {
 async function send() {
   const message = $('#message').value.trim();
   const target = state.target;
-  if (!target) return toast('No agent session is connected. Start Claude Code or Codex with CAD Markup set up, then ask it to show your model.');
-  if (!message && !state.annos.length && !book?.hasContent()) return toast('Draw something or write a message first.');
+  if (!target) { openNewSession(); return toast('Start a Claude session with “+ New”, or connect one from Claude Code / Codex.'); }
   features?.finishSketch();   // a sketch still open counts as part of the markup
+  // In a chat, marks stay on the model after sending; they go along again only when they
+  // changed, so each new message doesn't repeat the same markup and screenshots.
+  const annotations = serialize(), sheets = book?.serialize() || [];
+  const sig = JSON.stringify([annotations, sheets]);
+  const fresh = !!(annotations.length || sheets.length) && sig !== state.sentSig;
+  if (!message && !fresh) return toast(annotations.length || sheets.length ? 'That markup was already sent. Draw something new or type a message.' : 'Draw something or write a message first.');
   const btn = $('#sendBtn'); btn.disabled = true;
   try {
     const invR = invRoot.copy(modelRoot.matrixWorld).invert();
@@ -773,24 +781,29 @@ async function send() {
       target, message,
       model: state.model && { id: state.model.id, title: state.model.title, up: state.model.up || 'z', units: 'mm', parts: state.model.parts.map(p => p.name) },
       camera: { position: r3(camera.position.clone().applyMatrix4(invR)), target: r3(controls.target.clone().applyMatrix4(invR)) },
-      annotations: serialize(),
+      annotations: fresh ? annotations : [],
       planes: features?.serializePlanes() || [],
-      section: features?.serializeSection() || null,
-      sheets: book?.serialize() || [],
-      // model screenshots unless the send is only about sketchbook sheets
-      images: [...(state.model && (state.annos.length || !book?.hasContent()) ? captureViews() : []), ...(book?.captureImages() || [])],
+      section: fresh ? features?.serializeSection() || null : null,
+      sheets: fresh ? sheets : [],
+      // model screenshots with new marks (unless the send is only about sketchbook sheets)
+      images: fresh ? [...(state.model && (state.annos.length || !book?.hasContent()) ? captureViews() : []), ...(book?.captureImages() || [])] : [],
     };
     const r = await hubFetch('/api/submit', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
     const j = await r.json();
-    if (r.status === 409) { await refreshState(); throw new Error('that session disconnected. Pick a session in "Send to" and press Send again.'); }
+    if (r.status === 409) { await refreshState(); throw new Error('that session disconnected. Pick a session at the top of the sidebar and send again.'); }
     if (!r.ok) throw new Error(j.error || r.statusText);
-    $('#message').value = '';
-    const name = state.sessions.find(s => s.id === target)?.name || 'the agent';
-    toast(j.delivered ? `Sent to ${name}. The agent is reading it.` : `Sent to ${name}. It's waiting in that session: tell the agent "check my markup".`, 6000);
+    $('#message').value = ''; autosize($('#message'));
+    if (fresh) { state.sentSig = sig; state.sentAnnoSig = JSON.stringify(annotations); renderList(); }
+    if (j.error) toast(j.error, 6000);  // the thread shows the rest (queued / working)
   } catch (err) { toast(`Send failed: ${err.message}`); }
   finally { btn.disabled = false; }
 }
 $('#composer').onsubmit = (e) => { e.preventDefault(); send(); };
+// Chat convention: Enter sends, Shift+Enter makes a new line (Ctrl+Enter sends from anywhere).
+$('#message').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.isComposing) { e.preventDefault(); send(); }
+});
+$('#message').addEventListener('input', (e) => autosize(e.target));
 
 // ───────────────────────── Hub connection ─────────────────────────
 // The hub embeds a random token in index.html (other sites can't read it) and wants
@@ -810,6 +823,20 @@ async function hubFetch(url, opts = {}, retry = true) {
   return r;
 }
 
+// ───────────────────────── Chat ─────────────────────────
+// The sidebar is a chat with one session at a time: a "bridge" session (Claude Code,
+// Codex... that connected through the MCP server) or an "app" session the hub runs.
+state.messages = [];
+const current = () => state.sessions.find(s => s.id === state.target);
+
+function sessionStatus(s) {
+  if (!s) return 'Start a Claude session with “+ New”, or ask Claude Code / Codex to show your model here.';
+  if (s.kind === 'app') return s.busy ? 'Working…' : s.running ? 'Ready' : 'Starts when you send a message';
+  if (s.waiting) return 'Listening';
+  if (s.queued) return `${s.queued} message${s.queued > 1 ? 's' : ''} waiting until this session checks CAD Markup`;
+  return 'Connected, not listening right now: messages wait until it checks CAD Markup';
+}
+
 function renderSessions(sessions, preferred) {
   state.sessions = sessions;
   const sel = $('#sessionSelect');
@@ -817,45 +844,176 @@ function renderSessions(sessions, preferred) {
   const ids = sessions.map(s => s.id);
   let t = [state.target, preferred, saved].find(id => id && ids.includes(id)) || ids[0] || null;
   if (preferred && ids.includes(preferred) && preferred !== state.target && state._lastPreferred !== preferred) { t = preferred; state._lastPreferred = preferred; }
+  const changed = t !== state.target;
   state.target = t;
   // The session that opened the current model goes first, starred.
   const owner = state.model?.sessionId;
   const ordered = [...sessions].sort((a, b) => (b.id === owner) - (a.id === owner));
-  sel.innerHTML = sessions.length ? ordered.map(s => `<option value="${s.id}" ${s.id === t ? 'selected' : ''}>${s.id === owner ? '★ ' : ''}${escapeHtml(s.name)}${s.id === owner ? ' — opened this model' : ''}${s.waiting ? ' · listening' : ''}</option>`).join('') : '<option value="">No agent session connected</option>';
+  const label = (s) => `${s.id === owner ? '★ ' : ''}${escapeHtml(s.name)}${s.kind === 'app' ? ' (app)' : ''}${s.waiting ? ' · listening' : ''}${s.busy ? ' · working' : ''}`;
+  sel.innerHTML = sessions.length ? ordered.map(s => `<option value="${s.id}" ${s.id === t ? 'selected' : ''}>${label(s)}</option>`).join('') : '<option value="">No Claude session yet</option>';
   const ownerS = sessions.find(s => s.id === owner);
   const from = $('#modelFrom');
   from.textContent = !state.model || state.model.id?.startsWith?.('local-') ? '' : ownerS ? `from ★ ${ownerS.name}` : 'from a session that has closed';
   from.title = from.textContent;
   sel.disabled = !sessions.length;
-  const cur = sessions.find(s => s.id === t);
-  const dotEl = $('#statusDot');
-  dotEl.className = 'dot' + (cur?.waiting ? ' listening' : cur ? ' online' : '');
-  dotEl.title = cur?.waiting ? 'The agent is waiting for your markup' : cur ? 'Connected' : 'No session';
-  $('#sendInfo').textContent = cur?.waiting ? 'Agent is listening · Ctrl+Enter' : 'Ctrl+Enter to send';
+  const cur = current();
+  const live = cur && (cur.kind === 'bridge' || cur.running);
+  $('#statusDot').className = 'dot' + (cur?.busy || cur?.waiting ? ' listening' : live ? ' online' : '');
+  $('#chatStatus').textContent = sessionStatus(cur);
+  $('#chatStatus').title = cur?.cwd ? `Folder: ${cur.cwd}` : '';
+  $('#sessionMenuBtn').hidden = cur?.kind !== 'app';
+  $('#stopBtn').hidden = !(cur?.kind === 'app' && cur.busy);
+  $('#resumeCmd').textContent = cur?.resume || '';
+  if (changed) renderThread(); else updateWorking();
 }
-$('#sessionSelect').onchange = (e) => { state.target = e.target.value; localStorage.setItem('cadmarkup.target', state.target); refreshState(); };
+$('#sessionSelect').onchange = (e) => {
+  state.target = e.target.value; localStorage.setItem('cadmarkup.target', state.target);
+  renderSessions(state.sessions); renderThread();
+};
 
-function renderThread(messages) {
-  const th = $('#thread'); th.innerHTML = '';
-  messages.slice(-30).forEach(addMessage);
+const visible = (m) => !state.target || !m.sessionId || m.sessionId === state.target;
+
+// Just enough markdown for chat replies: code blocks, `code`, **bold**, headings, bullets.
+function md(text) {
+  return String(text || '').split(/```[\w-]*\n?([\s\S]*?)```/g).map((p, i) => i % 2
+    ? `<pre><code>${escapeHtml(p)}</code></pre>`
+    : escapeHtml(p).replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
+      .replace(/^#{1,6} +(.+)$/gm, '<b>$1</b>').replace(/^[ \t]*[-*] +/gm, '• ')).join('');
 }
-function addMessage(m) {
-  const th = $('#thread');
+
+function msgEl(m) {
   const d = document.createElement('div');
-  d.className = 'msg ' + m.from;
-  const who = m.from === 'claude' ? `${m.sessionName || 'Agent'}` : `You${m.count ? ` · ${m.count} mark${m.count > 1 ? 's' : ''}` : ''}`;
-  d.innerHTML = `<span class="who">${escapeHtml(who)}</span>`;
-  d.append(document.createTextNode(m.text || (m.from === 'you' ? '(markup only)' : '')));
-  th.append(d);
+  d.className = `msg ${m.from}${m.streaming ? ' streaming' : ''}${m.error ? ' error' : ''}`;
+  d.dataset.id = m.id || '';
+  if (m.from === 'tool') { d.textContent = m.text; d.title = m.error ? `Failed: ${m.error}` : m.text; return d; }
+  if (m.from === 'note') { d.textContent = m.text; return d; }
+  if (m.from === 'permission') {
+    d.innerHTML = `<div><b>Claude wants to:</b> ${escapeHtml(m.text)}</div>${m.detail ? `<pre><code>${escapeHtml(m.detail)}</code></pre>` : ''}<div class="acts"></div>`;
+    const acts = d.querySelector('.acts');
+    if (m.state !== 'pending') {
+      acts.innerHTML = `<span class="state">${{ allowed: 'Allowed', denied: 'Denied', expired: 'No longer waiting' }[m.state] || ''}</span>`;
+      return d;
+    }
+    acts.innerHTML = '<button class="ghost" data-a="deny">Deny</button><button class="primary" data-a="allow">Allow</button>';
+    acts.onclick = async (e) => {
+      const a = e.target.closest('button')?.dataset.a;
+      if (!a) return;
+      acts.querySelectorAll('button').forEach(b => { b.disabled = true; });
+      const r = await hubFetch('/api/permission', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId: m.sessionId, requestId: m.requestId, allow: a === 'allow' }) });
+      if (!r.ok) toast((await r.json()).error || 'Could not answer');
+    };
+    return d;
+  }
+  const who = m.from === 'claude' ? (m.sessionName || 'Claude') : `You${m.count ? ` · ${m.count} mark${m.count > 1 ? 's' : ''}` : ''}`;
+  d.innerHTML = `<span class="who">${escapeHtml(who)}</span><div class="body"></div>`;
+  const body = d.querySelector('.body');
+  if (m.from === 'claude') body.innerHTML = md(m.text);
+  else body.textContent = m.text || '(markup only)';
+  return d;
+}
+
+function renderThread() {
+  const th = $('#thread'); th.innerHTML = '';
+  const msgs = state.messages.filter(visible).slice(-150);
+  if (!msgs.length) th.innerHTML = `<div class="thread-empty">${state.target ? 'Ask for a change, or draw on the model and press Send. Claude answers here.' : 'Talk to Claude here: start a session with “+ New”.'}</div>`;
+  msgs.forEach(m => th.append(msgEl(m)));
+  updateWorking();
   th.scrollTop = th.scrollHeight;
 }
+const nearBottom = (th) => th.scrollHeight - th.scrollTop - th.clientHeight < 60;
+function addMessage(m) {
+  state.messages.push(m);
+  if (state.messages.length > 700) state.messages.splice(0, 200);
+  if (!visible(m)) {
+    if (m.from === 'claude' || m.from === 'permission') toast(`${m.sessionName || 'Another session'} has a new message`);
+    return;
+  }
+  const th = $('#thread');
+  th.querySelector('.thread-empty')?.remove();
+  const stick = nearBottom(th);
+  th.append(msgEl(m));
+  updateWorking();
+  if (stick || m.from === 'you') th.scrollTop = th.scrollHeight;
+}
+function updateMessage(u) {
+  const m = state.messages.find(x => x.id === u.id);
+  if (!m) return;
+  Object.assign(m, u);
+  $('#thread').querySelector(`[data-id="${CSS.escape(u.id)}"]`)?.replaceWith(msgEl(m));
+  updateWorking();
+}
+function appendDelta({ id, text }) {
+  const m = state.messages.find(x => x.id === id);
+  if (!m) return;
+  m.text += text;
+  const th = $('#thread'), el = th.querySelector(`[data-id="${CSS.escape(id)}"] .body`);
+  if (!el) return;
+  const stick = nearBottom(th);
+  el.innerHTML = md(m.text);
+  if (stick) th.scrollTop = th.scrollHeight;
+}
+// "Claude is working" at the end of the thread while an app session runs and isn't streaming text.
+function updateWorking() {
+  const th = $('#thread');
+  let w = th.querySelector('.working');
+  const cur = current();
+  const show = cur?.kind === 'app' && cur.busy && !state.messages.some(m => visible(m) && m.streaming);
+  if (!show) { w?.remove(); return; }
+  if (!w) { w = document.createElement('div'); w.className = 'working'; w.innerHTML = '<i></i><i></i><i></i> Claude is working'; }
+  th.append(w);  // keep it last
+}
+
+// New session started from the app (the hub runs Claude Code for it).
+function openNewSession() {
+  $('#newSession').hidden = false;
+  const owner = state.sessions.find(s => s.id === state.model?.sessionId);
+  if (!$('#nsCwd').value) $('#nsCwd').value = localStorage.getItem('cadmarkup.lastCwd') || owner?.cwd || current()?.cwd || '';
+  $('#nsName').focus();
+}
+$('#newSessionBtn').onclick = (e) => { e.stopPropagation(); if ($('#newSession').hidden) openNewSession(); else $('#newSession').hidden = true; };
+$('#newSession').onsubmit = async (e) => {
+  e.preventDefault();
+  const body = { name: $('#nsName').value.trim() || state.model?.title || 'CAD chat', cwd: $('#nsCwd').value.trim(), autoEdits: $('#nsEdits').checked };
+  const r = await hubFetch('/api/chats', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json();
+  if (!r.ok) return toast(j.error || 'Could not start the session', 6000);
+  localStorage.setItem('cadmarkup.lastCwd', j.chat.cwd);
+  $('#newSession').hidden = true; $('#nsName').value = '';
+  state.target = j.chat.id; localStorage.setItem('cadmarkup.target', state.target);
+  await refreshState();
+  renderThread();
+  $('#message').focus();
+};
+$('#sessionMenuBtn').onclick = (e) => { e.stopPropagation(); $('#sessionMenu').hidden = !$('#sessionMenu').hidden; };
+document.addEventListener('pointerdown', (e) => {
+  if (e.target.closest('.chat-head .settings-wrap')) return;
+  $('#sessionMenu').hidden = true; $('#newSession').hidden = true;
+});
+async function chatAction(action) {
+  const cur = current();
+  if (cur?.kind !== 'app') return null;
+  const r = await hubFetch('/api/chats/action', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: cur.id, action }) });
+  if (!r.ok) { toast((await r.json()).error || 'Failed'); return null; }
+  return r.json();
+}
+$('#stopBtn').onclick = () => chatAction('stop');
+$('#copyResume').onclick = async () => {
+  try { await navigator.clipboard.writeText($('#resumeCmd').textContent); toast('Copied: paste it in a terminal'); }
+  catch { toast('Select the command and copy it'); }
+};
+$('#closeSession').onclick = async () => { if (await chatAction('close')) toast('Stopped. Your next message here starts it again.'); $('#sessionMenu').hidden = true; };
+$('#removeSession').onclick = async () => {
+  if (!confirm('Remove this session from the list? The conversation stays in Claude Code (claude --resume).')) return;
+  if (await chatAction('remove')) { state.target = null; $('#sessionMenu').hidden = true; await refreshState(); renderThread(); }
+};
 
 let lastModelId = null;
 async function refreshState(first = false) {
   try {
     const s = await (await hubFetch('/api/state')).json();
+    if (first) state.messages = s.messages || [];
     renderSessions(s.sessions, s.model?.sessionId);
-    if (first) renderThread(s.messages);
+    if (first) renderThread();
     if (s.model && s.model.id !== lastModelId) { lastModelId = s.model.id; showModel(s.model); }
   } catch { renderSessions([], null); }
 }
@@ -865,7 +1023,9 @@ function connect() {
   es.addEventListener('hello', () => refreshState(true));
   es.addEventListener('state', () => refreshState());
   es.addEventListener('model', (e) => { const m = JSON.parse(e.data); lastModelId = m.id; state._lastPreferred = null; showModel(m); refreshState(); });
-  es.addEventListener('message', (e) => { const m = JSON.parse(e.data); addMessage(m); if (m.from === 'claude') toast('New message from the agent'); });
+  es.addEventListener('message', (e) => addMessage(JSON.parse(e.data)));
+  es.addEventListener('message-update', (e) => updateMessage(JSON.parse(e.data)));
+  es.addEventListener('delta', (e) => appendDelta(JSON.parse(e.data)));
   es.onerror = () => {
     renderSessions([], null);
     // A 403 (new hub, new token) closes the stream for good: get the token again and reconnect.

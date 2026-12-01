@@ -16,6 +16,18 @@ const BASE = `http://127.0.0.1:${PORT}`;
 const ORIGIN = BASE;
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'cad-markup-smoke-'));
 const TOKEN_FILE = path.join(DATA, `hub-${PORT}.token`);
+// Sessions started from the app run this instead of Claude Code (no login, no credits).
+const FAKE_CLAUDE = path.join(ROOT, 'test', 'fake-claude.mjs');
+const FAKE_CLAUDE_LOG = path.join(DATA, 'fake-claude.log');
+const fakeRuns = () => fs.readFileSync(FAKE_CLAUDE_LOG, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+async function until(fn, what, ms = 10_000) {
+  for (const t0 = Date.now(); ;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() - t0 > ms) throw new Error(`timed out waiting for ${what}`);
+    await new Promise(r => setTimeout(r, 100));
+  }
+}
 
 const results = [];
 const SKIP = Symbol('skip');
@@ -38,7 +50,8 @@ fs.writeFileSync(stl, `solid t\n${F.map(f => `facet normal 0 0 0\nouter loop\n${
 // legacy: configure it with the CAD_SKETCH_* names from before the rename, which must still work.
 function bridge(name, cwd, { legacy = false } = {}) {
   const P = legacy ? 'CAD_SKETCH_' : 'CAD_MARKUP_';
-  const env = { ...process.env, [P + 'PORT']: String(PORT), [P + 'DATA']: DATA, [P + 'NO_BROWSER']: '1', [P + 'SESSION_NAME']: name };
+  const env = { ...process.env, [P + 'PORT']: String(PORT), [P + 'DATA']: DATA, [P + 'NO_BROWSER']: '1', [P + 'SESSION_NAME']: name,
+    [P + 'CLAUDE']: FAKE_CLAUDE, FAKE_CLAUDE_LOG };
   for (const k of Object.keys(env)) if (/^CAD_(MARKUP|SKETCH)_/.test(k) && !k.startsWith(P)) delete env[k];
   delete env.CLAUDE_CODE_HOST_SESSION_ID;   // behave like a plain client
   const transport = new StdioClientTransport({ command: process.execPath, args: [path.join(ROOT, 'server.mjs')], env, stderr: 'pipe', cwd });
@@ -82,7 +95,8 @@ try {
   });
 
   await step('requests without a token get 403 (/api/state, /api/submit, /api/show, /events, /models)', async () => {
-    for (const [p, method] of [['/api/state'], ['/api/submit', 'POST'], ['/api/show', 'POST'], ['/events'], ['/api/ping'], ['/api/wait?session=x&timeout=1']]) {
+    for (const [p, method] of [['/api/state'], ['/api/submit', 'POST'], ['/api/show', 'POST'], ['/events'], ['/api/ping'], ['/api/wait?session=x&timeout=1'],
+      ['/api/chats', 'POST'], ['/api/chats/action', 'POST'], ['/api/permission', 'POST']]) {
       const r = await req(p, { method, origin: ORIGIN, body: method ? {} : undefined });
       assert.equal(r.status, 403, p);
     }
@@ -141,6 +155,16 @@ try {
     assert.equal((await r.json()).delivered, true);
     const got = text(await waiting);
     assert.match(got, /Fillet the top edge/); assert.match(got, /#1 PIN \[change\] on body "Tetra" at \(2, 2, 2\)/);
+    assert.match(got, /reply_in_app, then call wait_for_markup again/, 'the agent is told to keep the chat going');
+  });
+
+  await step('a message to a session that is not listening is queued, with a note in the thread', async () => {
+    const r = await req('/api/submit', { token: token(), origin: ORIGIN, method: 'POST', body: { target: sidA, message: 'are you there?' } });
+    assert.equal((await r.json()).delivered, false);
+    const st = await (await req('/api/state', { token: token() })).json();
+    const last = st.messages.at(-1);
+    assert.equal(last.from, 'note'); assert.match(last.text, /Queued\. Session A isn't listening/);
+    assert.match(text(await A.client.callTool({ name: 'get_markup', arguments: {} })), /are you there\?/);
   });
 
   await step('second session registers with the same hub', async () => {
@@ -181,6 +205,66 @@ try {
     assert.ok(got.includes('S1#3 TEXT [note] "snap fit here"'), 'text');
     assert.doesNotMatch(got, /No annotations drawn/);
   });
+  let chatId;
+  const state = async () => (await req('/api/state', { token: token() })).json();
+  const chatMsgs = async () => (await state()).messages.filter(m => m.sessionId === chatId);
+  const say = (message) => req('/api/submit', { token: token(), origin: ORIGIN, method: 'POST', body: { target: chatId, message } });
+
+  await step('the app starts a Claude Code session; its reply streams into the sidebar', async () => {
+    const bad = await req('/api/chats', { token: token(), origin: ORIGIN, method: 'POST', body: { name: 'x', cwd: path.join(DATA, 'no-such-folder') } });
+    assert.equal(bad.status, 400);
+    const r = await req('/api/chats', { token: token(), origin: ORIGIN, method: 'POST', body: { name: 'App chat', cwd: DATA } });
+    assert.equal(r.status, 200);
+    chatId = (await r.json()).chat.id;
+    const s = (await state()).sessions.find(x => x.id === chatId);
+    assert.equal(s.kind, 'app'); assert.equal(s.running, false);
+    assert.match(s.resume, new RegExp(`claude --resume ${chatId}`));
+    assert.equal((await (await say('hello there')).json()).delivered, true);
+    await until(async () => (await chatMsgs()).some(m => m.from === 'claude' && m.text === 'Echo: hello there' && !m.streaming), 'the reply');
+    const run = fakeRuns().at(-1);
+    assert.equal(run.args[run.args.indexOf('--session-id') + 1], chatId);
+    for (const a of ['-p', '--include-partial-messages', '--append-system-prompt']) assert.ok(run.args.includes(a), a);
+    assert.deepEqual(run.args.slice(run.args.indexOf('--permission-prompt-tool'), run.args.indexOf('--permission-prompt-tool') + 2), ['--permission-prompt-tool', 'stdio']);
+    assert.ok(run.args.includes('acceptEdits'), 'file edits auto-accepted by default');
+    assert.equal(run.chatId, chatId, 'its CAD Markup tools act as this chat');
+    assert.equal(path.resolve(run.cwd), path.resolve(DATA));
+  });
+
+  await step('a permission prompt is answered in the app', async () => {
+    await say('run something, tool please');
+    const ask = await until(async () => (await chatMsgs()).find(m => m.from === 'permission' && m.state === 'pending'), 'the permission card');
+    assert.equal(ask.tool, 'Bash'); assert.equal(ask.detail, 'echo hi');
+    const r = await req('/api/permission', { token: token(), origin: ORIGIN, method: 'POST', body: { sessionId: chatId, requestId: ask.requestId, allow: true } });
+    assert.equal(r.status, 200);
+    await until(async () => (await chatMsgs()).some(m => m.from === 'claude' && m.text === 'allowed'), 'the answer after allowing');
+    const msgs = await chatMsgs();
+    assert.equal(msgs.find(m => m.id === ask.id).state, 'allowed');
+    assert.ok(msgs.some(m => m.from === 'tool' && m.text === 'Bash: echo hi'), 'tool step shown');
+    const again = await req('/api/permission', { token: token(), origin: ORIGIN, method: 'POST', body: { sessionId: chatId, requestId: ask.requestId, allow: true } });
+    assert.equal(again.status, 409, 'answered requests cannot be answered twice');
+  });
+
+  await step('a closed app session resumes the same conversation on the next message', async () => {
+    const r = await req('/api/chats/action', { token: token(), origin: ORIGIN, method: 'POST', body: { id: chatId, action: 'close' } });
+    assert.match((await r.json()).resume, /claude --resume/);
+    await until(async () => (await state()).sessions.find(x => x.id === chatId)?.running === false, 'the process to stop');
+    await say('again');
+    await until(async () => (await chatMsgs()).some(m => m.text === 'Echo: again'), 'the resumed reply');
+    const run = fakeRuns().at(-1);
+    assert.equal(run.args[run.args.indexOf('--resume') + 1], chatId);
+    assert.ok(!run.args.includes('--session-id'));
+  });
+
+  await step('app sessions and the conversation are saved for the next hub', async () => {
+    await new Promise(r => setTimeout(r, 600));
+    const chats = JSON.parse(fs.readFileSync(path.join(DATA, 'chats.json'), 'utf8'));
+    assert.equal(chats.find(c => c.id === chatId)?.started, true);
+    const saved = JSON.parse(fs.readFileSync(path.join(DATA, 'messages.json'), 'utf8'));
+    assert.ok(saved.some(m => m.text === 'Echo: again'));
+    await req('/api/chats/action', { token: token(), origin: ORIGIN, method: 'POST', body: { id: chatId, action: 'remove' } });
+    assert.ok(!(await state()).sessions.some(x => x.id === chatId), 'removed from the list');
+  });
+
   await step('the hub owner exits when its agent closes stdin (no stray process holding the port)', async () => {
     const { spawn } = await import('node:child_process');
     const port = PORT + 1, data = fs.mkdtempSync(path.join(os.tmpdir(), 'cad-markup-smoke-'));

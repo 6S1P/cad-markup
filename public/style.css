@@ -67,10 +67,6 @@ button, select, textarea { font: inherit; color: inherit; }
 }
 .chip:hover { background: var(--panel-2); color: var(--text); }
 .chip.toggle.on { background: var(--panel-2); border-color: var(--line); color: var(--text); }
-.target { display: flex; align-items: center; gap: 8px; flex: 1; justify-content: flex-end; }
-.target select {
-  background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; max-width: 220px;
-}
 .dot { width: 8px; height: 8px; border-radius: 50%; background: #b9b8b2; flex: none; }
 .dot.online { background: #4caf7a; }
 .dot.listening { background: #4caf7a; box-shadow: 0 0 0 0 rgba(76,175,122,.6); animation: pulse 1.6s infinite; }
@@ -249,7 +245,24 @@ button, select, textarea { font: inherit; color: inherit; }
   grid-area: side; display: flex; flex-direction: column; min-height: 0;
   background: var(--panel); border-left: 1px solid var(--line);
 }
-.markup { flex: 1 1 auto; min-height: 120px; overflow: auto; padding: 14px 14px 8px; }
+/* Chat header: who you talk to */
+.chat-head { display: flex; align-items: center; gap: 6px; padding: 10px 10px 6px 14px; }
+.chat-head select {
+  flex: 1; min-width: 0; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px;
+}
+.chat-head .popover { width: 300px; }
+.chat-head [hidden] { display: none !important; }
+.chat-status { padding: 0 14px 8px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line); }
+.chat-status:empty { padding-bottom: 4px; }
+.cmd { display: flex; align-items: center; gap: 6px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+.cmd code { flex: 1; font: 11px/1.4 ui-monospace, Consolas, monospace; word-break: break-all; user-select: all; }
+.menu-row { display: flex; justify-content: space-between; gap: 6px; }
+.danger { color: #c0392b; }
+.pm-field input { background: var(--panel-2); border: 1px solid var(--line); border-radius: 7px; padding: 5px 7px; color: var(--text); width: 100%; font: inherit; }
+.pm-field input:focus { outline: none; border-color: var(--accent); }
+
+.markup { flex: 0 1 auto; max-height: 38%; overflow: auto; padding: 10px 14px 8px; border-top: 1px solid var(--line); }
+.markup.empty-marks .side-head { margin-bottom: 2px; }
 .side-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 .side-head h3 { margin: 0; font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
 .count { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 0 7px; font-weight: 500; color: var(--muted); }
@@ -276,9 +289,33 @@ button, select, textarea { font: inherit; color: inherit; }
 }
 .mark textarea:focus { box-shadow: 0 0 0 2px color-mix(in srgb, var(--c) 40%, transparent); }
 
-.thread { flex: 0 1 auto; max-height: 34%; overflow: auto; padding: 0 14px; display: flex; flex-direction: column; gap: 8px; }
-.thread:not(:empty) { border-top: 1px solid var(--line); padding-top: 12px; padding-bottom: 8px; }
+.thread { flex: 1 1 auto; min-height: 120px; overflow: auto; padding: 12px 14px 8px; display: flex; flex-direction: column; gap: 8px; }
+.thread-empty { margin: auto; text-align: center; color: var(--muted); font-size: 12px; max-width: 250px; }
 .msg { max-width: 92%; padding: 8px 11px; border-radius: 12px; white-space: pre-wrap; word-wrap: break-word; }
+.msg code { font: 12px ui-monospace, Consolas, monospace; background: color-mix(in srgb, var(--text) 8%, transparent); padding: 0 4px; border-radius: 4px; }
+.msg pre { margin: 6px 0; padding: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow-x: auto; white-space: pre; }
+.msg pre code { background: none; padding: 0; }
+.msg.streaming .body::after { content: "▍"; color: var(--accent); animation: blink 1s steps(2) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+.msg.tool {
+  align-self: flex-start; max-width: 100%; padding: 2px 8px; border-radius: 6px; font: 11px/1.5 ui-monospace, Consolas, monospace;
+  color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: none;
+}
+.msg.tool::before { content: "› "; color: var(--accent); }
+.msg.tool.error { color: #c0392b; }
+.msg.note { align-self: center; max-width: 100%; text-align: center; color: var(--muted); font-size: 12px; padding: 2px 8px; }
+.msg.permission {
+  align-self: stretch; max-width: 100%; white-space: normal;
+  background: color-mix(in srgb, #e0a800 10%, var(--panel)); border: 1px solid color-mix(in srgb, #e0a800 45%, var(--line));
+}
+.msg.permission pre { max-height: 140px; overflow: auto; font-size: 11px; }
+.msg.permission .acts { display: flex; gap: 6px; justify-content: flex-end; align-items: center; }
+.msg.permission .state { font-size: 12px; color: var(--muted); }
+.working { align-self: flex-start; color: var(--muted); font-size: 12px; display: flex; align-items: center; gap: 5px; }
+.working i { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); animation: bob 1s infinite; }
+.working i:nth-child(2) { animation-delay: .15s; }
+.working i:nth-child(3) { animation-delay: .3s; }
+@keyframes bob { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
 .msg.you { align-self: flex-end; background: color-mix(in srgb, var(--accent) 14%, var(--panel)); border-bottom-right-radius: 4px; }
 .msg.claude { align-self: flex-start; background: var(--panel-2); border: 1px solid var(--line); border-bottom-left-radius: 4px; }
 .msg .who { display: block; font-size: 11px; color: var(--muted); margin-bottom: 2px; }
@@ -286,7 +323,7 @@ button, select, textarea { font: inherit; color: inherit; }
 .composer { border-top: 1px solid var(--line); padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 8px; }
 .composer textarea {
   width: 100%; resize: none; border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px;
-  background: var(--panel-2); outline: none; min-height: 64px;
+  background: var(--panel-2); outline: none; min-height: 44px; max-height: 200px;
 }
 .composer textarea:focus { border-color: var(--accent); }
 .composer-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

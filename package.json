@@ -5,7 +5,7 @@
   "description": "Mark up your 3D CAD model (pins, strokes, arrows, measurements, sections) and send it to Claude Code or Codex as coordinates in mm. MCP server + local three.js app.",
   "main": "server.mjs",
   "bin": { "cad-markup": "server.mjs" },
-  "files": ["server.mjs", "public/", "docs/", "LICENSE", "README.md"],
+  "files": ["server.mjs", "chat.mjs", "public/", "docs/", "LICENSE", "README.md"],
   "scripts": {
     "start": "node server.mjs",
     "hub": "node server.mjs --hub-only",

@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
+import { AppChat, findClaude, cleanEnv, toolSummary } from './chat.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Settings are CAD_MARKUP_*; the old CAD_SKETCH_* names (before the rename) still work.
@@ -49,7 +50,8 @@ const hub = {
   waiters: new Map(),    // sessionId -> [{res, timer}]
   sse: new Set(),
   model: null,           // {id, title, up, units, parts:[{name,url,format}], sessionId, ts}
-  messages: [],          // [{from:'claude'|'you', sessionId, text, ts}]
+  messages: [],          // [{id, from:'claude'|'you'|'tool'|'permission'|'note', sessionId, text, ts, ...}]
+  chats: new Map(),      // id -> AppChat (Claude Code sessions started from the app)
   latest: new Map(),     // sessionId -> last submission
 };
 
@@ -73,18 +75,133 @@ async function readBody(req, limit = 80 * 1024 * 1024) {
   return s ? JSON.parse(s) : {};
 }
 
+// Two kinds of sessions: "bridge" = an agent session the user started elsewhere (Claude
+// Code, Codex...) that connected through this MCP server; "app" = a Claude Code session
+// started from the app and run by the hub (chat.mjs).
 function liveSessions() {
   const now = Date.now();
   for (const [id, s] of hub.sessions) if (now - s.lastSeen > 45_000) hub.sessions.delete(id);
-  return [...hub.sessions.values()].map(s => ({
-    id: s.id, name: s.name, cwd: s.cwd,
+  const bridges = [...hub.sessions.values()].filter(s => !hub.chats.has(s.id)).map(s => ({
+    id: s.id, name: s.name, cwd: s.cwd, kind: 'bridge',
     waiting: (hub.waiters.get(s.id) || []).length > 0,
     queued: (hub.queues.get(s.id) || []).length,
   }));
+  return [...bridges, ...[...hub.chats.values()].map(chatInfo)];
+}
+
+function chatInfo(c) {
+  return { id: c.id, name: c.name, cwd: c.cwd, kind: 'app', busy: c.busy, running: c.running, autoEdits: c.autoEdits, resume: resumeCommand(c) };
+}
+
+// How to open the same conversation in a terminal.
+function resumeCommand(c) {
+  const q = process.platform === 'win32' ? `"${c.cwd}"` : `'${c.cwd.replaceAll("'", "'\\''")}'`;
+  return `cd ${q} ${process.platform === 'win32' ? ';' : '&&'} claude --resume ${c.id}`;
 }
 
 function publicState() {
-  return { sessions: liveSessions(), model: hub.model, messages: hub.messages.slice(-100) };
+  return { sessions: liveSessions(), model: hub.model, messages: hub.messages.slice(-200) };
+}
+
+// ── Conversation log (all sessions), saved so it survives a hub takeover ──
+const KEEP_MESSAGES = 500;
+let saveTimer = null;
+function saveSoon() { clearTimeout(saveTimer); saveTimer = setTimeout(saveHubData, 400); }
+async function saveHubData() {
+  try {
+    await fsp.mkdir(DATA, { recursive: true });
+    const chats = [...hub.chats.values()].map(c => ({ id: c.id, name: c.name, cwd: c.cwd, autoEdits: c.autoEdits, started: c.started, created: c.created }));
+    await fsp.writeFile(path.join(DATA, 'chats.json'), JSON.stringify(chats, null, 2));
+    await fsp.writeFile(path.join(DATA, 'messages.json'), JSON.stringify(hub.messages.slice(-KEEP_MESSAGES)));
+  } catch (e) { log('could not save the conversation:', e.message); }
+}
+async function loadHubData() {
+  try { for (const rec of JSON.parse(await fsp.readFile(path.join(DATA, 'chats.json'), 'utf8'))) hub.chats.set(rec.id, makeChat(rec)); } catch { /* none yet */ }
+  try {
+    hub.messages = JSON.parse(await fsp.readFile(path.join(DATA, 'messages.json'), 'utf8'));
+    for (const m of hub.messages) { if (m.state === 'pending') m.state = 'expired'; delete m.streaming; }
+  } catch { /* none yet */ }
+}
+function sessionName(id) { return hub.chats.get(id)?.name || hub.sessions.get(id)?.name; }
+function post(m) {
+  const msg = { id: crypto.randomUUID(), ts: Date.now(), sessionName: sessionName(m.sessionId), ...m };
+  hub.messages.push(msg);
+  if (hub.messages.length > 2 * KEEP_MESSAGES) hub.messages.splice(0, hub.messages.length - KEEP_MESSAGES);
+  broadcast('message', msg); saveSoon();
+  return msg;
+}
+function patch(msg, change) { Object.assign(msg, change); broadcast('message-update', { id: msg.id, ...change }); saveSoon(); }
+
+// ── Sessions started from the app ──
+const CHAT_PROMPT = 'You are running inside the CAD Markup app: the user talks to you in its sidebar, next to the 3D model, and your text replies are shown there (markdown is fine). Their messages may include markup drawn on the model (pins, strokes, arrows, sketches) with coordinates in mm. In this session you do not need wait_for_markup or reply_in_app: just answer. After you change the model, export it again and call show_model so the user sees the result. Act first instead of asking, say which assumptions you made, and keep replies short.';
+const LOGIN_HINT = "Sessions started from CAD Markup use Claude Code's own login. Open a terminal, run `claude`, type /login once, then send your message again.";
+let claudeExe;
+function claudeCommand() { if (claudeExe === undefined) claudeExe = findClaude(env('CLAUDE')); return claudeExe; }
+
+// Give the session this MCP server unless the user's Claude Code config already has it.
+function needsOwnMcp(cwd) {
+  const found = [];
+  try {
+    const cfg = JSON.parse(fs.readFileSync(path.join(process.env.CLAUDE_CONFIG_DIR || os.homedir(), '.claude.json'), 'utf8'));
+    found.push(cfg.mcpServers);
+    for (const [dir, p] of Object.entries(cfg.projects || {})) if (path.resolve(dir) === path.resolve(cwd)) found.push(p.mcpServers);
+  } catch { /* no config */ }
+  try { found.push(JSON.parse(fs.readFileSync(path.join(cwd, '.mcp.json'), 'utf8')).mcpServers); } catch { /* none */ }
+  return !/cad-markup|cad-sketch|CADSketch/i.test(JSON.stringify(found));
+}
+
+function permissionDetail(input) {
+  const s = (v, n) => String(v ?? '').slice(0, n);
+  if (input.command) return s(input.command, 2000);
+  if (input.file_path && ('old_string' in input || 'new_string' in input)) return `${input.file_path}\n- ${s(input.old_string, 600)}\n+ ${s(input.new_string, 600)}`;
+  if (input.file_path && 'content' in input) return `${input.file_path}\n${s(input.content, 800)}`;
+  return JSON.stringify(input, null, 1).slice(0, 1500);
+}
+
+function makeChat(rec) {
+  const chat = new AppChat({
+    ...rec,
+    claude: claudeCommand(),
+    env: cleanEnv(process.env, { CAD_MARKUP_PORT: String(PORT), CAD_MARKUP_DATA: DATA, CAD_MARKUP_CHAT_ID: rec.id, CAD_MARKUP_SESSION_NAME: rec.name, CAD_MARKUP_NO_BROWSER: '1' }),
+    systemPrompt: CHAT_PROMPT,
+    mcpConfig: needsOwnMcp(rec.cwd) ? { mcpServers: { 'cad-markup': { command: process.execPath, args: [path.join(__dirname, 'server.mjs')] } } } : undefined,
+  });
+  let live = null;  // the reply currently streaming in
+  const endLive = () => { if (live) { patch(live, { streaming: false }); live = null; } };
+  const expire = () => { for (const m of hub.messages) if (m.sessionId === chat.id && m.state === 'pending') patch(m, { state: 'expired' }); };
+  chat.on('delta', (t) => {
+    if (!live) live = post({ from: 'claude', sessionId: chat.id, text: '', streaming: true });
+    live.text += t;
+    broadcast('delta', { id: live.id, text: t });
+  });
+  chat.on('text', (t) => {
+    if (live) { patch(live, { text: t, streaming: false }); live = null; }
+    else post({ from: 'claude', sessionId: chat.id, text: t });
+    if (/Failed to authenticate|not logged in|run \/login|Invalid API key/i.test(t)) post({ from: 'note', sessionId: chat.id, text: LOGIN_HINT });
+  });
+  chat.on('tool', ({ id, name, input }) => { endLive(); post({ from: 'tool', sessionId: chat.id, toolUseId: id, tool: name, text: toolSummary(name, input) }); });
+  chat.on('tool-error', ({ id, text }) => {
+    const m = hub.messages.findLast(x => x.toolUseId === id);
+    if (m) patch(m, { error: String(text).slice(0, 300) });
+  });
+  chat.on('permission', ({ requestId, tool, input }) => {
+    endLive();
+    post({ from: 'permission', sessionId: chat.id, requestId, tool, text: toolSummary(tool, input), detail: permissionDetail(input), state: 'pending' });
+  });
+  chat.on('busy', (b) => { if (!b) { endLive(); expire(); } broadcast('state'); });
+  chat.on('started', saveSoon);
+  chat.on('error', (msg) => post({ from: 'note', sessionId: chat.id, text: msg }));
+  chat.on('exit', () => { endLive(); expire(); broadcast('state'); });
+  return chat;
+}
+
+// Markup -> message content for an app session. A plain chat message stays plain text
+// (no screenshots: they cost tokens and add nothing when nothing was drawn).
+async function chatContent(s) {
+  if (!s.annotations.length && !(s.sheets || []).length && !s.section) return [{ type: 'text', text: s.message || '(empty message)' }];
+  return (await submissionContent(s)).map(c => c.type === 'image'
+    ? { type: 'image', source: { type: 'base64', media_type: c.mimeType, data: c.data } }
+    : { type: 'text', text: c.text });
 }
 
 function broadcast(type, data = {}) {
@@ -265,8 +382,7 @@ async function handle(req, res) {
 
     if (p === '/api/reply' && req.method === 'POST') {
       const b = await readBody(req);
-      const m = { from: 'claude', sessionId: b.sessionId, sessionName: hub.sessions.get(b.sessionId)?.name, text: String(b.text || ''), ts: Date.now() };
-      hub.messages.push(m); broadcast('message', m);
+      post({ from: 'claude', sessionId: b.sessionId, text: String(b.text || '') });
       return sendJson(res, 200, { ok: true, viewers: hub.sse.size });
     }
 
@@ -285,7 +401,8 @@ async function handle(req, res) {
     if (p === '/api/submit' && req.method === 'POST') {
       const b = await readBody(req);
       const sid = b.target;
-      if (!hub.sessions.has(sid)) return sendJson(res, 409, { error: 'That Claude session is no longer connected.' });
+      const chat = hub.chats.get(sid);
+      if (!chat && !hub.sessions.has(sid)) return sendJson(res, 409, { error: 'That Claude session is no longer connected.' });
       const id = new Date().toISOString().replace(/[:.]/g, '-');
       const dir = path.join(DATA, 'submissions', id);
       await fsp.mkdir(dir, { recursive: true });
@@ -305,10 +422,53 @@ async function handle(req, res) {
       };
       await fsp.writeFile(path.join(dir, 'markup.json'), JSON.stringify({ ...submission, images: images.map(i => ({ ...i })) }, null, 2));
       await pruneDir(path.join(DATA, 'submissions'), KEEP_SUBMISSIONS);
-      hub.messages.push({ from: 'you', sessionId: sid, sessionName: hub.sessions.get(sid)?.name, text: submission.message, count: submission.annotations.length + submission.sheets.reduce((n, sh) => n + (sh.entities?.length || 0), 0), ts: Date.now() });
+      post({ from: 'you', sessionId: sid, text: submission.message, count: submission.annotations.length + submission.sheets.reduce((n, sh) => n + (sh.entities?.length || 0), 0) });
+      if (chat) {
+        hub.latest.set(sid, submission);
+        try { chat.send(await chatContent(submission)); }
+        catch (e) { post({ from: 'note', sessionId: sid, text: e.message }); return sendJson(res, 200, { ok: true, id, delivered: false, error: e.message }); }
+        broadcast('state');
+        return sendJson(res, 200, { ok: true, id, delivered: true });
+      }
       const waiting = (hub.waiters.get(sid) || []).length > 0;
       deliver(sid, submission);
+      if (!waiting) post({ from: 'note', sessionId: sid, text: `Queued. ${sessionName(sid) || 'This session'} isn't listening right now; it gets this the next time it checks CAD Markup (in that session, say "check CAD Markup").` });
       return sendJson(res, 200, { ok: true, id, delivered: waiting });
+    }
+
+    // ── sessions started from the app ──
+    if (p === '/api/chats' && req.method === 'POST') {
+      const b = await readBody(req);
+      const cwd = path.resolve(String(b.cwd || '').trim() || os.homedir());
+      let st;
+      try { st = await fsp.stat(cwd); } catch { return sendJson(res, 400, { error: `folder not found: ${cwd}` }); }
+      if (!st.isDirectory()) return sendJson(res, 400, { error: `not a folder: ${cwd}` });
+      if (!claudeCommand()) return sendJson(res, 400, { error: 'Claude Code was not found on this computer. Install it (npm install -g @anthropic-ai/claude-code) or set CAD_MARKUP_CLAUDE to its path.' });
+      const rec = { id: crypto.randomUUID(), name: String(b.name || '').trim().slice(0, 80) || 'CAD chat', cwd, autoEdits: b.autoEdits !== false, started: false, created: Date.now() };
+      const chat = makeChat(rec);
+      hub.chats.set(rec.id, chat);
+      saveSoon(); broadcast('state');
+      return sendJson(res, 200, { chat: chatInfo(chat) });
+    }
+
+    if (p === '/api/chats/action' && req.method === 'POST') {
+      const b = await readBody(req);
+      const chat = hub.chats.get(b.id);
+      if (!chat) return sendJson(res, 404, { error: 'no such session' });
+      if (b.action === 'stop') chat.interrupt();
+      else if (b.action === 'close') chat.close();
+      else if (b.action === 'remove') { chat.close(); hub.chats.delete(chat.id); saveSoon(); }
+      else return sendJson(res, 400, { error: 'action must be stop, close or remove' });
+      broadcast('state');
+      return sendJson(res, 200, { ok: true, resume: resumeCommand(chat) });
+    }
+
+    if (p === '/api/permission' && req.method === 'POST') {
+      const b = await readBody(req);
+      const ok = !!hub.chats.get(b.sessionId)?.answer(b.requestId, !!b.allow);
+      const m = hub.messages.findLast(x => x.requestId === b.requestId);
+      if (m) patch(m, { state: ok ? (b.allow ? 'allowed' : 'denied') : 'expired' });
+      return sendJson(res, ok ? 200 : 409, ok ? { ok } : { error: 'That request is no longer waiting (the turn ended or the session stopped).' });
     }
 
     if (p.startsWith('/models/')) {
@@ -342,7 +502,7 @@ function startHub() {
       // Only now that the port is ours: a failed takeover must not overwrite the live hub's token.
       hubToken = crypto.randomBytes(32).toString('hex');
       try { writeTokenFile(hubToken); } catch (e) { log('could not write token file:', e.message); }
-      hubServer = srv; await restoreModel(); log(`hub listening on ${BASE}`); resolve();
+      hubServer = srv; await restoreModel(); await loadHubData(); log(`hub listening on ${BASE}`); resolve();
     });
   });
 }
@@ -399,14 +559,16 @@ function lockedMsg() {
 // (Claude Code in a terminal, Codex, any MCP client), fall back to parent process +
 // folder, which is stable across MCP restarts.
 //
-// Name shown in the app's "Send to" menu, first match wins:
+// Name shown in the app's session menu, first match wins:
 //   1. the Claude desktop app's own session title (Windows only, read-only, optional);
 //   2. the session_name the agent passed to show_model;
 //   3. the CAD_MARKUP_SESSION_NAME environment variable of the MCP server;
 //   4. the folder the client was started in.
 const HOST_ID = process.env.CLAUDE_CODE_HOST_SESSION_ID || '';
+// A session the app started (chat.mjs) passes its own id, so its tools act as that chat.
+const CHAT_ID = env('CHAT_ID') || '';
 const session = {
-  id: HOST_ID || crypto.createHash('sha1').update(`${process.ppid}|${process.cwd()}`).digest('hex').slice(0, 16),
+  id: CHAT_ID || HOST_ID || crypto.createHash('sha1').update(`${process.ppid}|${process.cwd()}`).digest('hex').slice(0, 16),
   cwd: process.cwd(),
   fallbackName: env('SESSION_NAME') || defaultName(process.cwd()),
   name: '',
@@ -418,7 +580,7 @@ function defaultName(cwd) {
 
 // The desktop app keeps each session's metadata (including the sidebar title) in
 // <LOCALAPPDATA>/Claude-Data/*/claude-code-sessions/<account>/<org>/<sessionId>.json.
-// Read the title from there so the "Send to" menu matches the app exactly and
+// Read the title from there so the session menu matches the app exactly and
 // follows renames. Purely optional: without CLAUDE_CODE_HOST_SESSION_ID and
 // LOCALAPPDATA (any other client or OS) this is skipped, and any failure falls back.
 let metaFile = null;
@@ -583,6 +745,8 @@ Typical loop:
 3. wait_for_markup to receive what they send. Tell the user first that you are waiting and they should press Send when ready. If it times out, ask them; call get_markup later when they say they sent something.
 4. Act on the markup in the CAD tool or the code that builds the model (Fusion: map points to faces e.g. with component.findBRepUsingPoint, coordinates in cm there: divide mm by 10). reply_in_app to post a short status into the app, then re-export and show_model again so they can check.
 
+The app's sidebar is a chat: the user may also just type to you there, with or without markup. They are looking at the app, not at this conversation, so answer what arrives from the app with reply_in_app (markdown is fine; a short progress line while you work helps), then call wait_for_markup again so you keep listening. Keep that loop going until the user says they are done or asks you to stop listening.
+
 Fusion export template (Python, run via the Fusion script tool; set OUT to a new empty folder).
 One STL per top-level component plus one per loose root body: fast even for big assemblies
 (per-body export of a 300-body PCB takes minutes and times the script tool out). Use per-body
@@ -617,6 +781,8 @@ Other CAD tools (export in mm, keep the model's own origin so coordinates match)
 - Anything else: the user can export STL/OBJ/GLB/3MF by hand, or drop files onto the app themselves.
 `.trim();
 
+const LISTEN_NOTE = 'The user is in the CAD Markup window: answer there with reply_in_app, then call wait_for_markup again to keep the conversation going.';
+
 const mcp = new McpServer({ name: 'cad-markup', version: '0.1.0' }, { instructions: INSTRUCTIONS });
 
 mcp.registerTool('show_model', {
@@ -644,6 +810,7 @@ mcp.registerTool('wait_for_markup', {
   description: 'Block until the user presses Send in CAD Markup with this session selected, then return their message, annotations (model coordinates in mm), sketchbook sheets (2D, mm) and screenshots. Returns immediately if something is already queued.',
   inputSchema: { timeout_seconds: z.number().int().min(10).max(3600).optional().describe('Default 600.') },
 }, async ({ timeout_seconds = 600 }, extra) => {
+  if (CHAT_ID) return { content: [{ type: 'text', text: 'This session runs inside the CAD Markup sidebar: the user\'s messages and markup arrive as your normal user messages, so there is nothing to wait for. Just answer.' }] };
   // Poll in short chunks so a hub takeover mid-wait is survived, and report
   // progress so the client's request timer doesn't expire while we wait.
   const deadline = Date.now() + timeout_seconds * 1000;
@@ -655,7 +822,7 @@ mcp.registerTool('wait_for_markup', {
     let r;
     try { r = await api(`/api/wait?session=${session.id}&timeout=${chunk}`, { timeoutMs: (chunk + 15) * 1000 }); }
     catch (e) { log('wait retry:', e.message); await new Promise(res => setTimeout(res, 1000)); continue; }
-    if (r.submission) return { content: await submissionContent(r.submission) };
+    if (r.submission) return { content: [...await submissionContent(r.submission), { type: 'text', text: LISTEN_NOTE }] };
     if (token !== undefined) {
       tick++;
       await extra.sendNotification({ method: 'notifications/progress', params: { progressToken: token, progress: tick, message: 'Waiting for the user to press Send in CAD Markup' } }).catch(() => {});
@@ -673,12 +840,13 @@ mcp.registerTool('get_markup', {
   if (!r.submission) return { content: [{ type: 'text', text: 'Nothing has been sent to this session from CAD Markup yet.' }] };
   const c = await submissionContent(r.submission, include_images);
   if (!r.fresh) c.unshift({ type: 'text', text: '(No new markup; this is the most recent one you already received.)' });
+  else if (!CHAT_ID) c.push({ type: 'text', text: LISTEN_NOTE });
   return { content: c };
 });
 
 mcp.registerTool('reply_in_app', {
   title: 'Post a message in CAD Markup',
-  description: 'Show a short message from Claude in the CAD Markup app\'s conversation panel (e.g. "Got it — adding a 2 mm fillet to #1 and #3; re-exporting").',
+  description: 'Say something to the user in the CAD Markup app\'s chat sidebar, where they are looking (markdown is fine). Use it to answer their messages from the app and for short progress updates (e.g. "Got it: adding a 2 mm fillet to #1 and #3, re-exporting").',
   inputSchema: { text: z.string().min(1) },
 }, async ({ text }) => {
   const r = await api('/api/reply', { method: 'POST', body: { sessionId: session.id, text } });
