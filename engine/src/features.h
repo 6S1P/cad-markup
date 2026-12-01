@@ -37,6 +37,12 @@ struct State {
   std::map<std::string, std::shared_ptr<const SketchData>> sketches;
   std::set<std::string> failed;        // features that failed
   std::set<std::string> suppressed;    // features that were skipped on purpose
+  // The solids each feature added or cut, so patterns and mirrors can repeat them.
+  struct Tool {
+    Shape shape;
+    std::string op;  // "add" or "cut"
+  };
+  std::map<std::string, std::vector<Tool>> tools;
 };
 
 // Runs one feature, updating `state`. Returns a warning ("" if none). Throws
