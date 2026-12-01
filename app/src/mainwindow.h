@@ -54,6 +54,7 @@ public:
   void openSheet(const QString& id);
   void newSheet();
   void showModel() { updateStage(true); }  // leaves a sheet for the 3D view
+  bool selectFeatureNumber(int n);         // the #n in the tree
 
 protected:
   void closeEvent(QCloseEvent* e) override;

@@ -852,6 +852,12 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
     // CAD_MARKUP_DEMO_SHEET: draw a sketch sheet with the Sketchbook tools, like a user.
     if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_SHEET")) {
       newSheet();
+      // CAD_MARKUP_DEMO_LINK=n: click the "#n" link in Claude's reply.
+      if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_LINK")) {
+        QString url = "cadfeature:" + qEnvironmentVariable("CAD_MARKUP_DEMO_LINK");
+        for (QLabel* l : chat_->findChildren<QLabel*>())
+          if (l->text().contains("(" + url + ")")) { emit l->linkActivated(url); break; }
+      }
       QApplication::processEvents();
       sheetView_->fit();
       auto at = [this](double x, double y, QEvent::Type t) {
@@ -890,6 +896,12 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
             QApplication::sendEvent(l, &e);
             break;
           }
+      // CAD_MARKUP_DEMO_LINK=n: click the "#n" link in Claude's reply.
+      if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_LINK")) {
+        QString url = "cadfeature:" + qEnvironmentVariable("CAD_MARKUP_DEMO_LINK");
+        for (QLabel* l : chat_->findChildren<QLabel*>())
+          if (l->text().contains("(" + url + ")")) { emit l->linkActivated(url); break; }
+      }
       QApplication::processEvents();
       // What the window really shows (the 3D view as drawn, not re-rendered offscreen),
       // captured even when other windows cover it.
@@ -930,6 +942,9 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       report["sheets"] = sheetCounts;
       report["sheetOpen"] = stageStack_->currentWidget() == sheetArea_;
       report["recalled"] = viewer_->recalledCount();
+      json selected = json::array();
+      for (const QString& id : tree_->selectedIds()) selected.push_back(id.toStdString());
+      report["selected"] = selected;
       if (BuildPtr b = model_->last()) {
         int errors = 0;
         for (const auto& f : b->features) errors += f.status == "error";
@@ -1299,4 +1314,19 @@ void MainWindow::updateUndo() {
   redoAct_->setEnabled(h.canRedo());
   undoAct_->setText(marking ? "Undo the last mark" : h.canUndo() ? "Undo " + QString::fromStdString(h.nextUndo()->label) : "Undo");
   redoAct_->setText(h.canRedo() ? "Redo " + QString::fromStdString(h.nextRedo()->label) : "Redo");
+}
+
+// A "#3" link in the chat: select that feature in the tree and highlight it on the model.
+bool MainWindow::selectFeatureNumber(int n) {
+  QString id = tree_->idOfNumber(n);
+  if (id.isEmpty()) {
+    hint_->setText(QString("There is no feature #%1 now (the tree has changed?)").arg(n));
+    return false;
+  }
+  showModel();
+  tree_->selectIds({id});
+  viewer_->highlightFeatures({id});
+  showProperties(id);
+  chat_->selectionChanged();
+  return true;
 }

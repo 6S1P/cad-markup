@@ -2,6 +2,8 @@
 
 #include <QAbstractTextDocumentLayout>
 #include <QApplication>
+#include <QDesktopServices>
+#include <QUrl>
 #include <QClipboard>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -20,6 +22,7 @@
 #include <QTimer>
 #include <QUuid>
 
+#include "featurelinks.h"
 #include "mainwindow.h"
 #include "markup.h"
 #include "relay.h"
@@ -398,10 +401,18 @@ QLabel* ChatPanel::bubble(const QString& sid, const QString& text, bool mine, co
   }
   auto* l = new QLabel(frame);
   l->setTextFormat(mine ? Qt::PlainText : Qt::MarkdownText);
-  l->setText(text);
+  l->setText(mine ? text : linkFeatureRefs(text));
   l->setWordWrap(true);
   l->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::LinksAccessibleByMouse);
-  l->setOpenExternalLinks(true);
+  // "#3" in Claude's text links to feature #3 in the tree; other links open in the browser.
+  connect(l, &QLabel::linkActivated, this, [this](const QString& url) {
+    if (int n = featureRefNumber(url)) win_->selectFeatureNumber(n);
+    else QDesktopServices::openUrl(QUrl(url));
+  });
+  connect(l, &QLabel::linkHovered, l, [l](const QString& url) {
+    int n = featureRefNumber(url);
+    l->setToolTip(n ? QString("Select feature #%1 in the tree and on the model").arg(n) : url);
+  });
   l->setVisible(!text.isEmpty() || !mine);
   v->addWidget(l);
   addRow(sid, frame, mine ? Qt::AlignRight : Qt::Alignment());
@@ -648,7 +659,7 @@ void ChatPanel::wire(ClaudeProcess* p) {
     Page& pg = page(p->id());
     if (!pg.live) { pg.liveText.clear(); pg.live = bubble(p->id(), "", false); }
     pg.liveText += t;
-    pg.live->setText(pg.liveText);
+    pg.live->setText(linkFeatureRefs(pg.liveText));
     scrollDown(p->id());
   });
   connect(p, &ClaudeProcess::text, this, [this, p](const QString& t) {
@@ -658,7 +669,7 @@ void ChatPanel::wire(ClaudeProcess* p) {
       needSignIn(p->id());
       return;
     }
-    if (pg.live) pg.live->setText(t);
+    if (pg.live) pg.live->setText(linkFeatureRefs(t));
     else bubble(p->id(), t, false);
     pg.live = nullptr;
   });

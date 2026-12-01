@@ -29,6 +29,7 @@ add_executable(cadmarkup WIN32
   src/claudeprocess.cpp
   src/sheet.cpp
   src/sketchbook.cpp
+  src/featurelinks.cpp
   app.qrc
   app.rc)
 target_include_directories(cadmarkup SYSTEM PRIVATE ${OpenCASCADE_INCLUDE_DIR})
@@ -47,7 +48,8 @@ if(CADMARKUP_TESTS)
   enable_testing()
   find_package(Qt6 REQUIRED COMPONENTS Test)
   find_package(doctest REQUIRED)
-  add_executable(test_markup tests/test_markup.cpp tests/test_sheet.cpp src/markup.cpp src/sheet.cpp)
+  add_executable(test_markup tests/test_markup.cpp tests/test_sheet.cpp tests/test_featurelinks.cpp
+    src/markup.cpp src/sheet.cpp src/featurelinks.cpp)
   target_include_directories(test_markup PRIVATE src)
   target_link_libraries(test_markup PRIVATE Qt6::Core Qt6::Test doctest::doctest)
   add_test(NAME markup COMMAND test_markup)
