@@ -45,7 +45,8 @@ int main(int argc, char** argv) {
   QTemporaryDir tmp;
   struct Run { QString file, theme; };
   const QList<Run> runs = {{"bracket.cad.json", "--light"}, {"bracket.cad.json", "--dark"},
-                           {"enclosure.cad.json", "--light"}, {"knob.cad.json", "--dark"}};
+                           {"enclosure.cad.json", "--light"}, {"knob.cad.json", "--dark"},
+                           {"flange.cad.json", "--light"}};
   for (const Run& r : runs) {
     QString tag = r.file.section('.', 0, 0) + "-" + r.theme.mid(2);
     QString base = tmp.filePath(tag);

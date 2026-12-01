@@ -12,20 +12,33 @@ namespace cad {
 
 const std::vector<std::string>& knownFeatureTypes() {
   static const std::vector<std::string> types = {"sketch", "extrude", "revolve", "fillet",
-                                                 "chamfer", "shell", "hole", "import"};
+                                                 "chamfer", "shell", "hole", "import",
+                                                 "linear_pattern", "circular_pattern", "mirror"};
   return types;
 }
 
 namespace {
 
+// "sketch": "s1", "feature": "base" (in selectors) and "features": ["h1", "boss"] (patterns).
+bool addRef(const std::string& key, const json& v, std::vector<std::string>& out) {
+  if ((key == "sketch" || key == "feature") && v.is_string()) {
+    out.push_back(v.get<std::string>());
+    return true;
+  }
+  if (key == "features" && (v.is_string() || (v.is_array() && !v.empty() && v[0].is_string()))) {
+    if (v.is_string()) out.push_back(v.get<std::string>());
+    else
+      for (const auto& e : v)
+        if (e.is_string()) out.push_back(e.get<std::string>());
+    return true;
+  }
+  return false;
+}
+
 void collectRefs(const json& v, const std::string& key, std::vector<std::string>& out) {
   if (v.is_object()) {
     for (auto it = v.begin(); it != v.end(); ++it) {
-      if ((it.key() == "sketch" || it.key() == "feature") && it.value().is_string()) {
-        out.push_back(it.value().get<std::string>());
-      } else {
-        collectRefs(it.value(), it.key(), out);
-      }
+      if (!addRef(it.key(), it.value(), out)) collectRefs(it.value(), it.key(), out);
     }
   } else if (v.is_array()) {
     for (const auto& e : v) collectRefs(e, key, out);
@@ -38,11 +51,7 @@ std::vector<std::string> featureRefs(const json& data) {
   std::vector<std::string> out;
   for (auto it = data.begin(); it != data.end(); ++it) {
     if (it.key() == "id" || it.key() == "type" || it.key() == "name") continue;
-    if ((it.key() == "sketch" || it.key() == "feature") && it.value().is_string()) {
-      out.push_back(it.value().get<std::string>());
-    } else {
-      collectRefs(it.value(), it.key(), out);
-    }
+    if (!addRef(it.key(), it.value(), out)) collectRefs(it.value(), it.key(), out);
   }
   return out;
 }
