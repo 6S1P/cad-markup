@@ -264,6 +264,13 @@ int FeatureTree::numberOf(const QString& id) const {
   return 0;
 }
 
+QString FeatureTree::idOfNumber(int n) const {
+  for (int i = 0; i < topLevelItemCount(); ++i)
+    if (topLevelItem(i)->data(0, KindRole).toString() == "feature" && topLevelItem(i)->data(0, NumRole).toInt() == n)
+      return topLevelItem(i)->data(0, IdRole).toString();
+  return {};
+}
+
 void FeatureTree::selectIds(const QStringList& ids) {
   refreshing_ = true;
   clearSelection();

@@ -29,6 +29,7 @@ public:
   void selectIds(const QStringList& ids);
   QStringList selectedIds() const;
   int numberOf(const QString& featureId) const;  // the #number shown in the tree (0 = none)
+  QString idOfNumber(int number) const;          // the feature shown as #number (empty = none)
 
 signals:
   void selectionIds(const QStringList& ids);

@@ -18,6 +18,9 @@ request plus a selection ("make this 10 mm") should give a clean, manufacturable
   a sensible thickness and plane if the sheet doesn't say, and mention it.
 - **Keep replies short.** Say what changed and the assumptions. The app shows the exact edits
   in a change card; don't repeat them line by line.
+- **Name features by their tree number**: "#3" or "feature #3" (the numbers in cad_read
+  summary). The app turns them into links that select the feature. Say "pin #1" / "mark #2"
+  for the user's marks, so they are not mistaken for features.
 
 ## Tree order
 base → bosses / cuts → holes → (patterns) → shell → fillets and chamfers last.
