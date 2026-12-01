@@ -2,6 +2,7 @@
 
 #include <QLabel>
 #include <QMainWindow>
+#include <QPointer>
 #include <QSet>
 #include <QTimer>
 
@@ -13,8 +14,14 @@ class PropertyPanel;
 class ParamsPanel;
 class ChatPanel;
 class Relay;
+class Markup;
 class QMenu;
 class QAction;
+class QAbstractButton;
+class QStackedWidget;
+class QToolButton;
+class QTabWidget;
+class QSplitter;
 
 class MainWindow : public QMainWindow {
   Q_OBJECT
@@ -27,23 +34,41 @@ public:
   QString edit(const std::vector<cad::json>& ops, const QString& label, const QString& group = {});
   AppModel* model() { return model_; }
   Viewer* viewer() { return viewer_; }
+  Markup* markup() { return markup_; }
   // What the user has selected, as text for the AI ("face 4 (plane +z) of Base plate").
   QString selectionContext() const;
   cad::json selectionJson() const;
+  // "feature #3 "Upright wall" [wall]" or "mesh "bracket.stl" [mesh1]".
+  QString ownerLabel(const QString& id) const;
   // Marks the features one AI turn changed (badges + a short color flash).
   void showAiChange(const cad::Change& change, BuildPtr before);
   // The whole window as an image (the 3D view rendered offscreen into it).
   QImage screenshot();
+  // Just the 3D view, with the marks on it, at the size it has on screen.
+  QImage viewShot();
+  // For docs and checks: optionally draw a few marks like a user, save the window, quit.
+  void runShot(const QString& path, bool demoMarks);
 
 protected:
   void closeEvent(QCloseEvent* e) override;
+  void dragEnterEvent(QDragEnterEvent* e) override;
+  void dropEvent(QDropEvent* e) override;
 
 private:
   void buildUi();
-  void buildMenus();
+  QWidget* buildTopBar();
+  QWidget* buildLeftPanel();
+  QWidget* buildStage();
+  QWidget* buildWelcome();
+  void buildMenu(QMenu* menu);
   void applyTheme(bool dark);
+  QToolButton* iconButton(const QString& icon, const QString& tip, QWidget* parent);
+  void refreshIcons();
   void newFile();
+  void startPlate();
   void open();
+  void importModel();
+  bool importPath(const QString& path);
   bool save();
   bool saveAs();
   bool saveTo(const QString& path);
@@ -53,22 +78,44 @@ private:
   void refreshRecent();
   void updateTitle();
   void onRebuilt(BuildPtr r);
+  void syncMeshes();
+  void updateStage();
   void showProperties(const QString& id);
+  void setTool(const QString& tool);
   void autosave();
   QString autosavePath() const;
 
   AppModel* model_;
+  Markup* markup_;
   Viewer* viewer_;
   FeatureTree* tree_;
   PropertyPanel* props_;
   ParamsPanel* params_;
   ChatPanel* chat_;
   Relay* relay_;
+  QSplitter* split_;
+  QStackedWidget* stageStack_;
+  QWidget* welcome_;
+  QWidget* viewArea_;
+  QTabWidget* details_;
+  QLabel* docTitle_ = nullptr;
+  QLabel* docSub_ = nullptr;
+  QLabel* treeCount_;
   QLabel* status_;
+  QLabel* hint_;
   QLabel* busy_;
-  QMenu* recentMenu_;
+  QWidget* recentBox_ = nullptr;
+  QMenu* recentMenu_ = nullptr;
   QAction* undoAct_;
   QAction* redoAct_;
+  QAction* xrayAct_;
+  QAction* sectionAct_;
+  QAction* edgesAct_;
+  QAction* detailsAct_;
+  QAction* darkAct_;
+  QMap<QString, QToolButton*> toolButtons_;
+  QMap<QString, QToolButton*> intentButtons_;
+  QList<QPair<QPointer<QAbstractButton>, QString>> icons_;  // buttons to re-color on a theme change
   QTimer autosaveTimer_;
   QSet<QString> aiChanged_;
   struct Flash { QStringList added, modified; BuildPtr before; bool pending = false; } flash_;

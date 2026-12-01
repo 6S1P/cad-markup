@@ -2,9 +2,14 @@
 // app starts with your Claude login, or one you connected from Claude), and that session
 // changes the model through the app's CAD tools. Each AI turn's edits show as a change
 // card whose lines can be clicked (select) or undone one by one.
+//
+// The composer at the bottom lists the user's marks on the model (numbered like the
+// badges in the view), each with its own note field; Send sends the message, the marks
+// and a screenshot of the view with the marks on it.
 #pragma once
 
 #include <QComboBox>
+#include <QFrame>
 #include <QLabel>
 #include <QMap>
 #include <QPlainTextEdit>
@@ -13,21 +18,26 @@
 #include <QScrollArea>
 #include <QSet>
 #include <QStackedWidget>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include "claudeprocess.h"
 
 class MainWindow;
 class Relay;
+class Markup;
 
 class ChatPanel : public QWidget {
   Q_OBJECT
 public:
-  ChatPanel(MainWindow* win, Relay* relay);
+  ChatPanel(MainWindow* win, Relay* relay, Markup* markup);
   void selectionChanged();
   void setDark(bool dark);
   void showConnectHelp();
   void shutdown();
+  void focusInput();
+  void focusMarkNote(int uid);
+  void sendText(const QString& text);  // as if typed and sent (screenshot runs)
 
 protected:
   bool eventFilter(QObject* o, QEvent* e) override;
@@ -36,37 +46,64 @@ private:
   struct Page {
     QScrollArea* scroll = nullptr;
     QVBoxLayout* list = nullptr;
+    QWidget* empty = nullptr;         // shown until the first message
     QLabel* live = nullptr;           // reply streaming in
     QString liveText;
     QMap<QString, QWidget*> cards;    // AI turn group -> change card
   };
+  struct Sent {
+    QString text;
+    QList<QImage> images;
+  };
   Page& page(const QString& sessionId);
-  QLabel* bubble(const QString& sessionId, const QString& text, bool mine);
+  QWidget* makeEmptyState();
+  void addRow(const QString& sid, QWidget* w, Qt::Alignment align = {});
+  QLabel* bubble(const QString& sessionId, const QString& text, bool mine, const QImage& shot = {}, const QStringList& marks = {});
   void addStep(const QString& sessionId, const QString& text, bool error = false);
   void addNote(const QString& sessionId, const QString& text);
   void updateCard(const QString& sessionId, const QString& group);
   void scrollDown(const QString& sessionId);
   void send();
+  void deliver(const QString& sid, const Sent& msg);
   ClaudeProcess* newAppSession(const QString& name = {});
   ClaudeProcess* app(const QString& id) const;
+  void wire(ClaudeProcess* p);
   void refreshSessions();
   void saveAppSessions();
   QString current() const;
   QString systemPrompt() const;
-  QString contextFor(const QString& text) const;
+  void rebuildMarks();
+  void updateComposer();
+  void fitInput();
+  // Sign-in.
+  bool isAuthError(const QString& text) const;
+  void needSignIn(const QString& sid);
+  void refreshSignInCards();
 
   MainWindow* win_;
   Relay* relay_;
+  Markup* markup_;
   QComboBox* sessions_;
-  QPushButton* newBtn_;
+  QToolButton* newBtn_;
   QLabel* status_;
+  QLabel* statusDot_;
   QStackedWidget* pages_;
   QMap<QString, Page> pageMap_;
+  QFrame* composer_;
+  QWidget* marksBox_;
+  QVBoxLayout* marksLay_;
+  QMap<int, QWidget*> markRows_;
   QLabel* selection_;
   QPlainTextEdit* input_;
-  QPushButton* sendBtn_;
-  QPushButton* stopBtn_;
+  QLabel* hint_;
+  QToolButton* sendBtn_;
+  QToolButton* stopBtn_;
   QList<ClaudeProcess*> apps_;
   QSet<ClaudeProcess*> wired_;
+  QMap<QString, Sent> lastSent_;     // per session: what was sent last (resent after a sign-in)
+  QMap<QString, Sent> retry_;        // sessions waiting for a sign-in
+  ClaudeSignIn* signIn_;
+  QString signInError_;
+  QList<QPointer<QFrame>> signInCards_;
   bool dark_ = false;
 };

@@ -1,5 +1,6 @@
 #include "claudeprocess.h"
 
+#include <QBuffer>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -53,6 +54,17 @@ QString ClaudeProcess::findClaude() {
   return shim;
 }
 
+// If the app itself was started from inside a Claude Code session, don't hand that
+// session's private wiring (host auth, ids) to this one.
+QProcessEnvironment ClaudeProcess::cleanEnvironment() {
+  QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+  bool hosted = env.contains("CLAUDECODE") || env.contains("CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH");
+  static const QRegularExpression strip("^(CLAUDECODE$|CLAUDE_CODE_|CLAUDE_AGENT_SDK_|CLAUDE_PID$|CLAUDE_EFFORT$|CLAUDE_PREVIEW_)");
+  for (const QString& k : env.keys()) if (strip.match(k).hasMatch()) env.remove(k);
+  if (hosted) env.remove("ANTHROPIC_BASE_URL");
+  return env;
+}
+
 bool ClaudeProcess::start() {
   if (running()) return true;
   QString exe = findClaude();
@@ -70,16 +82,8 @@ bool ClaudeProcess::start() {
   args << (started_ ? "--resume" : "--session-id") << id_;
   if (!systemPrompt_.isEmpty()) args << "--append-system-prompt" << systemPrompt_;
 
-  // If the app itself was started from inside a Claude Code session, don't hand that
-  // session's private wiring (host auth, ids) to this one.
-  QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-  bool hosted = env.contains("CLAUDECODE") || env.contains("CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH");
-  static const QRegularExpression strip("^(CLAUDECODE$|CLAUDE_CODE_|CLAUDE_AGENT_SDK_|CLAUDE_PID$|CLAUDE_EFFORT$|CLAUDE_PREVIEW_)");
-  for (const QString& k : env.keys()) if (strip.match(k).hasMatch()) env.remove(k);
-  if (hosted) env.remove("ANTHROPIC_BASE_URL");
-
   proc_ = new QProcess(this);
-  proc_->setProcessEnvironment(env);
+  proc_->setProcessEnvironment(cleanEnvironment());
   proc_->setWorkingDirectory(cwd_);
   QStringList pre;
   if (exe.endsWith(".mjs") || exe.endsWith(".js")) { pre << exe; exe = "node"; }  // test stand-in
@@ -112,10 +116,17 @@ void ClaudeProcess::write(const QJsonObject& o) {
   if (proc_) proc_->write(QJsonDocument(o).toJson(QJsonDocument::Compact) + "\n");
 }
 
-void ClaudeProcess::send(const QString& text) {
+void ClaudeProcess::send(const QString& text, const QList<QImage>& images) {
   if (!start()) return;
   setBusy(true);
   QJsonArray content{QJsonObject{{"type", "text"}, {"text", text}}};
+  for (const QImage& img : images) {
+    QByteArray png;
+    QBuffer buf(&png);
+    buf.open(QIODevice::WriteOnly);
+    img.save(&buf, "PNG");
+    content.append(QJsonObject{{"type", "image"}, {"source", QJsonObject{{"type", "base64"}, {"media_type", "image/png"}, {"data", QString::fromLatin1(png.toBase64())}}}});
+  }
   write({{"type", "user"}, {"message", QJsonObject{{"role", "user"}, {"content", content}}}});
 }
 
@@ -176,4 +187,53 @@ void ClaudeProcess::onLine(const QByteArray& line) {
   } else if (type == "result") {
     setBusy(false);
   }
+}
+
+// ── Sign-in ──────────────────────────────────────────────────────────────────────
+
+void ClaudeSignIn::start() {
+  if (running()) return;
+  QString exe = ClaudeProcess::findClaude();
+  if (exe.isEmpty()) { emit finished(false, "Claude Code was not found on this computer."); return; }
+  url_.clear();
+  out_.clear();
+  cancelled_ = false;
+  proc_ = new QProcess(this);
+  proc_->setProcessEnvironment(ClaudeProcess::cleanEnvironment());
+  proc_->setProcessChannelMode(QProcess::MergedChannels);
+  QStringList pre;
+  if (exe.endsWith(".mjs") || exe.endsWith(".js")) { pre << exe; exe = "node"; }  // test stand-in
+  connect(proc_, &QProcess::readyRead, this, [this]() {
+    out_ = (out_ + QString::fromUtf8(proc_->readAll())).right(4000);
+    static const QRegularExpression urlRe(R"(https://\S+)");
+    auto m = urlRe.match(out_);
+    if (m.hasMatch() && m.captured(0) != url_) { url_ = m.captured(0); emit changed(); }
+  });
+  connect(proc_, &QProcess::finished, this, [this](int code, QProcess::ExitStatus) {
+    proc_->deleteLater();
+    proc_ = nullptr;
+    QString err;
+    if (code != 0 && !cancelled_) {
+      QStringList lines;
+      for (QString l : out_.split('\n')) {
+        l = l.trimmed();
+        if (!l.isEmpty() && !l.contains("http") && !l.contains("Paste code", Qt::CaseInsensitive)) lines << l;
+      }
+      err = lines.isEmpty() ? QString("Sign-in did not finish (exit %1).").arg(code) : lines.mid(std::max<qsizetype>(0, lines.size() - 2)).join(' ');
+    }
+    emit changed();
+    emit finished(code == 0, cancelled_ ? QString() : err);
+  });
+  proc_->start(exe, pre + QStringList{"auth", "login"});
+  emit changed();
+}
+
+void ClaudeSignIn::submitCode(const QString& code) {
+  if (running()) proc_->write(code.trimmed().toUtf8() + "\n");
+}
+
+void ClaudeSignIn::cancel() {
+  if (!running()) return;
+  cancelled_ = true;
+  proc_->kill();
 }

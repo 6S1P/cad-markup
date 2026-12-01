@@ -12,6 +12,7 @@
 #include <QHttpServer>
 #include <QObject>
 #include <QPromise>
+#include <QImage>
 #include <QTimer>
 #include <map>
 #include <memory>
@@ -57,6 +58,7 @@ public:
   static cad::json toolList();
   QString summary() const;   // compact model summary for the AI
   static QString playbook();
+  static QString pngBase64(const QImage& img);
 
 signals:
   void sessionsChanged();

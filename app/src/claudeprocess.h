@@ -8,7 +8,9 @@
 
 #include <QJsonObject>
 #include <QObject>
+#include <QImage>
 #include <QProcess>
+#include <QProcessEnvironment>
 
 class ClaudeProcess : public QObject {
   Q_OBJECT
@@ -26,11 +28,14 @@ public:
 
   // mcpUrl/token: the relay; systemPrompt: appended to Claude Code's own.
   void configure(const QString& mcpUrl, const QString& token, const QString& systemPrompt);
-  void send(const QString& text);
+  // text plus optional images (PNG screenshots of the markup).
+  void send(const QString& text, const QList<QImage>& images = {});
   void interrupt();
   void close();
 
   static QString findClaude();
+  // The environment for Claude Code, minus any host session's private wiring.
+  static QProcessEnvironment cleanEnvironment();
 
 signals:
   void delta(const QString& text);
@@ -54,4 +59,27 @@ private:
   QByteArray buf_;
   QString stderr_;
   bool busy_ = false, closing_ = false;
+};
+
+// Signs in to Claude Code without a terminal: runs `claude auth login`, which opens the
+// browser. It usually finishes by itself; if the sign-in page shows a code instead, the
+// app passes it in with submitCode().
+class ClaudeSignIn : public QObject {
+  Q_OBJECT
+public:
+  using QObject::QObject;
+  bool running() const { return proc_ && proc_->state() != QProcess::NotRunning; }
+  QString url() const { return url_; }
+  void start();
+  void submitCode(const QString& code);
+  void cancel();
+
+signals:
+  void changed();                              // running / url changed
+  void finished(bool ok, const QString& error);
+
+private:
+  QProcess* proc_ = nullptr;
+  QString url_, out_;
+  bool cancelled_ = false;
 };
