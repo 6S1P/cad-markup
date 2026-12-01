@@ -949,6 +949,7 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       report["sheets"] = sheetCounts;
       report["sheetOpen"] = stageStack_->currentWidget() == sheetArea_;
       report["recalled"] = viewer_->recalledCount();
+      report["chatStatus"] = chat_->statusText().toStdString();
       json selected = json::array();
       for (const QString& id : tree_->selectedIds()) selected.push_back(id.toStdString());
       report["selected"] = selected;

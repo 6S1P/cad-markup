@@ -17,10 +17,14 @@ The app doesn't call a model API. It serves its engine as MCP tools on
 `http://127.0.0.1:4330/mcp` (token required; details in `~/.cad-markup/desktop.json`).
 Claude Code sessions use those tools; what you type in the sidebar goes to them.
 
-- **+ New** starts a Claude Code session for you (`claude -p`, your own Claude login). Its
-  only tools are the CAD tools. It's a normal saved session: **⋯** shows the
-  `claude --resume <id>` command to continue it in a terminal. If Claude Code isn't
-  logged in yet, run `claude` once and type `/login`.
+- **+ New** starts a Claude Code session for you (`claude -p`, your own Claude login), with
+  the model you pick: Opus (best, slower), Sonnet (balanced), Haiku (fastest) or your Claude
+  Code default; the last pick is the default for new chats. Its only tools are the CAD tools.
+  Claude Code starts as soon as a chat is opened (or you start typing into an empty one), so
+  the first message doesn't wait for it. **⋯** changes the chat's model (it resumes the same
+  conversation) and shows the `claude --resume <id>` command to continue it in a terminal.
+  While Claude works, the line under the header says what it is doing and to which feature
+  ("Editing #4 "Upright wall"… 6 s · Sonnet"), and each tool call leaves a step in the chat.
 - **A session you already have:** if it has the CAD Markup MCP server (`server.mjs`), it
   already has the `cad_*` tools while the app is open. Say *"listen to the CAD app"* in it,
   and it shows up in the sidebar.
