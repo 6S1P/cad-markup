@@ -1,3 +1,6 @@
+#ifdef _WIN32
+#include <windows.h>  // PrintWindow, for screenshot runs
+#endif
 #include "mainwindow.h"
 
 #include <QActionGroup>
@@ -18,6 +21,8 @@
 #include <cmath>
 #include <QPainter>
 #include <QPushButton>
+#include <QRegularExpression>
+#include <QScreen>
 #include <QSettings>
 #include <QSplitter>
 #include <QStackedWidget>
@@ -738,7 +743,14 @@ QImage MainWindow::viewShot() {
 }
 
 void MainWindow::runShot(const QString& path, bool demoMarks) {
-  QTimer::singleShot(2500, this, [this, path, demoMarks]() {
+  // --demo on an empty part: the part appears while the welcome screen is up (as when
+  // Claude builds the first features), then the marks are drawn on it.
+  int start = 2500;
+  if (demoMarks && model_->doc().value("features", json::array()).empty() && model_->path().isEmpty()) {
+    QTimer::singleShot(1500, this, [this]() { if (stageStack_->currentWidget() == welcome_) startPlate(); });
+    start = 3500;
+  }
+  QTimer::singleShot(start, this, [this, path, demoMarks]() {
     auto mouse = [this](QEvent::Type t, QPointF at, Qt::MouseButton b, Qt::MouseButtons held) {
       QMouseEvent e(t, at, viewer_->mapToGlobal(at), b, held, Qt::NoModifier);
       QApplication::sendEvent(viewer_, &e);
@@ -783,7 +795,26 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       wait = 5000;
     }
     QTimer::singleShot(wait, this, [this, path]() {
-      screenshot().save(path);
+      // What the window really shows (the 3D view as drawn, not re-rendered offscreen),
+      // captured even when other windows cover it.
+      QString screenPath = path;
+      screenPath.replace(QRegularExpression(R"(\.png$)", QRegularExpression::CaseInsensitiveOption), "");
+#ifdef _WIN32
+      HWND hwnd = (HWND)winId();
+      RECT rc;
+      GetWindowRect(hwnd, &rc);
+      HDC screenDc = GetDC(nullptr);
+      HDC dc = CreateCompatibleDC(screenDc);
+      HBITMAP bmp = CreateCompatibleBitmap(screenDc, rc.right - rc.left, rc.bottom - rc.top);
+      HGDIOBJ old = SelectObject(dc, bmp);
+      PrintWindow(hwnd, dc, 2 /* PW_RENDERFULLCONTENT */);
+      SelectObject(dc, old);
+      QImage::fromHBITMAP(bmp).save(screenPath + "-screen.png");
+      DeleteObject(bmp);
+      DeleteDC(dc);
+      ReleaseDC(nullptr, screenDc);
+#endif
+      screenshot().save(path);  // after: rendering offscreen must not disturb the view
       model_->markSaved();  // a screenshot run never asks to save
       close();
     });
