@@ -55,6 +55,7 @@ export PATH=/c/msys64/ucrt64/bin:$PATH
 cmake -S engine -B engine/build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build engine/build
 ctest --test-dir engine/build --output-on-failure
 cmake -S app -B app/build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build app/build
+ctest --test-dir app/build --output-on-failure
 app/build/cadmarkup.exe engine/examples/bracket.cad.json
 ```
 
