@@ -1,0 +1,144 @@
+#include "appmodel.h"
+
+#include <QFutureWatcher>
+#include <QPromise>
+
+bool BuildResult::ok() const {
+  if (!error.isEmpty()) return false;
+  for (const auto& f : features) {
+    if (f.status == "error") return false;
+  }
+  return true;
+}
+
+const cad::FeatureStatus* BuildResult::status(const std::string& id) const {
+  for (const auto& f : features) {
+    if (f.id == id) return &f;
+  }
+  return nullptr;
+}
+
+struct AppModel::Waiter {
+  quint64 version;
+  QPromise<BuildPtr> promise;
+};
+
+AppModel::AppModel(QObject* parent) : QObject(parent) {
+  qRegisterMetaType<BuildPtr>();
+  pool_.setMaxThreadCount(1);
+  pool_.setExpiryTimeout(-1);  // keep the one kernel thread alive
+  kernel_ = cad::makeOcctKernel();
+  engine_ = std::make_unique<cad::Engine>(*kernel_);
+}
+
+AppModel::~AppModel() { pool_.waitForDone(); }
+
+const cad::Change& AppModel::apply(const std::vector<cad::json>& ops, const QString& label, const QString& group) {
+  const cad::Change& c = history_.apply(ops, label.toStdString(), group.toStdString());
+  changed(label);
+  return c;
+}
+
+void AppModel::undo() {
+  if (!history_.canUndo()) return;
+  QString label = QString::fromStdString(history_.nextUndo()->label);
+  try { history_.undo(); } catch (const cad::DocError&) { return; }
+  changed("Undo " + label);
+}
+
+void AppModel::redo() {
+  if (!history_.canRedo()) return;
+  QString label = QString::fromStdString(history_.nextRedo()->label);
+  try { history_.redo(); } catch (const cad::DocError&) { return; }
+  changed("Redo " + label);
+}
+
+void AppModel::revertOne(const cad::Change& change, size_t opIndex) {
+  cad::Change copy = change;  // `change` may live in the history we are about to modify
+  history_.revertOne(copy, opIndex);
+  changed("Undo one change");
+}
+
+void AppModel::load(cad::json doc, const QString& path) {
+  history_.reset(std::move(doc));
+  path_ = path;
+  dirty_ = false;
+  changed("Open");
+  dirty_ = false;
+  emit dirtyChanged(false);
+}
+
+void AppModel::changed(const QString& label) {
+  ++version_;
+  if (!dirty_ && label != "Open") { dirty_ = true; emit dirtyChanged(true); }
+  emit docChanged(label);
+  emit historyChanged();
+  scheduleRebuild();
+}
+
+void AppModel::scheduleRebuild() {
+  if (busy_) { again_ = true; return; }
+  busy_ = true;
+  emit busyChanged(true);
+  cad::json doc = history_.doc();
+  quint64 v = version_;
+  cad::Engine* engine = engine_.get();
+  cad::Kernel* kernel = kernel_.get();
+  auto* watcher = new QFutureWatcher<BuildPtr>(this);
+  connect(watcher, &QFutureWatcher<BuildPtr>::finished, this, [this, watcher]() {
+    BuildPtr r = watcher->result();
+    watcher->deleteLater();
+    last_ = r;
+    busy_ = false;
+    emit rebuilt(r);
+    for (auto it = waiters_.begin(); it != waiters_.end();) {
+      if ((*it)->version <= r->version) {
+        (*it)->promise.addResult(r);
+        (*it)->promise.finish();
+        it = waiters_.erase(it);
+      } else {
+        ++it;
+      }
+    }
+    if (again_) { again_ = false; scheduleRebuild(); }
+    else emit busyChanged(false);
+  });
+  watcher->setFuture(QtConcurrent::run(&pool_, [doc, v, engine, kernel]() -> BuildPtr {
+    auto r = std::make_shared<BuildResult>();
+    r->version = v;
+    try {
+      cad::Document d = cad::parseDocument(doc.dump());
+      cad::RebuildResult rr = engine->rebuild(d);
+      r->body = rr.body;
+      r->faceOwner = rr.faceOwner;
+      r->features = rr.features;
+      r->params = rr.parameters;
+      r->rebuilt = rr.rebuilt;
+      r->reused = rr.reused;
+      r->ms = rr.ms;
+      if (r->body) {
+        // Fill the shape's face/edge caches here, so the UI thread only reads them.
+        r->faceCount = int(kernel->faces(r->body).size());
+        kernel->edges(r->body);
+        r->volume = kernel->volume(r->body);
+        r->bbox = kernel->bounds(r->body);
+      }
+    } catch (const std::exception& e) {
+      r->error = QString::fromStdString(e.what());
+    } catch (...) {
+      r->error = "unexpected engine failure";
+    }
+    return r;
+  }));
+}
+
+QFuture<BuildPtr> AppModel::built() {
+  if (!busy_ && last_ && last_->version >= version_) return QtFuture::makeReadyValueFuture(last_);
+  auto w = std::make_shared<Waiter>();
+  w->version = version_;
+  w->promise.start();
+  QFuture<BuildPtr> f = w->promise.future();
+  waiters_.push_back(w);
+  if (!busy_) scheduleRebuild();
+  return f;
+}

@@ -1,0 +1,179 @@
+#include "claudeprocess.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QProcessEnvironment>
+#include <QRegularExpression>
+#include <QStandardPaths>
+#include <QUuid>
+
+ClaudeProcess::ClaudeProcess(QString id, QString name, QString cwd, bool started, QObject* parent)
+    : QObject(parent), id_(std::move(id)), name_(std::move(name)), cwd_(std::move(cwd)), started_(started) {}
+
+ClaudeProcess::~ClaudeProcess() {
+  if (proc_) {
+    proc_->disconnect(this);
+    proc_->closeWriteChannel();
+    if (!proc_->waitForFinished(1500)) proc_->kill();
+  }
+}
+
+QString ClaudeProcess::resumeCommand() const { return QString("cd \"%1\"; claude --resume %2").arg(QDir::toNativeSeparators(cwd_), id_); }
+
+void ClaudeProcess::configure(const QString& mcpUrl, const QString& token, const QString& systemPrompt) {
+  mcpUrl_ = mcpUrl;
+  token_ = token;
+  systemPrompt_ = systemPrompt;
+}
+
+// The npm install puts a claude.cmd shim on PATH that QProcess won't run directly; find
+// the real claude.exe behind it (or the native installer's ~/.local/bin/claude.exe).
+QString ClaudeProcess::findClaude() {
+  QString env = qEnvironmentVariable("CAD_MARKUP_CLAUDE");
+  if (!env.isEmpty()) return env;
+  QString native = QDir::homePath() + "/.local/bin/claude.exe";
+  if (QFile::exists(native)) return native;
+  QString exe = QStandardPaths::findExecutable("claude.exe");
+  if (!exe.isEmpty()) return exe;
+  QString shim = QStandardPaths::findExecutable("claude.cmd");
+  if (shim.isEmpty()) shim = QStandardPaths::findExecutable("claude");
+  if (shim.endsWith(".cmd", Qt::CaseInsensitive)) {
+    QFile f(shim);
+    if (f.open(QIODevice::ReadOnly)) {
+      auto m = QRegularExpression(R"re("%dp0%\\([^"]+\.exe)")re").match(QString::fromUtf8(f.readAll()));
+      if (m.hasMatch()) {
+        QString target = QFileInfo(shim).absolutePath() + "/" + m.captured(1);
+        if (QFile::exists(target)) return target;
+      }
+    }
+  }
+  return shim;
+}
+
+bool ClaudeProcess::start() {
+  if (running()) return true;
+  QString exe = findClaude();
+  if (exe.isEmpty()) {
+    emit error("Claude Code was not found. Install it (npm install -g @anthropic-ai/claude-code), run `claude` once and /login.");
+    return false;
+  }
+  QJsonObject server{{"type", "http"}, {"url", mcpUrl_}, {"headers", QJsonObject{{"Authorization", "Bearer " + token_}}}};
+  QJsonObject mcp{{"mcpServers", QJsonObject{{"cad", server}}}};
+  QStringList args = {"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                      "--include-partial-messages", "--name", name_,
+                      // Only the CAD tools: Claude Code's own shell/file/web tools are off.
+                      "--tools", "", "--strict-mcp-config", "--mcp-config", QString::fromUtf8(QJsonDocument(mcp).toJson(QJsonDocument::Compact)),
+                      "--allowedTools", "mcp__cad__*", "--permission-prompt-tool", "stdio"};
+  args << (started_ ? "--resume" : "--session-id") << id_;
+  if (!systemPrompt_.isEmpty()) args << "--append-system-prompt" << systemPrompt_;
+
+  // If the app itself was started from inside a Claude Code session, don't hand that
+  // session's private wiring (host auth, ids) to this one.
+  QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+  bool hosted = env.contains("CLAUDECODE") || env.contains("CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH");
+  static const QRegularExpression strip("^(CLAUDECODE$|CLAUDE_CODE_|CLAUDE_AGENT_SDK_|CLAUDE_PID$|CLAUDE_EFFORT$|CLAUDE_PREVIEW_)");
+  for (const QString& k : env.keys()) if (strip.match(k).hasMatch()) env.remove(k);
+  if (hosted) env.remove("ANTHROPIC_BASE_URL");
+
+  proc_ = new QProcess(this);
+  proc_->setProcessEnvironment(env);
+  proc_->setWorkingDirectory(cwd_);
+  QStringList pre;
+  if (exe.endsWith(".mjs") || exe.endsWith(".js")) { pre << exe; exe = "node"; }  // test stand-in
+  connect(proc_, &QProcess::readyReadStandardOutput, this, [this]() {
+    buf_ += proc_->readAllStandardOutput();
+    int i;
+    while ((i = buf_.indexOf('\n')) >= 0) {
+      QByteArray line = buf_.left(i).trimmed();
+      buf_.remove(0, i + 1);
+      if (!line.isEmpty()) onLine(line);
+    }
+  });
+  connect(proc_, &QProcess::readyReadStandardError, this, [this]() { stderr_ = (stderr_ + QString::fromUtf8(proc_->readAllStandardError())).right(3000); });
+  connect(proc_, &QProcess::finished, this, [this](int code) {
+    bool was = busy_;
+    proc_->deleteLater();
+    proc_ = nullptr;
+    setBusy(false);
+    if (was && !closing_) emit error(QString("Claude Code stopped (exit %1). %2").arg(code).arg(stderr_.trimmed().right(300)));
+    closing_ = false;
+  });
+  connect(proc_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) {
+    if (e == QProcess::FailedToStart) { emit error("Could not start Claude Code: " + proc_->errorString()); setBusy(false); }
+  });
+  proc_->start(exe, pre + args);
+  return proc_->waitForStarted(5000);
+}
+
+void ClaudeProcess::write(const QJsonObject& o) {
+  if (proc_) proc_->write(QJsonDocument(o).toJson(QJsonDocument::Compact) + "\n");
+}
+
+void ClaudeProcess::send(const QString& text) {
+  if (!start()) return;
+  setBusy(true);
+  QJsonArray content{QJsonObject{{"type", "text"}, {"text", text}}};
+  write({{"type", "user"}, {"message", QJsonObject{{"role", "user"}, {"content", content}}}});
+}
+
+void ClaudeProcess::interrupt() {
+  if (!busy_) return;
+  write({{"type", "control_request"}, {"request_id", QUuid::createUuid().toString(QUuid::WithoutBraces)}, {"request", QJsonObject{{"subtype", "interrupt"}}}});
+}
+
+void ClaudeProcess::close() {
+  if (!proc_) return;
+  closing_ = true;
+  proc_->closeWriteChannel();
+}
+
+void ClaudeProcess::setBusy(bool b) {
+  if (busy_ == b) return;
+  busy_ = b;
+  emit busyChanged(b);
+}
+
+void ClaudeProcess::onLine(const QByteArray& line) {
+  QJsonObject ev = QJsonDocument::fromJson(line).object();
+  QString type = ev["type"].toString();
+  if (type == "system") {
+    if (ev["subtype"].toString() == "init" && !started_) { started_ = true; emit startedChanged(); }
+  } else if (type == "stream_event") {
+    QJsonObject e = ev["event"].toObject();
+    if (e["type"].toString() == "content_block_delta" && e["delta"].toObject()["type"].toString() == "text_delta")
+      emit delta(e["delta"].toObject()["text"].toString());
+  } else if (type == "assistant") {
+    for (const auto& b : ev["message"].toObject()["content"].toArray()) {
+      QJsonObject o = b.toObject();
+      if (o["type"].toString() == "text" && !o["text"].toString().isEmpty()) emit text(o["text"].toString());
+      else if (o["type"].toString() == "tool_use") {
+        QString name = o["name"].toString().replace("mcp__cad__", "");
+        QJsonObject in = o["input"].toObject();
+        QString detail = in["summary"].toString();
+        if (detail.isEmpty()) detail = in["what"].toString();
+        if (name == "cad_reply") continue;  // its text shows as a reply anyway
+        emit tool(name + (detail.isEmpty() ? "" : ": " + detail));
+      }
+    }
+  } else if (type == "user") {
+    for (const auto& b : ev["message"].toObject()["content"].toArray()) {
+      QJsonObject o = b.toObject();
+      if (o["type"].toString() == "tool_result" && o["is_error"].toBool()) {
+        QJsonValue c = o["content"];
+        emit toolError(c.isString() ? c.toString() : c.toArray().first().toObject()["text"].toString());
+      }
+    }
+  } else if (type == "control_request") {
+    // Only the CAD tools are allowed up front; anything else that asks is declined.
+    QJsonObject r = ev["request"].toObject();
+    bool cad = r["subtype"].toString() == "can_use_tool" && r["tool_name"].toString().startsWith("mcp__cad__");
+    QJsonObject resp = cad ? QJsonObject{{"behavior", "allow"}, {"updatedInput", r["input"]}}
+                           : QJsonObject{{"behavior", "deny"}, {"message", "Only the CAD tools are available in the CAD Markup app."}};
+    write({{"type", "control_response"}, {"response", QJsonObject{{"subtype", "success"}, {"request_id", ev["request_id"]}, {"response", resp}}}});
+  } else if (type == "result") {
+    setBusy(false);
+  }
+}

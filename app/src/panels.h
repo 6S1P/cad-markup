@@ -1,0 +1,83 @@
+// Feature tree, property panel, parameters panel.
+#pragma once
+
+#include <QLabel>
+#include <QPushButton>
+#include <QSet>
+#include <QTableWidget>
+#include <QTreeWidget>
+#include <QVBoxLayout>
+#include <QFormLayout>
+
+#include "appmodel.h"
+
+// A list of edits. (Qt signals can't carry nlohmann::json directly: its moc checks trip on it.)
+struct OpList {
+  std::vector<cad::json> ops;
+  OpList() = default;
+  OpList(std::vector<cad::json> v) : ops(std::move(v)) {}
+  OpList(std::initializer_list<cad::json> l) : ops(l) {}
+};
+
+QIcon statusIcon(const QString& status, bool badge = false);
+
+class FeatureTree : public QTreeWidget {
+  Q_OBJECT
+public:
+  explicit FeatureTree(QWidget* parent = nullptr);
+  void refresh(const cad::json& doc, BuildPtr build, const QSet<QString>& aiChanged);
+  void selectIds(const QStringList& ids);
+  QStringList selectedIds() const;
+
+signals:
+  void selectionIds(const QStringList& ids);
+  void editOps(const OpList& ops, const QString& label);
+
+protected:
+  void dropEvent(QDropEvent* e) override;
+  void contextMenuEvent(QContextMenuEvent* e) override;
+
+private:
+  bool refreshing_ = false;
+};
+
+class PropertyPanel : public QWidget {
+  Q_OBJECT
+public:
+  explicit PropertyPanel(QWidget* parent = nullptr);
+  void showFeature(const cad::json& feature, const cad::FeatureStatus* status);
+  void clear();
+  QString featureId() const { return id_; }
+
+signals:
+  void editOps(const OpList& ops, const QString& label);
+
+private:
+  void addRows(const cad::json& node, const QString& path, int depth);
+  QString id_;
+  QLabel* title_;
+  QLabel* error_;
+  QPushButton* fix_;
+  QWidget* form_;
+  QFormLayout* rows_;
+  cad::json fixOp_;
+};
+
+class ParamsPanel : public QWidget {
+  Q_OBJECT
+public:
+  explicit ParamsPanel(QWidget* parent = nullptr);
+  void refresh(const cad::json& doc, BuildPtr build);
+
+signals:
+  void editOps(const OpList& ops, const QString& label);
+
+private:
+  QTableWidget* table_;
+  bool refreshing_ = false;
+};
+
+// Parses what the user typed: numbers, true/false and JSON stay as they are; anything
+// else ("w/2 + 3") is kept as an expression string.
+cad::json parseTyped(const QString& text);
+QString showValue(const cad::json& v);
