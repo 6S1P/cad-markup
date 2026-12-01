@@ -1,0 +1,257 @@
+# cadengine
+
+The parametric CAD engine for CAD Markup's AI-first modeler. It turns a `.cad.json`
+feature tree into an exact solid (OpenCascade B-rep), reports per-feature status with
+fix suggestions, and exports STEP, STL and a viewer mesh. No UI yet: a Qt viewer and MCP
+tools come next.
+
+- **C++17 + OpenCascade (OCCT).** OCCT stays behind `src/kernel.h` (the `Kernel`
+  interface). Only `src/occt_kernel.cpp` includes OCCT headers, so the kernel can be
+  swapped later.
+- **`.cad.json` is the single source of truth.** Kernel-neutral: ordered features with
+  permanent ids, parameters, a version number.
+- **Every face knows which feature made it.** That powers "circle a face, edit the right
+  feature".
+- **Edges and faces are picked by rules** (selectors), never by fragile indices.
+- **Incremental rebuild.** Each step is cached; editing a value only rebuilds from the
+  first feature that uses it.
+- **Clear errors.** e.g. `fillet r=12 failed on 4 edges` + `largest radius that works on
+  these edges is about 9.9 mm`.
+
+## Build
+
+### Windows: MSYS2 (what the tests were run with)
+
+Install [MSYS2](https://www.msys2.org/) (default `C:\msys64`), then in any shell:
+
+```sh
+C:\msys64\usr\bin\bash.exe -lc "pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,opencascade,nlohmann-json,doctest}"
+```
+
+Build and test from Git Bash (or the MSYS2 UCRT64 shell):
+
+```sh
+export PATH=/c/msys64/ucrt64/bin:$PATH
+cmake -S engine -B engine/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build engine/build
+ctest --test-dir engine/build --output-on-failure
+```
+
+From PowerShell, put `C:\msys64\ucrt64\bin` first on `PATH` and run the same commands.
+The executables need the DLLs in that folder at run time.
+
+### Windows: Visual Studio + vcpkg
+
+Needs Visual Studio 2022 (or Build Tools) with the C++ workload. `engine/vcpkg.json`
+lists the dependencies, so vcpkg installs them on the first configure (building
+OpenCascade from source takes a while):
+
+```powershell
+git clone https://github.com/microsoft/vcpkg C:\vcpkg
+C:\vcpkg\bootstrap-vcpkg.bat
+cmake -S engine -B engine/build -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
+cmake --build engine/build --config Release
+ctest --test-dir engine/build -C Release --output-on-failure
+```
+
+(This path has not been run yet. MSYS2 has; Ubuntu runs in CI.)
+
+### Linux (Ubuntu 24.04)
+
+```sh
+sudo apt install cmake ninja-build g++ nlohmann-json3-dev doctest-dev \
+  libocct-foundation-dev libocct-modeling-data-dev libocct-modeling-algorithms-dev \
+  libocct-data-exchange-dev libocct-ocaf-dev libocct-visualization-dev libocct-draw-dev occt-misc
+cmake -S engine -B engine/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build engine/build
+ctest --test-dir engine/build --output-on-failure
+```
+
+OCCT's CMake config checks every toolkit, which is why all the `libocct-*-dev`
+packages are listed. Works with OCCT 7.6 (Ubuntu) and 7.9 (MSYS2).
+
+## CLI
+
+```sh
+cadengine model.cad.json [--step out.step] [--stl out.stl] [--mesh out.json]
+```
+
+Prints a JSON report on stdout:
+
+```json
+{
+  "ok": true,
+  "features": [
+    {"id": "base", "type": "extrude", "name": "Base plate", "status": "ok", "ms": 2.1},
+    {"id": "big", "type": "fillet", "name": "big", "status": "error",
+     "message": "fillet r=12 failed on 4 edges ",
+     "suggestion": "largest radius that works on these edges is about 9.9 mm", "ms": 41.0}
+  ],
+  "parameters": {"w": 60},
+  "volume": 22264.765,
+  "bbox": {"min": [-30, -20, 0], "max": [30, 20, 40]},
+  "faces": 16, "solids": 1, "valid": true,
+  "cache": {"rebuilt": 8, "reused": 0},
+  "outputs": {"step": "out.step"},
+  "timings": {"parse_ms": 0.3, "rebuild_ms": 60.4, "export_ms": 24.9, "total_ms": 178.7}
+}
+```
+
+A feature can also carry `"warning"` (it worked, but probably not as meant, e.g. a cut
+that removes nothing). Exit code: `0` all features ok, `1` some feature failed (the body
+is still built from the others), `2` the file could not be used (`{"ok": false, "error": ...}`).
+
+`--mesh` writes `{"positions": [...], "normals": [...], "indices": [...], "faces":
+[{"start", "count", "feature"}]}`: triangle index ranges per B-rep face plus the feature
+that owns each face, so a viewer maps a click to a face and then to the feature to edit.
+
+## The `.cad.json` format
+
+```json
+{
+  "version": 1,
+  "units": "mm",
+  "parameters": {"w": 60, "half": "w/2"},
+  "rollback": "base",
+  "features": [
+    {"id": "s1", "type": "sketch", "plane": "XY",
+     "entities": [{"type": "rectangle", "width": "w", "height": 40, "r": 3}]},
+    {"id": "base", "type": "extrude", "name": "Base plate", "sketch": "s1", "depth": 5}
+  ]
+}
+```
+
+- `version` must be 1; `units` must be `"mm"`.
+- `id`: permanent and unique. Never renumber: other features and the app refer to it.
+- `name` (optional): what the tree shows. `suppressed: true` skips a feature.
+- `rollback` (optional): rebuild stops after this feature (like dragging SolidWorks'
+  rollback bar). Later features are reported as `skipped`.
+- A feature may only refer to features before it.
+- Any number can be an expression string using parameters: `+ - * / ^`, parentheses,
+  `pi`, `sqrt abs min max`, and `sin cos tan` in degrees. Parameters may use each other
+  (`"half": "w/2"`); cycles and unknown names are errors.
+
+### Planes
+
+Used by `sketch` and `hole` as `"plane"`, with an optional `"offset"` (mm along the
+normal) next to it. Z is up.
+
+| plane | normal | sketch x | sketch y |
+|---|---|---|---|
+| `"XY"` / `"top"` | +Z | +X | +Y |
+| `"XZ"` / `"front"` | -Y | +X | +Z |
+| `"YZ"` / `"right"` | +X | +Y | +Z |
+| `{"origin": [x,y,z], "normal": [x,y,z], "xdir": [x,y,z]}` | normal | xdir | normal × xdir |
+| `{"face": selector}` | the face's outward normal | see below | |
+
+On a face, the origin is the world origin projected onto the face's plane, so sketch
+coordinates stay put when the face grows or shrinks. Sketch x is world +X on horizontal
+faces; on other faces it is horizontal, pointing right when you look at the face (so the
+front face behaves like `XZ`). Give `"xdir"` inside the plane object to override. The
+selector must match exactly one flat face.
+
+### Features
+
+**`sketch`**: `plane`, `entities`. Closed loops only. Nesting decides holes: a loop
+inside another is a hole, a loop inside that hole is solid again.
+
+| entity | fields |
+|---|---|
+| `rectangle` | `width`, `height`, `center: [x,y]` (default 0,0) or `corner: [x,y]` (lower left), optional `r` (corner radius) |
+| `circle` | `center` (default 0,0), `r` or `d` |
+| `polygon` | `points: [[x,y], ...]` (closed automatically) |
+| `path` | `start: [x,y]`, `segments: [{"line": [x,y]}, {"arc": {"through": [x,y], "to": [x,y]}}]`, must end at `start` |
+
+**`extrude`**: `sketch`, `depth` or `through_all: true`, `direction`
+(`normal` | `reverse` | `both`), `op` (`new` | `add` | `cut`).
+Defaults: `op` is `new` for the first solid, otherwise `add`. `add`/`new` go `normal`;
+`cut` goes `reverse` (into the material); a `through_all` cut goes `both`. `both` with a
+`depth` is symmetric (half each side).
+
+**`revolve`**: `sketch`, `axis` (`"x"`, `"y"` = the sketch axes, or
+`{"point": [x,y], "dir": [dx,dy]}` in sketch coordinates), `angle` (degrees, default
+360), `op`.
+
+**`fillet`**: `edges` (selector), `r`. **`chamfer`**: `edges`, `d`. If it fails, the
+engine searches for the largest value that works and puts it in the suggestion.
+
+**`shell`**: `faces` (selector: the faces to remove, i.e. the openings), `thickness`.
+Walls grow inward, so the outside stays where it was.
+
+**`hole`**: `plane` (usually `{"face": ...}`), `points: [[x,y], ...]` in that plane,
+`size` (`"M2"` ... `"M12"`) with `kind` `clearance` (default) or `tap`, or `d` in mm;
+`depth` or `through: true`. Holes go into the material (against the plane normal).
+
+| size | M2 | M2.5 | M3 | M4 | M5 | M6 | M8 | M10 | M12 |
+|---|---|---|---|---|---|---|---|---|---|
+| clearance (ISO 273 normal) | 2.4 | 2.9 | 3.4 | 4.5 | 5.5 | 6.6 | 9 | 11 | 13.5 |
+| tap drill | 1.6 | 2.05 | 2.5 | 3.3 | 4.2 | 5.0 | 6.8 | 8.5 | 10.2 |
+
+Pattern, mirror and sketch constraints come later.
+
+### Selectors
+
+A selector is an object; all its keys must match. An array of selectors is a union.
+
+| key | faces | edges |
+|---|---|---|
+| `feature: "id"` | made by that feature | touching a face made by that feature |
+| `type` | `plane` `cylinder` `cone` `sphere` `torus` | `line` `circle` |
+| `normal: "+z"` | flat faces facing that way | – |
+| `parallel: "x"` | – | straight edges along that axis |
+| `axis: "z"` | cylinders/cones around that axis | circles around that axis |
+| `radius: 3` | cylinders with that radius | circles with that radius |
+| `at: "+z"` | the extreme ones along that direction (by centroid) | the extreme ones (by midpoint) |
+| `all: true` | everything | everything |
+| `ids: [0, 3]` | raw indices (discouraged: they change when the model does) | same |
+
+`at` is applied last, among what the other keys left: `{"feature": "boss", "type":
+"circle", "at": "+z"}` is the top rim of the boss even if the boss is not the highest
+thing in the model. Seam edges of round faces are never selected (except by `ids`).
+
+If a selector matches nothing, the error lists what exists, e.g. `12 edges: 4x line
+parallel x; 4x line parallel y; 4x line parallel z`.
+
+Examples:
+- top edges of the base: `{"feature": "base", "at": "+z"}`
+- vertical edges: `{"parallel": "z"}`
+- the top face: `{"normal": "+z", "at": "+z"}`
+- the bore of a hole: `{"feature": "h1", "type": "cylinder"}`
+
+## How rebuilds work
+
+1. Parameters are evaluated.
+2. Each feature's cache key = hash(previous key + the feature's JSON + values of the
+   parameters it uses). If the key is in the cache, the stored result is reused.
+3. A failed feature keeps the previous body and records the error; later features still
+   run. Features that refer to a failed (or suppressed) feature fail with
+   `depends on <id>, which failed`.
+4. Every boolean, fillet, chamfer and shell reports, for each new face, which old face
+   it came from (OCCT history, or geometry for shell). New faces belong to the feature
+   that made them; that is the face→feature map.
+5. Warnings: an `add` that leaves a separate body, a cut that removes nothing.
+
+## Code map
+
+| file | what |
+|---|---|
+| `src/model.*` | `.cad.json` parsing and checks, parameters |
+| `src/expr.*` | expression evaluator |
+| `src/kernel.h` | the kernel interface (kernel-neutral types) |
+| `src/occt_kernel.cpp` | OpenCascade implementation (the only OCCT user) |
+| `src/features.*` | sketch planes, entities, the features |
+| `src/selectors.*` | selector rules |
+| `src/engine.*` | rebuild loop, cache, statuses |
+| `src/main.cpp` | CLI |
+| `tests/` | doctest suite (`ctest`) |
+| `examples/` | `bracket` (M3 holes, fillets), `knob` (revolve), `enclosure` (shell) |
+
+## Known limits (v1)
+
+- One body per model. `op: "new"` only starts it; the next solid must `add` or `cut`.
+- Sketch loops must not cross each other.
+- Selectors look at geometry rules only; there is no "this exact edge, tracked through
+  edits" naming yet.
+- Fillets/chamfers use one value for all selected edges; no variable radius.
+- The cache holds only the latest rebuild's steps (fine for edit, rebuild, edit).
+- Not thread-safe: one `Engine` and one `Kernel` per thread.

@@ -1,0 +1,142 @@
+// Geometry kernel interface. The rebuild engine talks only to this interface, so the
+// kernel (OpenCascade today) can be swapped for another one later without touching the
+// feature tree, the file format or the apps.
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace cad {
+
+struct Vec2 {
+  double x = 0, y = 0;
+};
+
+struct Vec3 {
+  double x = 0, y = 0, z = 0;
+};
+
+inline Vec3 operator+(Vec3 a, Vec3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+inline Vec3 operator-(Vec3 a, Vec3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+inline Vec3 operator*(Vec3 a, double s) { return {a.x * s, a.y * s, a.z * s}; }
+inline double dot(Vec3 a, Vec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+inline Vec3 cross(Vec3 a, Vec3 b) {
+  return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+Vec3 normalized(Vec3 v);
+
+// A sketch plane: origin plus right-handed axes (ydir = normal x xdir).
+struct Frame {
+  Vec3 origin;
+  Vec3 xdir{1, 0, 0};
+  Vec3 ydir{0, 1, 0};
+  Vec3 normal{0, 0, 1};
+  Vec3 toWorld(Vec2 p) const { return origin + xdir * p.x + ydir * p.y; }
+  Vec2 toLocal(Vec3 p) const { Vec3 d = p - origin; return {dot(d, xdir), dot(d, ydir)}; }
+};
+
+// One closed loop of a sketch, in plane coordinates.
+struct Segment {
+  enum class Kind { Line, Arc } kind = Kind::Line;
+  Vec2 a, b;    // start, end
+  Vec2 mid;     // a point on the arc (arcs only)
+};
+struct Loop {
+  bool circle = false;  // full circle: uses center + radius, no segments
+  Vec2 center;
+  double radius = 0;
+  std::vector<Segment> segments;
+};
+struct Profile {
+  Frame frame;
+  std::vector<Loop> loops;  // nesting decides outer boundaries and holes
+};
+
+enum class SurfaceKind { Plane, Cylinder, Cone, Sphere, Torus, Other };
+enum class CurveKind { Line, Circle, Other };
+
+struct FaceInfo {
+  SurfaceKind kind = SurfaceKind::Other;
+  Vec3 normal;      // outward normal (planes)
+  Vec3 axis;        // axis direction (cylinders, cones)
+  Vec3 center;      // a point on the axis (cylinders, cones)
+  double radius = 0;
+  Vec3 centroid;
+  double area = 0;
+};
+
+struct EdgeInfo {
+  CurveKind kind = CurveKind::Other;
+  Vec3 dir;         // line direction, or circle axis
+  Vec3 center;      // circle center
+  double radius = 0;
+  Vec3 mid;         // middle point of the edge
+  double length = 0;
+  std::vector<int> faces;  // indices of the faces this edge borders
+  bool seam = false;       // seam of a closed surface or a degenerate edge: rules never pick it
+};
+
+struct Mesh {
+  std::vector<float> positions;   // xyz per vertex
+  std::vector<float> normals;     // xyz per vertex
+  std::vector<uint32_t> indices;  // 3 per triangle
+  std::vector<std::array<uint32_t, 2>> faceRanges;  // per face: first index, index count
+};
+
+class KernelError : public std::runtime_error {
+public:
+  using std::runtime_error::runtime_error;
+};
+
+// Opaque handle to a shape owned by the kernel. Shapes are immutable and shared.
+struct ShapeData;
+using Shape = std::shared_ptr<const ShapeData>;
+
+// Result of an operation on an existing body. faceSource[i] says where face i of the
+// new shape came from: the index of a face of the input body, or -1 if the operation
+// created it. This is how every face keeps track of the feature that made it.
+struct OpResult {
+  Shape shape;
+  std::vector<int> faceSource;
+};
+
+class Kernel {
+public:
+  virtual ~Kernel() = default;
+  virtual std::string name() const = 0;
+
+  // Planar region(s) bounded by the profile's loops.
+  virtual Shape region(const Profile& profile) = 0;
+  virtual Shape translate(const Shape& s, Vec3 by) = 0;
+  virtual Shape prism(const Shape& region, Vec3 vec) = 0;
+  virtual Shape revolve(const Shape& region, Vec3 origin, Vec3 axis, double angleDeg) = 0;
+  virtual Shape cylinder(Vec3 base, Vec3 dir, double radius, double height) = 0;
+  // Groups several shapes into one (e.g. all the drill bodies of one hole feature).
+  virtual Shape compound(const std::vector<Shape>& parts) = 0;
+
+  enum class Bool { Fuse, Cut };
+  virtual OpResult boolean(const Shape& body, const Shape& tool, Bool op) = 0;
+  virtual OpResult fillet(const Shape& body, const std::vector<int>& edges, double radius) = 0;
+  virtual OpResult chamfer(const Shape& body, const std::vector<int>& edges, double distance) = 0;
+  virtual OpResult shell(const Shape& body, const std::vector<int>& openFaces, double thickness) = 0;
+
+  virtual const std::vector<FaceInfo>& faces(const Shape& s) = 0;
+  virtual const std::vector<EdgeInfo>& edges(const Shape& s) = 0;
+  virtual int solidCount(const Shape& s) = 0;
+  virtual double volume(const Shape& s) = 0;
+  virtual std::array<Vec3, 2> bounds(const Shape& s) = 0;
+  virtual bool isValid(const Shape& s) = 0;
+
+  virtual Mesh mesh(const Shape& s, double tolerance) = 0;
+  virtual void writeStep(const Shape& s, const std::string& path, const std::string& name) = 0;
+  virtual void writeStl(const Shape& s, const std::string& path, double tolerance) = 0;
+  virtual Shape readStep(const std::string& path) = 0;
+};
+
+std::unique_ptr<Kernel> makeOcctKernel();
+
+}  // namespace cad

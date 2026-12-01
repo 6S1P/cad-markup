@@ -1,0 +1,54 @@
+// The rebuild engine: .cad.json document -> solid body, with per-step caching.
+#pragma once
+
+#include <map>
+#include <string>
+#include <vector>
+
+#include "features.h"
+#include "kernel.h"
+#include "model.h"
+
+namespace cad {
+
+struct FeatureStatus {
+  std::string id, type, name;
+  std::string status;      // "ok", "error" or "skipped"
+  std::string message;     // error text, or why it was skipped
+  std::string suggestion;  // how to fix an error
+  std::string warning;     // ok, but probably not what was meant
+  bool cached = false;     // result reused from the previous rebuild
+  double ms = 0;           // time spent on this feature in this rebuild
+};
+
+struct RebuildResult {
+  Shape body;                          // null if no feature made a solid
+  std::vector<std::string> faceOwner;  // feature id per face of `body`
+  std::vector<FeatureStatus> features;
+  std::map<std::string, double> parameters;
+  int rebuilt = 0, reused = 0;
+  double ms = 0;
+  bool ok() const;  // no feature failed
+};
+
+class Engine {
+public:
+  explicit Engine(Kernel& kernel) : kernel_(kernel) {}
+
+  // Rebuilds the document. Steps whose inputs did not change since the last call are
+  // reused. Throws ParseError for bad parameters; feature failures are reported per
+  // feature instead.
+  RebuildResult rebuild(const Document& doc);
+  void clearCache() { cache_.clear(); }
+  Kernel& kernel() { return kernel_; }
+
+private:
+  struct Step {
+    State state;  // state after this feature
+    FeatureStatus status;
+  };
+  Kernel& kernel_;
+  std::map<std::string, Step> cache_;  // key = hash of everything this step depends on
+};
+
+}  // namespace cad

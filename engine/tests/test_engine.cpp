@@ -1,0 +1,393 @@
+// Geometry tests: the rebuild engine on the OpenCascade kernel.
+#include <doctest/doctest.h>
+
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <sstream>
+
+#include "engine.h"
+#include "kernel.h"
+#include "model.h"
+
+using namespace cad;
+
+namespace {
+
+const double kPi = 3.14159265358979323846;
+
+Kernel& kernel() {
+  static std::unique_ptr<Kernel> k = makeOcctKernel();
+  return *k;
+}
+
+// Builds a document from parameters + a features array (JSON text).
+Document doc(const std::string& features, const std::string& params = "{}", const std::string& extra = "") {
+  return parseDocument("{\"version\": 1, \"units\": \"mm\", \"parameters\": " + params + extra +
+                       ", \"features\": " + features + "}");
+}
+
+const FeatureStatus& status(const RebuildResult& r, const std::string& id) {
+  for (const auto& f : r.features) {
+    if (f.id == id) return f;
+  }
+  FAIL("no feature " << id);
+  static FeatureStatus none;
+  return none;
+}
+
+std::string report(const RebuildResult& r) {
+  std::ostringstream ss;
+  for (const auto& f : r.features) {
+    ss << f.id << ": " << f.status;
+    if (!f.message.empty()) ss << " - " << f.message;
+    if (!f.suggestion.empty()) ss << " [" << f.suggestion << "]";
+    if (!f.warning.empty()) ss << " (warning: " << f.warning << ")";
+    ss << "\n";
+  }
+  return ss.str();
+}
+
+RebuildResult build(Engine& e, const Document& d, bool expectOk = true) {
+  RebuildResult r = e.rebuild(d);
+  INFO(report(r));
+  if (expectOk) {
+    CHECK(r.ok());
+    REQUIRE(r.body);
+    CHECK(kernel().isValid(r.body));
+  }
+  return r;
+}
+
+const char* kBox = R"(
+  {"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": "w", "height": "h"}]},
+  {"id": "base", "type": "extrude", "sketch": "s1", "depth": "t"})";
+const char* kBoxParams = R"({"w": 40, "h": 30, "t": 10})";
+
+}  // namespace
+
+TEST_CASE("box: rectangle + extrude") {
+  Engine e(kernel());
+  auto r = build(e, doc(std::string("[") + kBox + "]", kBoxParams));
+  CHECK(kernel().volume(r.body) == doctest::Approx(12000));
+  CHECK(kernel().faces(r.body).size() == 6);
+  CHECK(kernel().edges(r.body).size() == 12);
+  auto b = kernel().bounds(r.body);
+  CHECK(b[0].x == doctest::Approx(-20).epsilon(1e-6));
+  CHECK(b[1].z == doctest::Approx(10).epsilon(1e-6));
+  for (const auto& o : r.faceOwner) CHECK(o == "base");
+}
+
+TEST_CASE("through-all cut hole, and face ownership after the cut") {
+  Engine e(kernel());
+  auto r = build(e, doc(std::string("[") + kBox + R"(,
+    {"id": "s2", "type": "sketch", "plane": "XY", "entities": [{"type": "circle", "center": [5, 0], "r": 5}]},
+    {"id": "cut1", "type": "extrude", "sketch": "s2", "through_all": true, "op": "cut"}])",
+                        kBoxParams));
+  CHECK(kernel().volume(r.body) == doctest::Approx(12000 - kPi * 25 * 10));
+  const auto& faces = kernel().faces(r.body);
+  REQUIRE(faces.size() == r.faceOwner.size());
+  int cylinders = 0;
+  for (size_t i = 0; i < faces.size(); ++i) {
+    if (faces[i].kind == SurfaceKind::Cylinder) {
+      ++cylinders;
+      CHECK(r.faceOwner[i] == "cut1");
+    } else {
+      CHECK(r.faceOwner[i] == "base");
+    }
+  }
+  CHECK(cylinders >= 1);
+}
+
+TEST_CASE("fillet adds faces owned by the fillet") {
+  Engine e(kernel());
+  auto r = build(e, doc(std::string("[") + kBox + R"(,
+    {"id": "round", "type": "fillet", "edges": {"feature": "base", "at": "+z"}, "r": 2}])",
+                        kBoxParams));
+  const auto& faces = kernel().faces(r.body);
+  CHECK(faces.size() == 10);
+  int filletFaces = 0;
+  for (size_t i = 0; i < faces.size(); ++i) {
+    if (r.faceOwner[i] == "round") {
+      ++filletFaces;
+      CHECK(faces[i].kind == SurfaceKind::Cylinder);
+    }
+  }
+  CHECK(filletFaces == 4);
+  // 4 edges of 40/30 length lose (4 - pi) * r^2 of cross-section each
+  CHECK(kernel().volume(r.body) == doctest::Approx(12000 - (4 - kPi) * (2 * 40 + 2 * 30)).epsilon(1e-3));
+}
+
+TEST_CASE("chamfer") {
+  Engine e(kernel());
+  auto r = build(e, doc(std::string("[") + kBox + R"(,
+    {"id": "ch", "type": "chamfer", "edges": {"parallel": "z"}, "d": 1}])",
+                        kBoxParams));
+  CHECK(kernel().faces(r.body).size() == 10);
+  CHECK(kernel().volume(r.body) == doctest::Approx(12000 - 4 * 0.5 * 10));
+}
+
+TEST_CASE("changing a parameter only rebuilds from the first feature using it") {
+  Engine e(kernel());
+  std::string features = std::string("[") + kBox + R"(,
+    {"id": "s2", "type": "sketch", "plane": "XY", "entities": [{"type": "circle", "d": "hole_d"}]},
+    {"id": "cut1", "type": "extrude", "sketch": "s2", "through_all": true, "op": "cut"}])";
+  auto r1 = build(e, doc(features, R"({"w": 40, "h": 30, "t": 10, "hole_d": 6})"));
+  CHECK(r1.rebuilt == 4);
+  CHECK(r1.reused == 0);
+
+  auto r2 = build(e, doc(features, R"({"w": 40, "h": 30, "t": 10, "hole_d": 8})"));
+  CHECK(r2.reused == 2);
+  CHECK(r2.rebuilt == 2);
+  CHECK(status(r2, "base").cached);
+  CHECK_FALSE(status(r2, "cut1").cached);
+  CHECK(kernel().volume(r2.body) == doctest::Approx(12000 - kPi * 16 * 10));
+
+  auto r3 = build(e, doc(features, R"({"w": 40, "h": 30, "t": 10, "hole_d": 8})"));
+  CHECK(r3.reused == 4);
+  CHECK(r3.rebuilt == 0);
+
+  auto r4 = build(e, doc(features, R"({"w": 50, "h": 30, "t": 10, "hole_d": 8})"));
+  CHECK(r4.rebuilt == 4);
+}
+
+TEST_CASE("a failing fillet reports a suggestion; later features still run") {
+  Engine e(kernel());
+  auto r = build(e, doc(R"([
+    {"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 20, "height": 20}]},
+    {"id": "base", "type": "extrude", "sketch": "s1", "depth": 10},
+    {"id": "big", "type": "fillet", "edges": {"at": "+z"}, "r": 12},
+    {"id": "h1", "type": "hole", "plane": {"face": {"normal": "+z"}}, "points": [[0, 0]], "size": "M3", "through": true},
+    {"id": "after", "type": "fillet", "edges": {"feature": "big"}, "r": 1}])"),
+                 false);
+  INFO(report(r));
+  const auto& big = status(r, "big");
+  CHECK(big.status == "error");
+  CHECK(big.message.find("fillet r=12 failed") != std::string::npos);
+  CHECK(big.suggestion.find("largest radius that works on these edges is about") != std::string::npos);
+  double suggested = std::stod(big.suggestion.substr(big.suggestion.find("about ") + 6));
+  CHECK(suggested > 0);
+  CHECK(suggested < 12);
+  CHECK(status(r, "h1").status == "ok");
+  CHECK(status(r, "after").status == "error");
+  CHECK(status(r, "after").message.find("depends on big, which failed") != std::string::npos);
+  REQUIRE(r.body);
+  CHECK(kernel().isValid(r.body));
+  CHECK(kernel().volume(r.body) == doctest::Approx(4000 - kPi * 1.7 * 1.7 * 10));
+
+  // The suggested radius really works.
+  Engine e2(kernel());
+  build(e2, doc(R"([
+    {"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 20, "height": 20}]},
+    {"id": "base", "type": "extrude", "sketch": "s1", "depth": 10},
+    {"id": "big", "type": "fillet", "edges": {"at": "+z"}, "r": )" + std::to_string(suggested) + "}]"));
+}
+
+TEST_CASE("shell: open top box") {
+  Engine e(kernel());
+  auto r = build(e, doc(R"([
+    {"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 40, "height": 30}]},
+    {"id": "base", "type": "extrude", "sketch": "s1", "depth": 20},
+    {"id": "sh", "type": "shell", "faces": {"normal": "+z"}, "thickness": 2}])"));
+  CHECK(kernel().volume(r.body) == doctest::Approx(40 * 30 * 20 - 36 * 26 * 18));
+  // Outside faces keep their owner; the new inside faces belong to the shell.
+  const auto& faces = kernel().faces(r.body);
+  int base = 0, sh = 0;
+  for (size_t i = 0; i < faces.size(); ++i) (r.faceOwner[i] == "base" ? base : sh)++;
+  CHECK(base == 5);
+  CHECK(sh == 6);  // 5 inner walls + the rim
+}
+
+TEST_CASE("revolve: washer") {
+  Engine e(kernel());
+  auto r = build(e, doc(R"([
+    {"id": "s1", "type": "sketch", "plane": "XZ", "entities": [{"type": "rectangle", "corner": [10, 0], "width": 10, "height": 5}]},
+    {"id": "rev", "type": "revolve", "sketch": "s1", "axis": "y"}])"));
+  CHECK(kernel().volume(r.body) == doctest::Approx(kPi * (400 - 100) * 5));
+  auto b = kernel().bounds(r.body);
+  CHECK(b[1].z == doctest::Approx(5).epsilon(1e-6));  // front plane: sketch y = world Z
+
+  Engine e2(kernel());
+  auto half = build(e2, doc(R"([
+    {"id": "s1", "type": "sketch", "plane": "XZ", "entities": [{"type": "rectangle", "corner": [10, 0], "width": 10, "height": 5}]},
+    {"id": "rev", "type": "revolve", "sketch": "s1", "axis": "y", "angle": 90}])"));
+  CHECK(kernel().volume(half.body) == doctest::Approx(kPi * (400 - 100) * 5 / 4));
+}
+
+TEST_CASE("M3 clearance hole through a plate, on its top face") {
+  Engine e(kernel());
+  auto r = build(e, doc(R"([
+    {"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 20, "height": 20}]},
+    {"id": "plate", "type": "extrude", "sketch": "s1", "depth": 5},
+    {"id": "h", "type": "hole", "plane": {"face": {"feature": "plate", "normal": "+z"}},
+     "points": [[0, 0], [6, 6]], "size": "M3", "through": true},
+    {"id": "tap", "type": "hole", "plane": {"face": {"normal": "+z"}}, "points": [[-6, -6]], "size": "M3", "kind": "tap", "depth": 3}])"));
+  double clear = kPi * 1.7 * 1.7 * 5;
+  double tap = kPi * 1.25 * 1.25 * 3;
+  CHECK(kernel().volume(r.body) == doctest::Approx(2000 - 2 * clear - tap));
+}
+
+TEST_CASE("sketch on the top face + boss") {
+  Engine e(kernel());
+  auto r = build(e, doc(R"([
+    {"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 20, "height": 20}]},
+    {"id": "base", "type": "extrude", "sketch": "s1", "depth": 10},
+    {"id": "s2", "type": "sketch", "plane": {"face": {"feature": "base", "normal": "+z"}},
+     "entities": [{"type": "circle", "center": [0, 0], "r": 3}]},
+    {"id": "boss", "type": "extrude", "sketch": "s2", "depth": 5}])"));
+  CHECK(kernel().volume(r.body) == doctest::Approx(4000 + kPi * 9 * 5));
+  auto b = kernel().bounds(r.body);
+  CHECK(b[1].z == doctest::Approx(15).epsilon(1e-6));
+  CHECK(kernel().solidCount(r.body) == 1);
+  // The boss top is owned by the boss; fillet its rim by rule.
+  Engine e2(kernel());
+  auto r2 = build(e2, doc(R"([
+    {"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 20, "height": 20}]},
+    {"id": "base", "type": "extrude", "sketch": "s1", "depth": 10},
+    {"id": "s2", "type": "sketch", "plane": {"face": {"feature": "base", "normal": "+z"}},
+     "entities": [{"type": "circle", "center": [0, 0], "r": 3}]},
+    {"id": "boss", "type": "extrude", "sketch": "s2", "depth": 5},
+    {"id": "rim", "type": "fillet", "edges": {"feature": "boss", "type": "circle", "at": "+z"}, "r": 1}])"));
+  CHECK(kernel().volume(r2.body) < kernel().volume(r.body));
+}
+
+TEST_CASE("STEP export and re-import keep the volume") {
+  Engine e(kernel());
+  auto r = build(e, doc(std::string("[") + kBox + R"(,
+    {"id": "s2", "type": "sketch", "plane": "XY", "entities": [{"type": "circle", "r": 4}]},
+    {"id": "cut1", "type": "extrude", "sketch": "s2", "through_all": true, "op": "cut"},
+    {"id": "round", "type": "fillet", "edges": {"parallel": "z", "type": "line"}, "r": 3}])",
+                        kBoxParams));
+  auto path = (std::filesystem::temp_directory_path() / "cadengine_test_roundtrip.step").string();
+  kernel().writeStep(r.body, path, "roundtrip");
+  Shape back = kernel().readStep(path);
+  CHECK(kernel().volume(back) == doctest::Approx(kernel().volume(r.body)).epsilon(1e-6));
+  std::ifstream in(path);
+  std::stringstream ss;
+  ss << in.rdbuf();
+  in.close();
+  CHECK(ss.str().find("MILLI") != std::string::npos);
+  CHECK(ss.str().find("'roundtrip'") != std::string::npos);
+  std::filesystem::remove(path);
+
+  auto stl = (std::filesystem::temp_directory_path() / "cadengine_test.stl").string();
+  kernel().writeStl(r.body, stl, 0.05);
+  CHECK(std::filesystem::file_size(stl) > 84);
+  std::filesystem::remove(stl);
+}
+
+TEST_CASE("rollback and suppress") {
+  Engine e(kernel());
+  std::string features = std::string("[") + kBox + R"(,
+    {"id": "s2", "type": "sketch", "plane": "XY", "entities": [{"type": "circle", "r": 5}]},
+    {"id": "cut1", "type": "extrude", "sketch": "s2", "through_all": true, "op": "cut"}])";
+  auto r = build(e, doc(features, kBoxParams, R"(, "rollback": "base")"));
+  CHECK(kernel().volume(r.body) == doctest::Approx(12000));
+  CHECK(status(r, "s2").status == "skipped");
+  CHECK(status(r, "cut1").status == "skipped");
+
+  std::string suppressed = std::string("[") + kBox + R"(,
+    {"id": "s2", "type": "sketch", "plane": "XY", "entities": [{"type": "circle", "r": 5}], "suppressed": true},
+    {"id": "cut1", "type": "extrude", "sketch": "s2", "through_all": true, "op": "cut"}])";
+  auto r2 = e.rebuild(doc(suppressed, kBoxParams));
+  CHECK(status(r2, "s2").status == "skipped");
+  CHECK(status(r2, "cut1").status == "error");
+  CHECK(status(r2, "cut1").message.find("suppressed") != std::string::npos);
+  CHECK(kernel().volume(r2.body) == doctest::Approx(12000));
+}
+
+TEST_CASE("clear errors") {
+  Engine e(kernel());
+  auto r = e.rebuild(doc(std::string("[") + kBox + R"(,
+    {"id": "f1", "type": "fillet", "edges": {"type": "circle"}, "r": 1},
+    {"id": "s2", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 4, "height": 4, "r": 3}]},
+    {"id": "s3", "type": "sketch", "plane": "XY", "entities": [{"type": "path", "start": [0, 0], "segments": [{"line": [5, 0]}, {"line": [5, 5]}]}]},
+    {"id": "away", "type": "extrude", "sketch": "s1", "depth": 5, "op": "cut"},
+    {"id": "h", "type": "hole", "plane": "XY", "points": [[0, 0]], "size": "M7", "depth": 3}])",
+                         kBoxParams));
+  INFO(report(r));
+  CHECK(status(r, "f1").status == "error");
+  CHECK(status(r, "f1").message.find("matched no edges") != std::string::npos);
+  CHECK(status(r, "f1").suggestion.find("12 edges") != std::string::npos);
+  CHECK(status(r, "s2").suggestion.find("between 0 and 2") != std::string::npos);
+  CHECK(status(r, "s3").message.find("does not end where it starts") != std::string::npos);
+  CHECK(status(r, "away").status == "ok");
+  CHECK(status(r, "away").warning.find("removes nothing") != std::string::npos);
+  CHECK(status(r, "h").suggestion.find("M3") != std::string::npos);
+  CHECK(kernel().volume(r.body) == doctest::Approx(12000));
+}
+
+TEST_CASE("sketch loops: nesting makes holes, rounded rectangles, paths with arcs") {
+  Engine e(kernel());
+  auto r = build(e, doc(R"([
+    {"id": "s1", "type": "sketch", "plane": "XY", "entities": [
+      {"type": "rectangle", "width": 40, "height": 40, "r": 5},
+      {"type": "circle", "r": 10},
+      {"type": "circle", "r": 4}]},
+    {"id": "e1", "type": "extrude", "sketch": "s1", "depth": 2}])"));
+  double plate = 40 * 40 - (4 - kPi) * 25;
+  double ring = kPi * 100;   // hole
+  double island = kPi * 16;  // solid again inside the hole
+  CHECK(kernel().volume(r.body) == doctest::Approx((plate - ring + island) * 2));
+  CHECK(kernel().solidCount(r.body) == 2);
+
+  Engine e2(kernel());
+  auto d = build(e2, doc(R"([
+    {"id": "s1", "type": "sketch", "plane": "XY", "entities": [
+      {"type": "path", "start": [-10, 0], "segments": [{"line": [10, 0]}, {"arc": {"through": [0, 10], "to": [-10, 0]}}]}]},
+    {"id": "e1", "type": "extrude", "sketch": "s1", "depth": 1, "direction": "both"}])"));
+  CHECK(kernel().volume(d.body) == doctest::Approx(kPi * 100 / 2));
+  auto b = kernel().bounds(d.body);
+  CHECK(b[0].z == doctest::Approx(-0.5).epsilon(1e-6));
+}
+
+TEST_CASE("mesh has per-face ranges") {
+  Engine e(kernel());
+  auto r = build(e, doc(std::string("[") + kBox + R"(,
+    {"id": "s2", "type": "sketch", "plane": "XY", "entities": [{"type": "circle", "r": 5}]},
+    {"id": "cut1", "type": "extrude", "sketch": "s2", "through_all": true, "op": "cut"}])",
+                        kBoxParams));
+  Mesh m = kernel().mesh(r.body, 0.05);
+  CHECK(m.faceRanges.size() == kernel().faces(r.body).size());
+  CHECK(m.positions.size() == m.normals.size());
+  CHECK(m.indices.size() % 3 == 0);
+  size_t total = 0;
+  for (auto& fr : m.faceRanges) {
+    CHECK(fr[1] > 0);
+    total += fr[1];
+  }
+  CHECK(total == m.indices.size());
+  for (auto i : m.indices) CHECK(i < m.positions.size() / 3);
+  // Top face normals point up.
+  const auto& faces = kernel().faces(r.body);
+  for (size_t f = 0; f < faces.size(); ++f) {
+    if (faces[f].kind != SurfaceKind::Plane || faces[f].normal.z < 0.9) continue;
+    uint32_t idx = m.indices[m.faceRanges[f][0]];
+    CHECK(m.normals[idx * 3 + 2] > 0.9f);
+    // Triangle winding agrees with the normal.
+    uint32_t a = m.indices[m.faceRanges[f][0]], b = m.indices[m.faceRanges[f][0] + 1], c = m.indices[m.faceRanges[f][0] + 2];
+    auto P = [&](uint32_t i) { return Vec3{m.positions[i * 3], m.positions[i * 3 + 1], m.positions[i * 3 + 2]}; };
+    CHECK(cross(P(b) - P(a), P(c) - P(a)).z > 0);
+  }
+}
+
+TEST_CASE("examples build cleanly") {
+  for (const char* name : {"bracket", "knob", "enclosure"}) {
+    CAPTURE(name);
+    Engine e(kernel());
+    auto r = build(e, loadDocument(std::string(CADENGINE_EXAMPLES_DIR) + "/" + name + ".cad.json"));
+    for (const auto& f : r.features) CHECK(f.warning.empty());
+  }
+}
+
+TEST_CASE("renaming a feature reuses the cache") {
+  Engine e(kernel());
+  build(e, doc(std::string("[") + kBox + "]", kBoxParams));
+  std::string renamed = std::string("[") + kBox + "]";
+  renamed.replace(renamed.find("\"id\": \"base\""), 12, "\"id\": \"base\", \"name\": \"Plate\"");
+  auto r = build(e, doc(renamed, kBoxParams));
+  CHECK(r.reused == 2);
+  CHECK(status(r, "base").name == "Plate");
+}

@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "units": "mm",
+  "parameters": {"w": 60, "d": 40, "t": 5, "height": 40, "corner_r": 5},
+  "features": [
+    {"id": "base_sketch", "type": "sketch", "plane": "XY",
+     "entities": [{"type": "rectangle", "width": "w", "height": "d"}]},
+    {"id": "base", "type": "extrude", "name": "Base plate", "sketch": "base_sketch", "depth": "t"},
+
+    {"id": "wall_sketch", "type": "sketch", "plane": "XZ", "offset": "-d/2",
+     "entities": [{"type": "rectangle", "corner": ["-w/2", 0], "width": "w", "height": "height"}]},
+    {"id": "wall", "type": "extrude", "name": "Upright wall", "sketch": "wall_sketch", "depth": "t"},
+
+    {"id": "corners", "type": "fillet", "name": "Round front corners",
+     "edges": {"feature": "base", "parallel": "z", "at": "-y"}, "r": "corner_r"},
+    {"id": "bend", "type": "fillet", "name": "Bend + wall top edge",
+     "edges": {"feature": "wall", "parallel": "x", "at": "-y"}, "r": 2},
+
+    {"id": "base_holes", "type": "hole", "name": "M3 base holes",
+     "plane": {"face": {"feature": "base", "normal": "+z"}},
+     "points": [["-w/2 + 10", -8], ["w/2 - 10", -8]], "size": "M3", "through": true},
+    {"id": "wall_holes", "type": "hole", "name": "M3 wall holes",
+     "plane": {"face": {"feature": "wall", "normal": "-y"}},
+     "points": [[-18, "height - 10"], [18, "height - 10"]], "size": "M3", "through": true}
+  ]
+}

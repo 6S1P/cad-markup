@@ -1,0 +1,60 @@
+cmake_minimum_required(VERSION 3.16)
+project(cadengine CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+
+option(CADENGINE_TESTS "Build the doctest test suite" ON)
+
+# OpenCascade (geometry kernel), kept behind src/kernel.h so it can be swapped later.
+find_package(OpenCASCADE REQUIRED)
+find_package(nlohmann_json 3 REQUIRED)
+
+# Only the OCCT toolkits we use. STEP/STL moved into TKDESTEP/TKDESTL in OCCT 7.8.
+set(OCCT_LIBS TKernel TKMath TKG2d TKG3d TKGeomBase TKBRep TKGeomAlgo TKTopAlgo TKPrim
+              TKBO TKBool TKFillet TKOffset TKShHealing TKMesh TKXSBase)
+if(TARGET TKDESTEP)
+  list(APPEND OCCT_LIBS TKDESTEP TKDESTL)
+else()
+  list(APPEND OCCT_LIBS TKSTEP TKSTEPBase TKSTEPAttr TKSTEP209 TKSTL)
+endif()
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  set(CADENGINE_WARNINGS -Wall -Wextra)
+elseif(MSVC)
+  set(CADENGINE_WARNINGS /W3 /permissive- /bigobj)
+endif()
+
+add_library(cadengine STATIC
+  src/expr.cpp
+  src/model.cpp
+  src/kernel.cpp
+  src/selectors.cpp
+  src/features.cpp
+  src/engine.cpp
+  src/occt_kernel.cpp)
+target_include_directories(cadengine PUBLIC src)
+# OCCT is PRIVATE: code that uses the engine never sees OpenCascade headers.
+target_include_directories(cadengine SYSTEM PRIVATE ${OpenCASCADE_INCLUDE_DIR})
+target_link_libraries(cadengine PUBLIC nlohmann_json::nlohmann_json PRIVATE ${OCCT_LIBS})
+target_compile_options(cadengine PRIVATE ${CADENGINE_WARNINGS})
+target_compile_definitions(cadengine PRIVATE _USE_MATH_DEFINES)
+
+add_executable(cadengine_cli src/main.cpp)
+set_target_properties(cadengine_cli PROPERTIES OUTPUT_NAME cadengine)
+target_link_libraries(cadengine_cli PRIVATE cadengine)
+target_compile_options(cadengine_cli PRIVATE ${CADENGINE_WARNINGS})
+
+if(CADENGINE_TESTS)
+  find_package(doctest REQUIRED)
+  enable_testing()
+  add_executable(cadengine_tests tests/test_main.cpp tests/test_model.cpp tests/test_engine.cpp)
+  target_link_libraries(cadengine_tests PRIVATE cadengine doctest::doctest)
+  target_compile_options(cadengine_tests PRIVATE ${CADENGINE_WARNINGS})
+  target_compile_definitions(cadengine_tests PRIVATE
+    CADENGINE_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples")
+  include(doctest)
+  doctest_discover_tests(cadengine_tests)
+endif()

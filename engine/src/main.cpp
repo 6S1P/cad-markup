@@ -1,0 +1,138 @@
+// cadengine CLI: rebuild a .cad.json model, print a JSON report, optionally export.
+//   cadengine model.cad.json [--step out.step] [--stl out.stl] [--mesh out.json]
+// Exit code: 0 = all features ok, 1 = some feature failed, 2 = the file could not be used.
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <iostream>
+#include <string>
+
+#include "engine.h"
+#include "kernel.h"
+#include "model.h"
+
+using namespace cad;
+
+namespace {
+
+int usage() {
+  std::cerr << "usage: cadengine model.cad.json [--step out.step] [--stl out.stl] [--mesh out.json]\n";
+  return 2;
+}
+
+double msSince(std::chrono::steady_clock::time_point t0) {
+  return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
+double round3(double v) { return std::round(v * 1000) / 1000 + 0.0; }  // + 0.0 turns -0 into 0
+
+std::string stem(const std::string& path) {
+  std::string base = path.substr(path.find_last_of("/\\") + 1);
+  for (const char* ext : {".cad.json", ".json"}) {
+    std::string e = ext;
+    if (base.size() > e.size() && base.compare(base.size() - e.size(), e.size(), e) == 0) {
+      return base.substr(0, base.size() - e.size());
+    }
+  }
+  return base;
+}
+
+// Mesh for viewers: per-face index ranges plus the feature that owns each face, so a
+// click on a triangle maps to a face and then to the feature to edit.
+json meshJson(const Mesh& m, const std::vector<std::string>& owner) {
+  json j;
+  j["positions"] = m.positions;
+  j["normals"] = m.normals;
+  j["indices"] = m.indices;
+  json faces = json::array();
+  for (size_t i = 0; i < m.faceRanges.size(); ++i) {
+    faces.push_back({{"start", m.faceRanges[i][0]},
+                     {"count", m.faceRanges[i][1]},
+                     {"feature", i < owner.size() ? owner[i] : ""}});
+  }
+  j["faces"] = faces;
+  return j;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  std::string input, stepOut, stlOut, meshOut;
+  for (int i = 1; i < argc; ++i) {
+    std::string a = argv[i];
+    auto value = [&](std::string& out) {
+      if (i + 1 >= argc) return false;
+      out = argv[++i];
+      return true;
+    };
+    if (a == "--step") { if (!value(stepOut)) return usage(); }
+    else if (a == "--stl") { if (!value(stlOut)) return usage(); }
+    else if (a == "--mesh") { if (!value(meshOut)) return usage(); }
+    else if (a == "-h" || a == "--help") { usage(); return 0; }
+    else if (!a.empty() && a[0] == '-') return usage();
+    else if (input.empty()) input = a;
+    else return usage();
+  }
+  if (input.empty()) return usage();
+
+  json report;
+  auto t0 = std::chrono::steady_clock::now();
+  try {
+    Document doc = loadDocument(input);
+    double parseMs = msSince(t0);
+    auto kernel = makeOcctKernel();
+    Engine engine(*kernel);
+    RebuildResult res = engine.rebuild(doc);
+
+    report["ok"] = res.ok();
+    report["kernel"] = kernel->name();
+    json feats = json::array();
+    for (const auto& f : res.features) {
+      json j = {{"id", f.id}, {"type", f.type}, {"name", f.name}, {"status", f.status}};
+      if (!f.message.empty()) j["message"] = f.message;
+      if (!f.suggestion.empty()) j["suggestion"] = f.suggestion;
+      if (!f.warning.empty()) j["warning"] = f.warning;
+      j["ms"] = round3(f.ms);
+      feats.push_back(j);
+    }
+    report["features"] = feats;
+    report["parameters"] = res.parameters;
+    if (res.body) {
+      auto b = kernel->bounds(res.body);
+      report["volume"] = round3(kernel->volume(res.body));
+      report["bbox"] = {{"min", {round3(b[0].x), round3(b[0].y), round3(b[0].z)}},
+                        {"max", {round3(b[1].x), round3(b[1].y), round3(b[1].z)}}};
+      report["faces"] = kernel->faces(res.body).size();
+      report["solids"] = kernel->solidCount(res.body);
+      report["valid"] = kernel->isValid(res.body);
+    } else {
+      report["volume"] = 0;
+      report["faces"] = 0;
+    }
+    report["cache"] = {{"rebuilt", res.rebuilt}, {"reused", res.reused}};
+
+    auto t1 = std::chrono::steady_clock::now();
+    json outputs = json::object();
+    if (!stepOut.empty() || !stlOut.empty() || !meshOut.empty()) {
+      if (!res.body) throw KernelError("nothing to export: the model has no solid");
+      if (!stepOut.empty()) { kernel->writeStep(res.body, stepOut, stem(input)); outputs["step"] = stepOut; }
+      if (!stlOut.empty()) { kernel->writeStl(res.body, stlOut, 0.05); outputs["stl"] = stlOut; }
+      if (!meshOut.empty()) {
+        std::ofstream out(meshOut, std::ios::binary);
+        if (!out) throw KernelError("cannot write " + meshOut);
+        out << meshJson(kernel->mesh(res.body, 0.05), res.faceOwner).dump();
+        outputs["mesh"] = meshOut;
+      }
+    }
+    report["outputs"] = outputs;
+    report["timings"] = {{"parse_ms", round3(parseMs)}, {"rebuild_ms", round3(res.ms)},
+                         {"export_ms", round3(msSince(t1))}, {"total_ms", round3(msSince(t0))}};
+    std::cout << report.dump(2) << "\n";
+    return res.ok() ? 0 : 1;
+  } catch (const std::exception& e) {
+    json err = {{"ok", false}, {"error", e.what()}};
+    std::cout << err.dump(2) << "\n";
+    return 2;
+  }
+}
