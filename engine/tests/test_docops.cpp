@@ -168,3 +168,21 @@ TEST_CASE("sheets: Sketchbook sheets are stored like meshes, undoable, ignored b
   applyOps(doc, a.inverse);
   CHECK(doc == sample());
 }
+
+TEST_CASE("parts: add a part, put a feature in it, move it; a part in use can't be removed") {
+  json doc = sample();
+  json parts = json::array({{{"id", "main"}, {"name", "Main"}}, {{"id", "cap"}, {"name", "Cap"}, {"at", {0, 0, 20}}}});
+  auto a = applyOps(doc, {{{"op", "parts"}, {"value", parts}}});
+  CHECK(a.lines[0] == "Added a part");
+  applyOps(doc, {{{"op", "insert"},
+                  {"feature", {{"id", "cs"}, {"type", "sketch"}, {"part", "cap"}, {"plane", "XY"},
+                               {"entities", json::array({{{"type", "circle"}, {"r", 5}}})}}}},
+                 {{"op", "insert"}, {"feature", {{"id", "cx"}, {"type", "extrude"}, {"part", "cap"}, {"sketch", "cs"}, {"depth", 3}}}}});
+  json moved = parts;
+  moved[1]["at"] = {0, 0, 40};
+  auto c = applyOps(doc, {{{"op", "parts"}, {"value", moved}}});
+  CHECK(c.lines[0] == "Moved or renamed a part");
+  json before = doc;
+  CHECK_THROWS(applyOps(doc, {{{"op", "parts"}, {"value", json::array({parts[0]})}}}));
+  CHECK(doc == before);
+}

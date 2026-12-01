@@ -20,12 +20,22 @@ struct FeatureStatus {
   std::string warning;     // ok, but probably not what was meant
   bool cached = false;     // result reused from the previous rebuild
   double ms = 0;           // time spent on this feature in this rebuild
+  std::string part;        // the part it belongs to (its id; "" when the document has no parts)
+};
+
+// One placed part of the result. Its faces are body faces [faceStart, faceStart + faceCount).
+struct PartResult {
+  std::string id, name;
+  int faceStart = 0, faceCount = 0;
+  double volume = 0;
+  std::string error;  // bad placement
 };
 
 struct RebuildResult {
   Shape body;                          // null if no feature made a solid
   std::vector<std::string> faceOwner;  // feature id per face of `body`
   std::vector<FeatureStatus> features;
+  std::vector<PartResult> parts;       // one per part (empty when the document has no parts)
   std::map<std::string, double> parameters;
   int rebuilt = 0, reused = 0;
   double ms = 0;

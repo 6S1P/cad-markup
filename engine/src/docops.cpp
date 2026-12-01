@@ -184,7 +184,7 @@ void applyOne(json& root, const json& op, json& inverse, std::string& line, std:
     inverse = {{"op", "rollback"}, {"id", old}};
     line = value.is_null() ? "Rollback cleared" : "Rolled back to " + nameOf(features(root)[requireIndex(root, value.get<std::string>())]);
     id = value.is_null() ? "" : value.get<std::string>();
-  } else if (kind == "meshes" || kind == "sheets") {
+  } else if (kind == "meshes" || kind == "sheets" || kind == "parts") {
     // Reference meshes (STL) shown next to the model for markup, and Sketchbook sheets (2D
     // sketches in mm, design intent for Claude). The engine ignores both.
     json old = root.contains(kind) ? root[kind] : json();
@@ -194,10 +194,11 @@ void applyOne(json& root, const json& op, json& inverse, std::string& line, std:
     else root[kind] = value;
     inverse = {{"op", kind}, {"value", old}};
     size_t before = old.is_array() ? old.size() : 0, after = value.is_array() ? value.size() : 0;
-    std::string what = kind == "meshes" ? "reference mesh" : "sketch sheet";
-    line = after > before ? "Added a " + what : after < before ? "Removed a " + what : kind == "meshes" ? "Changed reference meshes" : "Edited a sketch sheet";
+    std::string what = kind == "meshes" ? "reference mesh" : kind == "sheets" ? "sketch sheet" : "part";
+    line = after > before ? "Added a " + what : after < before ? "Removed a " + what
+         : kind == "meshes" ? "Changed reference meshes" : kind == "sheets" ? "Edited a sketch sheet" : "Moved or renamed a part";
   } else {
-    throw DocError("unknown op \"" + kind + "\" (use set, insert, delete, move, param, rollback, meshes, sheets)");
+    throw DocError("unknown op \"" + kind + "\" (use set, insert, delete, move, param, rollback, meshes, sheets, parts)");
   }
 }
 
