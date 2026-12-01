@@ -886,6 +886,7 @@ function msgEl(m) {
   d.className = `msg ${m.from}${m.streaming ? ' streaming' : ''}${m.error ? ' error' : ''}`;
   d.dataset.id = m.id || '';
   if (m.from === 'tool') { d.textContent = m.text; d.title = m.error ? `Failed: ${m.error}` : m.text; return d; }
+  if (m.from === 'note' && m.action === 'login' && !m.done) return loginCard(d, m);
   if (m.from === 'note') { d.textContent = m.text; return d; }
   if (m.from === 'permission') {
     d.innerHTML = `<div><b>Claude wants to:</b> ${escapeHtml(m.text)}</div>${m.detail ? `<pre><code>${escapeHtml(m.detail)}</code></pre>` : ''}<div class="acts"></div>`;
@@ -910,6 +911,40 @@ function msgEl(m) {
   if (m.from === 'claude') body.innerHTML = md(m.text);
   else body.textContent = m.text || '(markup only)';
   return d;
+}
+
+// Sign in to Claude without a terminal: the hub runs `claude auth login`, which opens the
+// browser. Usually that finishes by itself; if the browser shows a code, it is pasted here.
+function loginCard(d, m) {
+  const L = state.login || {};
+  d.classList.add('login');
+  d.innerHTML = `<div>${escapeHtml(m.text)}</div>${L.error ? `<div class="err">${escapeHtml(L.error)}</div>` : ''}<div class="acts"></div>`;
+  const acts = d.querySelector('.acts');
+  const call = async (body) => {
+    const r = await hubFetch('/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const j = await r.json();
+    if (!r.ok) toast(j.error || 'Sign-in failed');
+    else setLogin(j);
+  };
+  if (!L.running) {
+    acts.innerHTML = `<button class="primary">${L.error ? 'Try again' : 'Sign in to Claude'}</button>`;
+    acts.querySelector('button').onclick = (e) => { e.target.disabled = true; call({ action: 'start' }); };
+    return d;
+  }
+  acts.innerHTML = `<div class="small">Finish signing in in your browser.${L.url ? ` <a href="${escapeHtml(L.url)}" target="_blank" rel="noopener noreferrer">Browser didn't open?</a>` : ''}</div>
+    <form class="code"><input placeholder="Code from the page, if it shows one" autocomplete="off"><button class="primary">Submit</button></form>
+    <button class="ghost" data-a="cancel">Cancel</button>`;
+  acts.querySelector('form').onsubmit = (e) => {
+    e.preventDefault();
+    const code = e.target.querySelector('input').value.trim();
+    if (code) { e.target.querySelector('button').disabled = true; call({ action: 'code', code }); }
+  };
+  acts.querySelector('[data-a=cancel]').onclick = () => call({ action: 'cancel' });
+  return d;
+}
+function setLogin(l) {
+  state.login = l;
+  for (const m of state.messages) if (m.action === 'login' && !m.done) $('#thread').querySelector(`[data-id="${CSS.escape(m.id)}"]`)?.replaceWith(msgEl(m));
 }
 
 function renderThread() {
@@ -1011,7 +1046,7 @@ let lastModelId = null;
 async function refreshState(first = false) {
   try {
     const s = await (await hubFetch('/api/state')).json();
-    if (first) state.messages = s.messages || [];
+    if (first) { state.messages = s.messages || []; state.login = s.login; }
     renderSessions(s.sessions, s.model?.sessionId);
     if (first) renderThread();
     if (s.model && s.model.id !== lastModelId) { lastModelId = s.model.id; showModel(s.model); }
@@ -1026,6 +1061,7 @@ function connect() {
   es.addEventListener('message', (e) => addMessage(JSON.parse(e.data)));
   es.addEventListener('message-update', (e) => updateMessage(JSON.parse(e.data)));
   es.addEventListener('delta', (e) => appendDelta(JSON.parse(e.data)));
+  es.addEventListener('login', (e) => setLogin(JSON.parse(e.data)));
   es.onerror = () => {
     renderSessions([], null);
     // A 403 (new hub, new token) closes the stream for good: get the token again and reconnect.

@@ -96,7 +96,7 @@ try {
 
   await step('requests without a token get 403 (/api/state, /api/submit, /api/show, /events, /models)', async () => {
     for (const [p, method] of [['/api/state'], ['/api/submit', 'POST'], ['/api/show', 'POST'], ['/events'], ['/api/ping'], ['/api/wait?session=x&timeout=1'],
-      ['/api/chats', 'POST'], ['/api/chats/action', 'POST'], ['/api/permission', 'POST']]) {
+      ['/api/chats', 'POST'], ['/api/chats/action', 'POST'], ['/api/permission', 'POST'], ['/api/login', 'POST']]) {
       const r = await req(p, { method, origin: ORIGIN, body: method ? {} : undefined });
       assert.equal(r.status, 403, p);
     }
@@ -253,6 +253,20 @@ try {
     const run = fakeRuns().at(-1);
     assert.equal(run.args[run.args.indexOf('--resume') + 1], chatId);
     assert.ok(!run.args.includes('--session-id'));
+  });
+
+  await step('signing in from the app: Sign in card, code pasted in, the failed message is sent again', async () => {
+    await say('hello, login please');
+    const card = await until(async () => (await chatMsgs()).find(m => m.action === 'login' && !m.done), 'the Sign in card');
+    const login = (body) => req('/api/login', { token: token(), origin: ORIGIN, method: 'POST', body });
+    assert.equal((await login({ action: 'code', code: 'x' })).status, 409, 'no code before sign-in starts');
+    assert.equal((await login({ action: 'start' })).status, 200);
+    await until(async () => /^https:\/\/example\.test\/oauth/.test((await state()).login.url), 'the sign-in URL');
+    assert.equal((await login({ action: 'code', code: 'good' })).status, 200);
+    await until(async () => (await chatMsgs()).some(m => m.from === 'claude' && m.text === 'Echo: hello, login please'), 'the resent message');
+    assert.equal((await chatMsgs()).find(m => m.id === card.id).done, true, 'card marked signed in');
+    assert.equal((await state()).login.running, false);
+    assert.ok(fakeRuns().some(r => r.args[0] === 'auth' && r.args[1] === 'login'), 'ran claude auth login');
   });
 
   await step('app sessions and the conversation are saved for the next hub', async () => {

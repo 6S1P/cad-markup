@@ -304,6 +304,16 @@ button, select, textarea { font: inherit; color: inherit; }
 .msg.tool::before { content: "› "; color: var(--accent); }
 .msg.tool.error { color: #c0392b; }
 .msg.note { align-self: center; max-width: 100%; text-align: center; color: var(--muted); font-size: 12px; padding: 2px 8px; }
+.msg.note.login {
+  align-self: stretch; text-align: left; color: var(--text); font-size: 13px; padding: 8px 11px; border-radius: 12px; white-space: normal;
+  background: color-mix(in srgb, var(--accent) 8%, var(--panel)); border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+  display: flex; flex-direction: column; gap: 6px;
+}
+.msg.note.login .err { color: #c0392b; font-size: 12px; }
+.msg.note.login .acts { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.msg.note.login .small { font-size: 12px; color: var(--muted); }
+.msg.note.login form { display: flex; gap: 6px; width: 100%; }
+.msg.note.login input { flex: 1; min-width: 0; }
 .msg.permission {
   align-self: stretch; max-width: 100%; white-space: normal;
   background: color-mix(in srgb, #e0a800 10%, var(--panel)); border: 1px solid color-mix(in srgb, #e0a800 45%, var(--line));

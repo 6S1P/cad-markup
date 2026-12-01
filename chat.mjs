@@ -114,6 +114,7 @@ export class AppChat extends EventEmitter {
 
   // content: Anthropic message content blocks ([{type:'text', text}, {type:'image', source}...]).
   send(content) {
+    this.lastContent = content;  // sent again after a sign-in, if this one fails for lack of one
     this.start();
     this.setBusy(true);
     this.write({ type: 'user', message: { role: 'user', content } });

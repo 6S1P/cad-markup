@@ -100,7 +100,7 @@ function resumeCommand(c) {
 }
 
 function publicState() {
-  return { sessions: liveSessions(), model: hub.model, messages: hub.messages.slice(-200) };
+  return { sessions: liveSessions(), model: hub.model, messages: hub.messages.slice(-200), login: loginInfo() };
 }
 
 // ── Conversation log (all sessions), saved so it survives a hub takeover ──
@@ -134,9 +134,58 @@ function patch(msg, change) { Object.assign(msg, change); broadcast('message-upd
 
 // ── Sessions started from the app ──
 const CHAT_PROMPT = 'You are running inside the CAD Markup app: the user talks to you in its sidebar, next to the 3D model, and your text replies are shown there (markdown is fine). Their messages may include markup drawn on the model (pins, strokes, arrows, sketches) with coordinates in mm. In this session you do not need wait_for_markup or reply_in_app: just answer. After you change the model, export it again and call show_model so the user sees the result. Act first instead of asking, say which assumptions you made, and keep replies short.';
-const LOGIN_HINT = "Sessions started from CAD Markup use Claude Code's own login. Open a terminal, run `claude`, type /login once, then send your message again.";
+const AUTH_FAILED = /Failed to authenticate|not logged in|run \/login|Invalid API key|OAuth (session|token)[^.]*expired/i;
 let claudeExe;
 function claudeCommand() { if (claudeExe === undefined) claudeExe = findClaude(env('CLAUDE')); return claudeExe; }
+
+// ── Signing in to Claude Code from the app (no terminal) ──
+// The hub runs `claude auth login` itself: it opens the browser to sign in and finishes on
+// its own when the browser redirects back. If the browser shows a code instead, the app
+// sends it here and we type it in. Messages that failed for lack of a login are sent again.
+const login = { proc: null, url: '', error: '', out: '', cancelled: false, retry: new Map() };  // retry: chatId -> content
+function loginInfo() { return { running: !!login.proc, url: login.url, error: login.error }; }
+function startLogin() {
+  if (login.proc) return;
+  const c = claudeCommand();
+  if (!c) throw new Error('Claude Code was not found on this computer.');
+  Object.assign(login, { url: '', error: '', out: '', cancelled: false });
+  const p = spawn(c.cmd, [...c.pre, 'auth', 'login'], { env: cleanEnv(process.env), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  login.proc = p;
+  const read = (d) => {
+    login.out = (login.out + d).slice(-4000);
+    const m = /https:\/\/\S+/.exec(login.out);
+    if (m && m[0] !== login.url) { login.url = m[0]; broadcast('login', loginInfo()); }
+  };
+  p.stdout.setEncoding('utf8'); p.stdout.on('data', read);
+  p.stderr.setEncoding('utf8'); p.stderr.on('data', read);
+  p.stdin.on('error', () => { /* gone */ });
+  p.once('error', (e) => { login.error = `could not start Claude Code: ${e.message}`; });
+  p.once('exit', (code) => {
+    if (login.proc !== p) return;
+    login.proc = null;
+    if (code === 0) loginDone();
+    else if (!login.error && !login.cancelled) {
+      const last = login.out.split(/\r?\n/).map(l => l.trim()).filter(l => l && !/https?:\/\/|Paste code/i.test(l)).slice(-2).join(' ');
+      login.error = last || `Sign-in did not finish (exit ${code}).`;
+    }
+    broadcast('login', loginInfo());
+  });
+  broadcast('login', loginInfo());
+}
+function loginDone() {
+  for (const m of hub.messages) if (m.action === 'login' && !m.done) patch(m, { done: true, text: 'Signed in to Claude.' });
+  for (const [id, content] of login.retry) {
+    const chat = hub.chats.get(id);
+    if (!chat) continue;
+    // The old process may still hold the expired login: end it, the resend starts a fresh one.
+    const wasRunning = chat.running;
+    chat.close();
+    setTimeout(() => {
+      try { chat.send(content); broadcast('state'); } catch (e) { post({ from: 'note', sessionId: id, text: e.message }); }
+    }, wasRunning ? 1500 : 0);
+  }
+  login.retry.clear();
+}
 
 // Give the session this MCP server unless the user's Claude Code config already has it.
 function needsOwnMcp(cwd) {
@@ -167,6 +216,12 @@ function makeChat(rec) {
     mcpConfig: needsOwnMcp(rec.cwd) ? { mcpServers: { 'cad-markup': { command: process.execPath, args: [path.join(__dirname, 'server.mjs')] } } } : undefined,
   });
   let live = null;  // the reply currently streaming in
+  // Not signed in (or the sign-in expired): offer a Sign in button, and resend this message after.
+  const needsLogin = () => {
+    if (chat.lastContent) login.retry.set(chat.id, chat.lastContent);
+    if (hub.messages.some(m => m.sessionId === chat.id && m.action === 'login' && !m.done)) return;
+    post({ from: 'note', sessionId: chat.id, action: 'login', text: 'Claude needs you to sign in. Your message is sent again once you have.' });
+  };
   const endLive = () => { if (live) { patch(live, { streaming: false }); live = null; } };
   const expire = () => { for (const m of hub.messages) if (m.sessionId === chat.id && m.state === 'pending') patch(m, { state: 'expired' }); };
   chat.on('delta', (t) => {
@@ -177,7 +232,7 @@ function makeChat(rec) {
   chat.on('text', (t) => {
     if (live) { patch(live, { text: t, streaming: false }); live = null; }
     else post({ from: 'claude', sessionId: chat.id, text: t });
-    if (/Failed to authenticate|not logged in|run \/login|Invalid API key/i.test(t)) post({ from: 'note', sessionId: chat.id, text: LOGIN_HINT });
+    if (AUTH_FAILED.test(t)) needsLogin();
   });
   chat.on('tool', ({ id, name, input }) => { endLive(); post({ from: 'tool', sessionId: chat.id, toolUseId: id, tool: name, text: toolSummary(name, input) }); });
   chat.on('tool-error', ({ id, text }) => {
@@ -190,7 +245,12 @@ function makeChat(rec) {
   });
   chat.on('busy', (b) => { if (!b) { endLive(); expire(); } broadcast('state'); });
   chat.on('started', saveSoon);
-  chat.on('error', (msg) => post({ from: 'note', sessionId: chat.id, text: msg }));
+  chat.on('error', (msg) => {
+    if (AUTH_FAILED.test(msg)) return needsLogin();
+    // A turn that failed for lack of a sign-in already has the Sign in card: no second note.
+    if (/^the turn ended with an error/.test(msg) && login.retry.has(chat.id)) return;
+    post({ from: 'note', sessionId: chat.id, text: msg });
+  });
   chat.on('exit', () => { endLive(); expire(); broadcast('state'); });
   return chat;
 }
@@ -461,6 +521,17 @@ async function handle(req, res) {
       else return sendJson(res, 400, { error: 'action must be stop, close or remove' });
       broadcast('state');
       return sendJson(res, 200, { ok: true, resume: resumeCommand(chat) });
+    }
+
+    if (p === '/api/login' && req.method === 'POST') {
+      const b = await readBody(req);
+      if (b.action === 'start') startLogin();
+      else if (b.action === 'code') {
+        if (!login.proc) return sendJson(res, 409, { error: 'Sign-in is not running. Press Sign in again.' });
+        login.proc.stdin.write(String(b.code || '').trim() + '\n');
+      } else if (b.action === 'cancel') { if (login.proc) { login.cancelled = true; login.proc.kill(); } }
+      else return sendJson(res, 400, { error: 'action must be start, code or cancel' });
+      return sendJson(res, 200, loginInfo());
     }
 
     if (p === '/api/permission' && req.method === 'POST') {

@@ -148,8 +148,9 @@ There are two kinds of sessions in the menu at the top of the sidebar:
   it edit freely) shows up as an **Allow / Deny** card. **Stop** ends the current turn.
   These are ordinary Claude Code sessions saved on disk: **⋯ → Continue in Claude** gives you the
   `claude --resume <id>` command to open the same conversation in a terminal (stop it in the app
-  first). They use Claude Code's own login: if you only use the Claude desktop app, run `claude`
-  in a terminal once and type `/login`.
+  first). They use Claude Code's own login. If it is missing or expired, the chat shows a
+  **Sign in to Claude** button: it opens your browser to sign in (paste the code into the app if
+  the page shows one), and your message is sent again once you're signed in. No terminal needed.
 
 ## Which session receives it
 
