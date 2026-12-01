@@ -24,6 +24,19 @@ ClaudeProcess::~ClaudeProcess() {
 
 QString ClaudeProcess::resumeCommand() const { return QString("cd \"%1\"; claude --resume %2").arg(QDir::toNativeSeparators(cwd_), id_); }
 
+void ClaudeProcess::setModel(const QString& model) {
+  if (model == model_) return;
+  model_ = model;
+  if (running() && !busy_) close();  // the next message starts it again with the new model
+}
+
+QString ClaudeProcess::modelLabel(const QString& m) {
+  if (m == "opus") return "Opus";
+  if (m == "sonnet") return "Sonnet";
+  if (m == "haiku") return "Haiku";
+  return m.isEmpty() ? "Default model" : m;
+}
+
 void ClaudeProcess::configure(const QString& mcpUrl, const QString& token, const QString& systemPrompt) {
   mcpUrl_ = mcpUrl;
   token_ = token;
@@ -80,6 +93,7 @@ bool ClaudeProcess::start() {
                       "--tools", "", "--strict-mcp-config", "--mcp-config", QString::fromUtf8(QJsonDocument(mcp).toJson(QJsonDocument::Compact)),
                       "--allowedTools", "mcp__cad__*", "--permission-prompt-tool", "stdio"};
   args << (started_ ? "--resume" : "--session-id") << id_;
+  if (!model_.isEmpty()) args << "--model" << model_;
   if (!systemPrompt_.isEmpty()) args << "--append-system-prompt" << systemPrompt_;
 
   proc_ = new QProcess(this);
@@ -167,6 +181,7 @@ void ClaudeProcess::onLine(const QByteArray& line) {
         if (detail.isEmpty()) detail = in["what"].toString();
         if (name == "cad_reply") continue;  // its text shows as a reply anyway
         emit tool(name + (detail.isEmpty() ? "" : ": " + detail));
+        emit toolUse(name, in);
       }
     }
   } else if (type == "user") {

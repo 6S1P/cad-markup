@@ -42,6 +42,7 @@ public:
   void focusInput();
   void focusMarkNote(int uid);
   void sendText(const QString& text);  // as if typed and sent (screenshot runs)
+  QString statusText() const;          // the line under the header (checks)
 
 protected:
   bool eventFilter(QObject* o, QEvent* e) override;
@@ -70,7 +71,13 @@ private:
   void scrollDown(const QString& sessionId);
   void send();
   void deliver(const QString& sid, const Sent& msg);
-  ClaudeProcess* newAppSession(const QString& name = {});
+  ClaudeProcess* newAppSession(const QString& name = {}, const QString& model = QString("default"));
+  void warm(ClaudeProcess* p);         // start Claude Code for a chat that was opened
+  QString defaultModel() const;
+  void showMoreMenu();
+  // "Editing #4 "Upright wall"" for a tool call, from its input.
+  QString describeTool(const QString& name, const QJsonObject& input) const;
+  void updateProgress();
   ClaudeProcess* app(const QString& id) const;
   void wire(ClaudeProcess* p);
   void refreshSessions();
@@ -92,7 +99,11 @@ private:
   Markup* markup_;
   QComboBox* sessions_;
   QToolButton* newBtn_;
+  QToolButton* moreBtn_ = nullptr;
   QLabel* status_;
+  QTimer* progressTimer_ = nullptr;     // ticks while Claude works, for the elapsed time
+  QMap<QString, QString> activity_;     // session -> what it is doing now
+  QMap<QString, qint64> turnStart_;     // session -> when the current turn started (ms since epoch)
   QLabel* statusDot_;
   QStackedWidget* pages_;
   QMap<QString, Page> pageMap_;
