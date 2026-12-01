@@ -102,3 +102,22 @@ TEST_CASE("type labels") {
   CHECK(markTypeLabel("measure") == "Measure");
   CHECK(markTypeLabel("weird") == "weird");
 }
+
+TEST_CASE("move: new points and owner; moved while dragging, changed when done") {
+  Markup mk;
+  int a = mk.add(pin({0, 0, 0}, "here", "wall", 3));
+  QSignalSpy changed(&mk, &Markup::changed), moved(&mk, &Markup::moved);
+  Mark m = mk.marks()[0];
+  m.points = {{5, 5, 5}};
+  m.owner = "base";
+  m.face = 0;
+  mk.move(a, m, false);
+  CHECK(moved.count() == 1);
+  CHECK(changed.count() == 0);
+  mk.move(a, m, true);
+  CHECK(changed.count() == 1);
+  CHECK(mk.marks()[0].note == "here");  // the note stays
+  CHECK(mk.describe(name).startsWith("#1 Pin (change) at (5, 5, 5) on face 0 of base"));
+  mk.move(999, m, true);  // unknown uid: nothing
+  CHECK(changed.count() == 1);
+}

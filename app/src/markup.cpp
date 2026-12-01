@@ -50,6 +50,17 @@ void Markup::setNote(int uid, const QString& note) {
   emit noteChanged(uid);
 }
 
+void Markup::move(int uid, const Mark& m, bool done) {
+  int i = indexOf(uid);
+  if (i < 0) return;
+  marks_[i].points = m.points;
+  marks_[i].normal = m.normal;
+  marks_[i].owner = m.owner;
+  marks_[i].face = m.face;
+  emit moved(uid);
+  if (done) emit changed();
+}
+
 void Markup::clear() {
   if (marks_.isEmpty()) return;
   marks_.clear();

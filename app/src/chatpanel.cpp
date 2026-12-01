@@ -360,7 +360,8 @@ void ChatPanel::addRow(const QString& sid, QWidget* w, Qt::Alignment align) {
   scrollDown(sid);
 }
 
-QLabel* ChatPanel::bubble(const QString& sid, const QString& text, bool mine, const QImage& shot, const QStringList& marks) {
+QLabel* ChatPanel::bubble(const QString& sid, const QString& text, bool mine, const QImage& shot, const QStringList& marks,
+                          const QVector<Mark>& sentMarks) {
   auto* frame = new QFrame;
   frame->setObjectName(mine ? "bubbleMine" : "bubbleClaude");
   frame->setMaximumWidth(mine ? 330 : 16777215);
@@ -371,12 +372,28 @@ QLabel* ChatPanel::bubble(const QString& sid, const QString& text, bool mine, co
     auto* img = new QLabel(frame);
     img->setPixmap(rounded(shot, 280, devicePixelRatioF()));
     img->setToolTip("The view you sent, with your marks");
+    if (!sentMarks.isEmpty()) {
+      img->setToolTip("The view you sent · click to show these marks on the model again");
+      img->setProperty("recallIndex", -1);
+      img->setCursor(Qt::PointingHandCursor);
+      img->installEventFilter(this);
+    }
     v->addWidget(img);
   }
-  for (const QString& m : marks) {
-    auto* l = new QLabel(m, frame);
+  if (!sentMarks.isEmpty()) {
+    recall_[frame] = sentMarks;
+    connect(frame, &QObject::destroyed, this, [this, frame]() { recall_.remove(frame); });
+  }
+  for (int i = 0; i < marks.size(); ++i) {
+    auto* l = new QLabel(marks[i], frame);
     l->setTextFormat(Qt::RichText);
     l->setWordWrap(true);
+    if (i < sentMarks.size()) {
+      l->setProperty("recallIndex", i);
+      l->setCursor(Qt::PointingHandCursor);
+      l->setToolTip("Show this mark on the model again");
+      l->installEventFilter(this);
+    }
     v->addWidget(l);
   }
   auto* l = new QLabel(frame);
@@ -500,6 +517,11 @@ void ChatPanel::rebuildMarks() {
     h->addWidget(del);
     marksLay_->addWidget(row);
     markRows_[uid] = row;
+    // Clicking the row (not its note field) shows the mark on the model.
+    row->setProperty("markUid", uid);
+    row->setCursor(Qt::PointingHandCursor);
+    row->setToolTip("Click to show it on the model");
+    row->installEventFilter(this);
   }
   marksBox_->setVisible(!marks.isEmpty());
   updateComposer();
@@ -593,8 +615,10 @@ void ChatPanel::send() {
   if (!sel.isEmpty()) full += "\n\n[Selected in the app: " + sel + "]";
   msg.text = full;
   input_->clear();
+  const QVector<Mark> sentMarks = markup_->marks();
   markup_->clear();
-  bubble(sid, text, true, shot, markLines);
+  win_->viewer()->hideRecalled();
+  bubble(sid, text, true, shot, markLines, sentMarks);
   if (!sel.isEmpty()) addNote(sid, "with your selection: " + sel);
   deliver(sid, msg);
   refreshSessions();
@@ -735,6 +759,19 @@ void ChatPanel::refreshSignInCards() {
 // ── misc ─────────────────────────────────────────────────────────────────────────
 
 bool ChatPanel::eventFilter(QObject* o, QEvent* e) {
+  if (e->type() == QEvent::MouseButtonPress && o->property("markUid").isValid()) {
+    emit markup_->focusRequested(o->property("markUid").toInt());
+    return false;
+  }
+  // A row (or the screenshot) of a sent message: show those marks on the model again.
+  if (e->type() == QEvent::MouseButtonPress && o->property("recallIndex").isValid()) {
+    QObject* frame = o->parent();
+    if (recall_.contains(frame)) {
+      win_->viewer()->showRecalled(recall_.value(frame), o->property("recallIndex").toInt());
+      win_->showModel();
+    }
+    return true;
+  }
   if (e->type() == QEvent::MouseButtonRelease && o->property("suggestion").isValid()) {
     input_->setPlainText(o->property("suggestion").toString());
     input_->setFocus();

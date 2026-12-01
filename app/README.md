@@ -44,6 +44,11 @@ as a skill and in the MCP server later).
   remove, note. Every mark gets a number on the model and a row in the chat box with its
   own note field. Send sends your text, each mark (type, intent, note, coordinates in mm,
   the numbered feature under it) and a screenshot of the view with the numbers on it.
+- **Editing marks:** drag a mark's number badge to move it (it re-attaches to the surface
+  under it; a measurement's end dots move one end). Ctrl+Z while a markup tool is on takes
+  back the mark being drawn, then the last mark, before it undoes model edits. Click a mark's
+  row in the chat box to zoom to it. In a message you sent, click a mark's row (or the
+  screenshot) to show that message's marks on the model again, paler; Esc hides them.
 - **Sketchbook:** a blank 2D sheet in mm for an idea that has no model yet (*Sketch an idea*
   on the start screen, Edit → New sketch sheet (Ctrl+Shift+K), or right-click the tree). Tools:
   select [V], line [L] (keeps going until Esc or right-click), rectangle [R], circle [C], arc [A]
