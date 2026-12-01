@@ -68,9 +68,13 @@ app/build/cadmarkup.exe engine/examples/bracket.cad.json
 ```
 
 **Installer:** `bash app/deploy.sh` builds `app/dist/CAD Markup/` (the app with every DLL it
-needs, ~270 MB) and, if [Inno Setup](https://jrsoftware.org/isinfo.php) is installed
-(`winget install JRSoftware.InnoSetup`), `app/dist/CADMarkup-Setup.exe` with a Start menu
-entry, a desktop icon and the app icon.
+needs, ~270 MB), checks that it starts and renders with only Windows on `PATH` (no MSYS2),
+and, if [Inno Setup 6](https://jrsoftware.org/isinfo.php) is installed, makes
+`app/dist/CADMarkup-Setup.exe` with a Start menu entry, a desktop icon and the app icon.
+Install Inno Setup once with `winget install JRSoftware.InnoSetup`.
+The script refuses to run while CAD Markup runs from `app/dist` (its files are locked, and
+deleting half of them would break that copy). `DIST=<folder>` writes somewhere else,
+`--no-check` skips the start check.
 
 **Files:** Windows chooses programs by the last extension, so `model.cad.json` is a `.json`
 file to Windows. The installer adds CAD Markup to *Open with* for `.json` rather than

@@ -1,17 +1,30 @@
 #!/usr/bin/env bash
-# Builds the app and collects it with every DLL it needs into app/dist/CAD Markup/,
-# then (if Inno Setup is installed) makes the installer app/dist/CADMarkup-Setup.exe.
-# Run from Git Bash or the MSYS2 UCRT64 shell:  bash app/deploy.sh
+# Builds the app and collects it with every DLL it needs into app/dist/CAD Markup/, checks
+# that the folder runs without MSYS2 on PATH, then (if Inno Setup is installed) makes the
+# installer app/dist/CADMarkup-Setup.exe.
+# Run from Git Bash or the MSYS2 UCRT64 shell:  bash app/deploy.sh [--no-check]
+# DIST=<folder> puts the output somewhere else than app/dist.
 set -euo pipefail
 cd "$(dirname "$0")"
 UCRT=/c/msys64/ucrt64
 export PATH="$UCRT/bin:$PATH"
+CHECK=1; [ "${1:-}" = "--no-check" ] && CHECK=0
+
+DIST="${DIST:-dist}"
+OUT="$DIST/CAD Markup"
+# A running copy of the app keeps its files locked: rm -rf would then delete half the
+# folder and leave a broken app. Renaming the exe fails while it runs, so try that first.
+if [ -f "$OUT/CADMarkup.exe" ]; then
+  if ! mv "$OUT/CADMarkup.exe" "$OUT/CADMarkup.exe.old" 2>/dev/null; then
+    echo "app/$OUT/CADMarkup.exe is running. Close CAD Markup and run this again." >&2
+    exit 1
+  fi
+fi
 
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release >/dev/null
 cmake --build build
 
-OUT="dist/CAD Markup"
-rm -rf dist
+rm -rf "$OUT" "$DIST/CADMarkup-Setup.exe"
 mkdir -p "$OUT"
 cp build/cadmarkup.exe "$OUT/CADMarkup.exe"
 cp icon.ico "$OUT/"
@@ -30,11 +43,27 @@ for pass in 1 2 3; do  # DLLs of DLLs
 done
 echo "App folder: app/$OUT ($(du -sh "$OUT" | cut -f1))"
 
+# The folder must run on a PC without MSYS2: start it with only Windows on PATH, render
+# an example offscreen, and check the screenshot came out.
+if [ "$CHECK" = 1 ]; then
+  tmp="$(mktemp -d)"
+  if CAD_MARKUP_PROFILE="$(cygpath -w "$tmp")" PATH="/c/Windows/System32:/c/Windows" \
+       /usr/bin/timeout 120 "$OUT/CADMarkup.exe" ../engine/examples/bracket.cad.json --shot "$(cygpath -w "$tmp/check.png")" \
+     && [ -s "$tmp/check.png" ]; then
+    echo "Check: the app folder runs without MSYS2 on PATH"
+    rm -rf "$tmp"
+  else
+    echo "Check FAILED: the app folder does not run without MSYS2 on PATH (a DLL or plugin is missing?)" >&2
+    rm -rf "$tmp"
+    exit 1
+  fi
+fi
+
 ISCC="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
-[ -x "$ISCC" ] || ISCC="$LOCALAPPDATA/Programs/Inno Setup 6/ISCC.exe"
+[ -x "$ISCC" ] || ISCC="${LOCALAPPDATA:-}/Programs/Inno Setup 6/ISCC.exe"
 if [ -x "$ISCC" ]; then
-  "$ISCC" //Qp installer.iss
-  echo "Installer: app/dist/CADMarkup-Setup.exe"
+  "$ISCC" //Qp "//DDist=$(cygpath -w "$DIST")" installer.iss
+  echo "Installer: app/$DIST/CADMarkup-Setup.exe"
 else
   echo "Inno Setup not found: install it once (winget install JRSoftware.InnoSetup) to build the installer."
 fi
