@@ -37,3 +37,21 @@ target_compile_definitions(cadmarkup PRIVATE _USE_MATH_DEFINES CADMARKUP_VERSION
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(cadmarkup PRIVATE -Wall -Wno-deprecated-declarations)
 endif()
+
+# Tests (ctest --test-dir app/build): unit tests for the markup text, and a check that runs
+# the app on the examples with --shot --demo and looks at what came out.
+option(CADMARKUP_TESTS "Build the app tests" ON)
+if(CADMARKUP_TESTS)
+  enable_testing()
+  find_package(Qt6 REQUIRED COMPONENTS Test)
+  find_package(doctest REQUIRED)
+  add_executable(test_markup tests/test_markup.cpp src/markup.cpp)
+  target_include_directories(test_markup PRIVATE src)
+  target_link_libraries(test_markup PRIVATE Qt6::Core Qt6::Test doctest::doctest)
+  add_test(NAME markup COMMAND test_markup)
+
+  add_executable(test_shot tests/test_shot.cpp)
+  target_link_libraries(test_shot PRIVATE Qt6::Gui)
+  add_test(NAME shot_examples COMMAND test_shot $<TARGET_FILE:cadmarkup> ${CMAKE_CURRENT_SOURCE_DIR}/../engine/examples)
+  set_tests_properties(shot_examples PROPERTIES TIMEOUT 400)
+endif()

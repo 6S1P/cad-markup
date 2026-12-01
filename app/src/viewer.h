@@ -43,6 +43,7 @@ public:
   QStringList showMeshes(const QList<MeshRef>& meshes);
   void setView(const QString& name);  // front back left right top bottom iso normal
   void fit();
+  bool hitsModel(const QPointF& p) { Hit h; return surfaceAt(p, h); }  // is the model (or a mesh) under this point?
   void setXray(bool on);
   void setSection(bool on);
   void setEdges(bool on);
