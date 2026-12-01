@@ -114,6 +114,27 @@ int main(int argc, char** argv) {
     check(moved > 5, QString("edit: dragging the badge moved mark 1 (%1 mm)").arg(moved, 0, 'f', 1));
     check(!rep["marks"].toArray().first()["owner"].toString().isEmpty(), "edit: the moved pin is still on the model");
   }
+  // Feature links: a reply that says "#4" (the fake Claude echoes the message) links to
+  // feature #4; clicking it selects that feature.
+  {
+    QString base = tmp.filePath("link");
+    QProcess p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-link"));
+    env.insert("CAD_MARKUP_CLAUDE", QDir(examples.filePath("../../test")).absoluteFilePath("fake-claude.mjs"));
+    env.insert("CAD_MARKUP_DEMO_SEND", "Make #4 thicker, not the pin #1");
+    env.insert("CAD_MARKUP_DEMO_LINK", "4");
+    p.setProcessEnvironment(env);
+    p.start(exe, {examples.filePath("bracket.cad.json"), "--shot", base + ".png", "--light"});
+    bool done = p.waitForFinished(90000);
+    if (!done) p.kill();
+    check(done && p.exitCode() == 0, "link: app ran and quit");
+    QFile rf(base + "-report.json");
+    QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+    QJsonArray sel = rep["selected"].toArray();
+    check(sel.size() == 1 && sel[0].toString() == "wall", "link: clicking #4 in the reply selected feature #4 (" +
+                                                              (sel.size() ? sel[0].toString() : QString("nothing")) + ")");
+  }
   // The Sketchbook: a sheet drawn with its tools (CAD_MARKUP_DEMO_SHEET), shown in the stage.
   {
     QString base = tmp.filePath("sheet");
