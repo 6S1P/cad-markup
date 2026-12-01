@@ -337,7 +337,8 @@ OpResult withBisect(Kernel& k, double value, const char* noun, const char* lette
     else hi = mid;
   }
   std::string msg = std::string(noun) + " " + letter + "=" + fmt(value) + " failed on " + std::to_string(count) +
-                    (count == 1 ? " edge" : " edges") + " (" + why + ")";
+                    (count == 1 ? " edge" : " edges");
+  if (why != std::string(noun) + " failed") msg += " (" + why + ")";  // skip the uninformative default
   if (lo > 0) {
     double shown = std::floor(lo * 10) / 10;
     if (shown <= 0) shown = lo;
