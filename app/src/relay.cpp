@@ -9,6 +9,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRandomGenerator>
+#include <QRegularExpression>
 #include <QTcpServer>
 #include <QUrlQuery>
 #include <QUuid>
@@ -28,6 +29,36 @@ json fromQt(const QByteArray& body) {
 QString s(const std::string& v) { return QString::fromStdString(v); }
 
 QString fmt(double v) { return QString::number(v, 'g', 6); }
+
+// Saved models: Documents/CAD Markup/<name>.cad.json, plus saved.json with a note per name
+// (what it is, where it came from) so any chat can find it again later.
+json readIndex() {
+  QFile f(MainWindow::libraryDir() + "/saved.json");
+  if (!f.open(QIODevice::ReadOnly)) return json::object();
+  try { json j = json::parse(f.readAll().toStdString()); return j.is_object() ? j : json::object(); } catch (...) { return json::object(); }
+}
+void writeIndex(const json& index) {
+  QFile f(MainWindow::libraryDir() + "/saved.json");
+  if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) f.write(QByteArray::fromStdString(index.dump(2) + "\n"));
+}
+QString safeName(QString n) {
+  n = n.trimmed();
+  n.replace(QRegularExpression(R"([<>:"/\\|?*\x00-\x1f])"), "-");
+  return n.left(100);
+}
+// A saved model by name: exact (any case), else the only one whose name contains it.
+QString findSaved(const QString& name, QString* err) {
+  QDir dir(MainWindow::libraryDir());
+  QStringList names;
+  for (const QFileInfo& fi : dir.entryInfoList({"*.cad.json"}, QDir::Files)) names << fi.fileName().chopped(9);
+  for (const QString& n : names) if (n.compare(name, Qt::CaseInsensitive) == 0) return dir.filePath(n + ".cad.json");
+  QStringList hits;
+  for (const QString& n : names) if (n.contains(name, Qt::CaseInsensitive)) hits << n;
+  if (hits.size() == 1) return dir.filePath(hits[0] + ".cad.json");
+  *err = hits.isEmpty() ? "No saved model called \"" + name + "\". Saved: " + (names.isEmpty() ? "none" : names.join(", "))
+                        : "More than one saved model matches \"" + name + "\": " + hits.join(", ");
+  return {};
+}
 
 const char* kInstructions =
     "These tools are the CAD Markup desktop app: a parametric CAD model (a .cad.json feature tree, mm, Z up) "
@@ -199,7 +230,7 @@ json Relay::toolList() {
  },
  {
   "name": "cad_read",
-  "description": "Read the model. what=summary (default: features in order with status and errors, parameters, volume, selection), document (the full .cad.json), feature (one feature's JSON + status; give id), playbook (modeling rules and the feature format).",
+  "description": "Read the model. what=summary (default: features in order with status and errors, parameters, volume, selection), document (the full .cad.json), feature (one feature's JSON + status; give id), playbook (modeling rules and the feature format), saved (the models the user saved, by name, with notes; open one with cad_open).",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -209,7 +240,8 @@ json Relay::toolList() {
       "summary",
       "document",
       "feature",
-      "playbook"
+      "playbook",
+      "saved"
      ]
     },
     "id": {
@@ -268,6 +300,20 @@ json Relay::toolList() {
   "name": "cad_view",
   "description": "See the 3D view as an image (what the user sees, or from a standard view). Use it to check a result visually.",
   "inputSchema": {"type": "object", "properties": {"view": {"type": "string", "enum": ["iso", "front", "back", "left", "right", "top", "bottom"]}, "width": {"type": "integer"}, "height": {"type": "integer"}}}
+ },
+ {
+  "name": "cad_save",
+  "description": "Save the model open in the app under a name, when the user asks to save it (e.g. \"save this as dive computer case\"). Saving again under the same name updates it. Any later chat can find it with cad_read what=saved and open it with cad_open.",
+  "inputSchema": {"type": "object", "properties": {
+   "name": {"type": "string", "description": "short, clear name, e.g. 'Dive computer case'"},
+   "note": {"type": "string", "description": "what it is and where it came from (repo, branch, script, version), so it can be found and rebuilt later"}},
+   "required": ["name"]}
+ },
+ {
+  "name": "cad_open",
+  "description": "Open a saved model in the app by name (from cad_read what=saved; a unique part of the name is enough), or any .cad.json / .step / .stl by path (a STEP or STL is imported into the model open now). Refuses if the open model has unsaved changes, unless discard=true.",
+  "inputSchema": {"type": "object", "properties": {
+   "name": {"type": "string"}, "path": {"type": "string"}, "discard": {"type": "boolean"}}}
  },
  {
   "name": "cad_export_step",
@@ -465,6 +511,20 @@ QFuture<json> Relay::callTool(const QString& sid, const QString& name, const jso
     if (name == "cad_read") {
       std::string what = args.value("what", "summary");
       if (what == "playbook") { sess.playbookSent = true; return ready(done(playbook())); }
+      if (what == "saved") {
+        json index = readIndex();
+        QStringList out;
+        for (const QFileInfo& fi : QDir(MainWindow::libraryDir()).entryInfoList({"*.cad.json"}, QDir::Files, QDir::Time)) {
+          QString n = fi.fileName().chopped(9);
+          json e = index.value(n.toStdString(), json::object());
+          out << QString("- %1 · saved %2%3").arg(n, fi.lastModified().toString("yyyy-MM-dd HH:mm"),
+                                                  e.contains("note") ? " · " + s(e["note"].get<std::string>()) : QString());
+        }
+        QString cur = model->path();
+        return ready(done(out.isEmpty() ? "No saved models yet (folder " + QDir::toNativeSeparators(MainWindow::libraryDir()) + ")."
+                                        : "Saved models, newest first (open with cad_open):\n" + out.join("\n") +
+                                              (cur.isEmpty() ? QString() : "\nOpen now: " + QDir::toNativeSeparators(cur))));
+      }
       if (what == "document") return ready(done(s(model->doc().dump(1))));
       if (what == "feature") {
         std::string id = args.value("id", "");
@@ -570,6 +630,35 @@ QFuture<json> Relay::callTool(const QString& sid, const QString& name, const jso
       json out = done(view.empty() ? "The 3D view as the user sees it." : "The 3D view from " + s(view) + ".");
       out["image"] = png.toBase64().toStdString();
       return ready(out);
+    }
+    if (name == "cad_save") {
+      QString n = safeName(s(args.value("name", "")));
+      if (n.isEmpty()) return ready(done("Give the model a name.", true));
+      QDir().mkpath(MainWindow::libraryDir());
+      QString path = MainWindow::libraryDir() + "/" + n + ".cad.json";
+      if (!win_->saveTo(path)) return ready(done("Could not write " + QDir::toNativeSeparators(path), true));
+      json index = readIndex();
+      json e = index.value(n.toStdString(), json::object());
+      if (args.contains("note") && args["note"].is_string()) e["note"] = args["note"];
+      e["saved"] = QDateTime::currentDateTime().toString(Qt::ISODate).toStdString();
+      index[n.toStdString()] = e;
+      writeIndex(index);
+      emit step(sid, "Saved as \"" + n + "\"", false);
+      return ready(done("Saved as \"" + n + "\" (" + QDir::toNativeSeparators(path) + "). Any chat can open it with cad_open."));
+    }
+    if (name == "cad_open") {
+      QString path = s(args.value("path", ""));
+      QString err;
+      if (path.isEmpty()) path = findSaved(s(args.value("name", "")), &err);
+      if (path.isEmpty()) return ready(done(err.isEmpty() ? "Give a name or a path." : err, true));
+      if (!QFileInfo::exists(path)) return ready(done("No file " + path, true));
+      const bool replaces = !QRegularExpression(R"(\.(step|stp|stl)$)", QRegularExpression::CaseInsensitiveOption).match(path).hasMatch();
+      if (replaces && model->dirty() && !args.value("discard", false))
+        return ready(done("The model open now has unsaved changes. cad_save it first (if the user wants to keep it), "
+                          "or call cad_open again with discard=true.", true));
+      if (!win_->openFile(path)) return ready(done("Could not open " + QDir::toNativeSeparators(path) + " (not a valid model?)", true));
+      emit step(sid, "Opened " + QFileInfo(path).fileName(), false);
+      return ready(done("Opened " + QDir::toNativeSeparators(path) + ".\n\n" + summary()));
     }
     if (name == "cad_export_step") {
       QString path = s(args.value("path", ""));
