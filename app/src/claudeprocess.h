@@ -1,0 +1,93 @@
+// A Claude Code session started by the app.
+//
+// Runs `claude -p` with stream-json in and out, using the user's own Claude login (no API
+// key). Its only tools are the app's CAD tools (the relay's MCP endpoint); Claude Code's
+// own tools (shell, files, web) are switched off. It is an ordinary saved Claude Code
+// session, so `claude --resume <id>` opens the same conversation in a terminal.
+#pragma once
+
+#include <QJsonObject>
+#include <QObject>
+#include <QImage>
+#include <QProcess>
+#include <QProcessEnvironment>
+
+class ClaudeProcess : public QObject {
+  Q_OBJECT
+public:
+  ClaudeProcess(QString id, QString name, QString cwd, bool started, QObject* parent = nullptr);
+  ~ClaudeProcess() override;
+
+  QString id() const { return id_; }
+  QString name() const { return name_; }
+  QString cwd() const { return cwd_; }
+  bool started() const { return started_; }
+  bool running() const { return proc_ && proc_->state() != QProcess::NotRunning; }
+  bool busy() const { return busy_; }
+  QString resumeCommand() const;
+  // The model for this chat: "" (Claude Code's default), "opus", "sonnet", "haiku". Changing
+  // it restarts the process on the next message (the conversation resumes).
+  QString model() const { return model_; }
+  void setModel(const QString& model);
+  static QString modelLabel(const QString& model);
+  // Starts Claude Code now (a chat was opened), so the first message doesn't wait for it.
+  bool warm() { return start(); }
+
+  // mcpUrl/token: the relay; systemPrompt: appended to Claude Code's own.
+  void configure(const QString& mcpUrl, const QString& token, const QString& systemPrompt);
+  // text plus optional images (PNG screenshots of the markup).
+  void send(const QString& text, const QList<QImage>& images = {});
+  void interrupt();
+  void close();
+
+  static QString findClaude();
+  // The environment for Claude Code, minus any host session's private wiring.
+  static QProcessEnvironment cleanEnvironment();
+
+signals:
+  void delta(const QString& text);
+  void text(const QString& text);
+  void tool(const QString& summary);
+  void toolUse(const QString& name, const QJsonObject& input);  // the same, with the tool's input
+  void toolError(const QString& text);
+  void busyChanged(bool busy);
+  void error(const QString& message);
+  void startedChanged();
+
+private:
+  bool start();
+  void write(const QJsonObject& o);
+  void onLine(const QByteArray& line);
+  void setBusy(bool b);
+
+  QString id_, name_, cwd_, model_;
+  bool started_;
+  QString mcpUrl_, token_, systemPrompt_;
+  QProcess* proc_ = nullptr;
+  QByteArray buf_;
+  QString stderr_;
+  bool busy_ = false, closing_ = false;
+};
+
+// Signs in to Claude Code without a terminal: runs `claude auth login`, which opens the
+// browser. It usually finishes by itself; if the sign-in page shows a code instead, the
+// app passes it in with submitCode().
+class ClaudeSignIn : public QObject {
+  Q_OBJECT
+public:
+  using QObject::QObject;
+  bool running() const { return proc_ && proc_->state() != QProcess::NotRunning; }
+  QString url() const { return url_; }
+  void start();
+  void submitCode(const QString& code);
+  void cancel();
+
+signals:
+  void changed();                              // running / url changed
+  void finished(bool ok, const QString& error);
+
+private:
+  QProcess* proc_ = nullptr;
+  QString url_, out_;
+  bool cancelled_ = false;
+};

@@ -1,0 +1,1478 @@
+#ifdef _WIN32
+#include <windows.h>  // PrintWindow, for screenshot runs
+#endif
+#include "mainwindow.h"
+
+#include <QActionGroup>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QDoubleSpinBox>
+#include <QFormLayout>
+#include <QInputDialog>
+#include <set>
+#include <QApplication>
+#include <QButtonGroup>
+#include <QCloseEvent>
+#include <QDir>
+#include <QDragEnterEvent>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QHBoxLayout>
+#include <QMenu>
+#include <QMessageBox>
+#include <QMimeData>
+#include <QMouseEvent>
+#include <cmath>
+#include <QPainter>
+#include <QPushButton>
+#include <QRegularExpression>
+#include <QScreen>
+#include <QSettings>
+#include <QSplitter>
+#include <QStackedWidget>
+#include <QStandardPaths>
+#include <QStyleHints>
+#include <QTabWidget>
+#include <QToolButton>
+#include <QVBoxLayout>
+
+#include "chatpanel.h"
+#include "docops.h"
+#include "markup.h"
+#include "panels.h"
+#include "relay.h"
+#include "sheet.h"
+#include "sketchbook.h"
+#include "theme.h"
+#include "viewer.h"
+
+using cad::json;
+
+namespace {
+// "Start from a plate": a 60 x 40 x 10 plate with its sizes as parameters.
+json plateDocument() {
+  return json::parse(R"({"version": 1, "units": "mm", "parameters": {"width": 60, "depth": 40, "thickness": 10},
+    "features": [
+      {"id": "base_sketch", "type": "sketch", "name": "Base sketch", "plane": "XY",
+       "entities": [{"type": "rectangle", "width": "width", "height": "depth"}]},
+      {"id": "base", "type": "extrude", "name": "Base plate", "sketch": "base_sketch", "depth": "thickness"}]})");
+}
+
+QFrame* vline(QWidget* parent) {
+  auto* f = new QFrame(parent);
+  f->setFixedSize(1, 22);
+  f->setStyleSheet(theme::css("background: {line};"));
+  return f;
+}
+
+bool isModelFile(const QString& path) {
+  QString p = path.toLower();
+  return p.endsWith(".step") || p.endsWith(".stp") || p.endsWith(".stl");
+}
+}  // namespace
+
+MainWindow::MainWindow() {
+  model_ = new AppModel(this);
+  markup_ = new Markup(this);
+  QSettings st;
+  dark_ = st.value("dark", qApp->styleHints()->colorScheme() == Qt::ColorScheme::Dark).toBool();
+  theme::apply(dark_);
+  buildUi();
+  applyTheme(dark_);
+  restoreGeometry(st.value("geometry").toByteArray());
+  setAcceptDrops(true);
+
+  connect(model_, &AppModel::rebuilt, this, &MainWindow::onRebuilt);
+  connect(model_, &AppModel::busyChanged, this, [this](bool b) { busy_->setText(b ? "Rebuilding…" : ""); });
+  connect(model_, &AppModel::dirtyChanged, this, [this]() { updateTitle(); });
+  connect(model_, &AppModel::historyChanged, this, &MainWindow::updateUndo);
+  connect(markup_, &Markup::changed, this, &MainWindow::updateUndo);
+  connect(&autosaveTimer_, &QTimer::timeout, this, &MainWindow::autosave);
+  autosaveTimer_.start(30'000);
+
+  model_->load(cad::newDocument(), {});
+  updateTitle();
+  updateStage();
+  relay_->start();
+}
+
+// ── Layout ────────────────────────────────────────────────────────────────────────
+
+QToolButton* MainWindow::iconButton(const QString& icon, const QString& tip, QWidget* parent) {
+  auto* b = new QToolButton(parent);
+  b->setIcon(theme::icon(icon));
+  b->setIconSize(QSize(18, 18));
+  b->setToolTip(tip);
+  b->setCursor(Qt::PointingHandCursor);
+  icons_ << qMakePair(QPointer<QAbstractButton>(b), icon);
+  return b;
+}
+
+void MainWindow::refreshIcons() {
+  for (auto& [b, name] : icons_) {
+    if (!b) continue;
+    QColor c = b->objectName() == "railTool" && b->isChecked() ? theme::t().accentInk : QColor();
+    auto* tb = qobject_cast<QToolButton*>(b.data());
+    if (tb && tb->defaultAction()) tb->defaultAction()->setIcon(theme::icon(name, c));
+    else b->setIcon(theme::icon(name, c));
+  }
+}
+
+void MainWindow::buildUi() {
+  relay_ = new Relay(this);
+  viewer_ = new Viewer(this);
+  viewer_->setMarkup(markup_);
+  tree_ = new FeatureTree(this);
+  props_ = new PropertyPanel(this);
+  params_ = new ParamsPanel(this);
+  chat_ = new ChatPanel(this, relay_, markup_);
+  chat_->setObjectName("sidePanel");
+  chat_->setAttribute(Qt::WA_StyledBackground);
+
+  auto* central = new QWidget(this);
+  auto* v = new QVBoxLayout(central);
+  v->setContentsMargins(0, 0, 0, 0);
+  v->setSpacing(0);
+  v->addWidget(buildTopBar());
+  split_ = new QSplitter(Qt::Horizontal, central);
+  split_->setHandleWidth(1);
+  split_->setChildrenCollapsible(false);
+  QWidget* left = buildLeftPanel();
+  auto* right = new QWidget(split_);
+  right->setObjectName("rightPanel");
+  auto* rl = new QVBoxLayout(right);
+  rl->setContentsMargins(0, 0, 0, 0);
+  rl->addWidget(chat_);
+  right->setAttribute(Qt::WA_StyledBackground);
+  split_->addWidget(left);
+  split_->addWidget(buildStage());
+  split_->addWidget(right);
+  split_->setStretchFactor(1, 1);
+  left->setMinimumWidth(220);
+  right->setMinimumWidth(330);
+  split_->setSizes({270, 900, 400});
+  QByteArray saved = QSettings().value("split").toByteArray();
+  if (!saved.isEmpty()) split_->restoreState(saved);
+  v->addWidget(split_, 1);
+  setCentralWidget(central);
+
+  auto edits = [this](const OpList& ops, const QString& label) { edit(ops.ops, label); };
+  connect(tree_, &FeatureTree::editOps, this, edits);
+  connect(props_, &PropertyPanel::editOps, this, edits);
+  connect(params_, &ParamsPanel::editOps, this, edits);
+  connect(tree_, &FeatureTree::removeMesh, this, [this](const QString& id) {
+    json meshes = json::array();
+    for (const auto& m : model_->doc().value("meshes", json::array())) if (m.value("id", "") != id.toStdString()) meshes.push_back(m);
+    edit({{{"op", "meshes"}, {"value", meshes}}}, "Remove mesh");
+  });
+  connect(tree_, &FeatureTree::countChanged, this, [this](int features, int meshes, int sheets) {
+    QStringList parts;
+    if (features) parts << QString("%1 feature%2").arg(features).arg(features == 1 ? "" : "s");
+    if (meshes) parts << QString("%1 mesh%2").arg(meshes).arg(meshes == 1 ? "" : "es");
+    if (sheets) parts << QString("%1 sheet%2").arg(sheets).arg(sheets == 1 ? "" : "s");
+    treeCount_->setText(parts.join(" · "));
+  });
+  connect(tree_, &FeatureTree::openSheet, this, &MainWindow::openSheet);
+  connect(tree_, &FeatureTree::partAction, this, &MainWindow::partAction);
+  connect(tree_, &FeatureTree::newSheet, this, &MainWindow::newSheet);
+  connect(tree_, &FeatureTree::removeSheet, this, [this](const QString& id) {
+    json keep = json::array();
+    for (const auto& s : sheets()) if (s.value("id", "") != id.toStdString()) keep.push_back(s);
+    edit({{{"op", "sheets"}, {"value", keep}}}, "Delete sheet");
+  });
+  connect(tree_, &FeatureTree::renameSheet, this, [this](const QString& id, const QString& name) {
+    for (json s : sheets())
+      if (s.value("id", "") == id.toStdString()) { s["name"] = name.toStdString(); editSheet(s, "Rename sheet"); }
+  });
+  connect(tree_, &FeatureTree::selectionIds, this, [this](const QStringList& ids) {
+    if (!ids.isEmpty() && stageStack_->currentWidget() == sheetArea_) updateStage(true);
+    viewer_->highlightFeatures(ids);
+    showProperties(ids.value(0));
+    chat_->selectionChanged();
+  });
+  connect(viewer_, &Viewer::picked, this, [this](const QList<Pick>& picks) {
+    QStringList owners;
+    for (const Pick& p : picks) if (p.kind != "mesh" && !p.feature.isEmpty() && !owners.contains(p.feature)) owners << p.feature;
+    tree_->selectIds(owners);
+    if (!owners.isEmpty()) showProperties(owners.first());
+    chat_->selectionChanged();
+  });
+  connect(viewer_, &Viewer::markClicked, chat_, &ChatPanel::focusMarkNote);
+  connect(viewer_, &Viewer::hintChanged, hint_, &QLabel::setText);
+  hint_->setText(viewer_->hint());
+}
+
+QWidget* MainWindow::buildTopBar() {
+  auto* bar = new QWidget(this);
+  bar->setObjectName("topBar");
+  bar->setAttribute(Qt::WA_StyledBackground);
+  bar->setFixedHeight(52);
+  auto* h = new QHBoxLayout(bar);
+  h->setContentsMargins(10, 6, 12, 6);
+  h->setSpacing(4);
+
+  // Menu (everything, with shortcuts), logo, document name.
+  auto* menuBtn = iconButton("menu", "Menu", bar);
+  auto* menu = new QMenu(this);
+  buildMenu(menu);
+  connect(menuBtn, &QToolButton::clicked, this, [menuBtn, menu]() { menu->exec(menuBtn->mapToGlobal(QPoint(0, menuBtn->height() + 4))); });
+  auto* logo = new QLabel(bar);
+  logo->setPixmap(QIcon(":/icon.png").pixmap(22, 22));
+  auto* names = new QVBoxLayout;
+  names->setSpacing(0);
+  docTitle_ = new QLabel(bar);
+  docTitle_->setObjectName("docTitle");
+  docSub_ = new QLabel(bar);
+  docSub_->setObjectName("docSub");
+  names->addWidget(docTitle_);
+  names->addWidget(docSub_);
+  h->addWidget(menuBtn);
+  h->addSpacing(4);
+  h->addWidget(logo);
+  h->addSpacing(6);
+  h->addLayout(names);
+  h->addSpacing(18);
+
+  auto* importBtn = iconButton("import", "Import a model: STEP to build on, STL to mark up (Ctrl+I)", bar);
+  connect(importBtn, &QToolButton::clicked, this, &MainWindow::importModel);
+  auto* openBtn = iconButton("open", "Open (Ctrl+O)", bar);
+  connect(openBtn, &QToolButton::clicked, this, &MainWindow::open);
+  auto* saveBtn = iconButton("save", "Save (Ctrl+S)", bar);
+  connect(saveBtn, &QToolButton::clicked, this, &MainWindow::save);
+  auto* undoBtn = iconButton("undo", "Undo (Ctrl+Z)", bar);
+  auto* redoBtn = iconButton("redo", "Redo (Ctrl+Y)", bar);
+  connect(undoBtn, &QToolButton::clicked, undoAct_, &QAction::trigger);
+  connect(redoBtn, &QToolButton::clicked, redoAct_, &QAction::trigger);
+  auto syncUndo = [undoBtn, redoBtn, this]() {
+    undoBtn->setEnabled(undoAct_->isEnabled());
+    redoBtn->setEnabled(redoAct_->isEnabled());
+    undoBtn->setToolTip(undoAct_->text() + " (Ctrl+Z)");
+    redoBtn->setToolTip(redoAct_->text() + " (Ctrl+Y)");
+  };
+  connect(undoAct_, &QAction::changed, this, syncUndo);
+  connect(redoAct_, &QAction::changed, this, syncUndo);
+  syncUndo();
+  for (QWidget* w : {(QWidget*)importBtn, (QWidget*)openBtn, (QWidget*)saveBtn}) h->addWidget(w);
+  h->addSpacing(6);
+  h->addWidget(vline(bar));
+  h->addSpacing(6);
+  h->addWidget(undoBtn);
+  h->addWidget(redoBtn);
+  h->addStretch(1);
+
+  // Views as a segmented control, then display toggles.
+  auto* seg = new QFrame(bar);
+  seg->setObjectName("segment");
+  auto* sl = new QHBoxLayout(seg);
+  sl->setContentsMargins(2, 2, 2, 2);
+  sl->setSpacing(0);
+  auto* views = new QButtonGroup(seg);
+  for (auto [label, name] : std::initializer_list<std::pair<const char*, const char*>>{{"Iso", "iso"}, {"Front", "front"}, {"Top", "top"}, {"Right", "right"}}) {
+    auto* b = new QToolButton(seg);
+    b->setText(label);
+    b->setCheckable(true);
+    b->setCursor(Qt::PointingHandCursor);
+    QString n = name;
+    connect(b, &QToolButton::clicked, this, [this, n]() { viewer_->setView(n); });
+    views->addButton(b);
+    sl->addWidget(b);
+    if (n == "iso") b->setChecked(true);
+  }
+  h->addWidget(seg);
+  auto* fitBtn = iconButton("fit", "Fit (F)", bar);
+  connect(fitBtn, &QToolButton::clicked, this, [this]() { viewer_->fit(); });
+  h->addWidget(fitBtn);
+  h->addSpacing(6);
+  h->addWidget(vline(bar));
+  h->addSpacing(6);
+  auto toggle = [&](QAction* a, const QString& icon) {
+    auto* b = iconButton(icon, a->text() + (a->shortcut().isEmpty() ? "" : " (" + a->shortcut().toString() + ")"), bar);
+    a->setIcon(theme::icon(icon));
+    b->setDefaultAction(a);
+    b->setToolTip(a->toolTip());
+    h->addWidget(b);
+  };
+  toggle(xrayAct_, "xray");
+  toggle(sectionAct_, "section");
+  toggle(edgesAct_, "edges");
+  h->addSpacing(6);
+  h->addWidget(vline(bar));
+  h->addSpacing(6);
+  toggle(detailsAct_, "sliders");
+  auto* themeBtn = iconButton(dark_ ? "sun" : "moon", "Light / dark", bar);
+  connect(themeBtn, &QToolButton::clicked, this, [this, themeBtn]() {
+    darkAct_->setChecked(!dark_);
+    for (auto& [b, name] : icons_) if (b == themeBtn) name = dark_ ? "sun" : "moon";
+    refreshIcons();
+  });
+  h->addWidget(themeBtn);
+  return bar;
+}
+
+void MainWindow::buildMenu(QMenu* m) {
+  auto add = [this, m](QMenu* menu, const QString& text, QKeySequence key, auto fn) {
+    QAction* a = menu->addAction(text, key, this, fn);
+    addAction(a);  // shortcuts work without a menu bar
+    return a;
+  };
+  QMenu* file = m->addMenu("File");
+  add(file, "New", QKeySequence::New, [this]() { newFile(); });
+  add(file, "Open…", QKeySequence::Open, [this]() { open(); });
+  recentMenu_ = file->addMenu("Open recent");
+  add(file, "Import a model…", QKeySequence(Qt::CTRL | Qt::Key_I), [this]() { importModel(); });
+  file->addSeparator();
+  add(file, "Save", QKeySequence::Save, [this]() { save(); });
+  add(file, "Save as…", QKeySequence::SaveAs, [this]() { saveAs(); });
+  add(file, "Export STEP…", QKeySequence(), [this]() { exportStep(); });
+  file->addSeparator();
+  add(file, "Exit", QKeySequence::Quit, [this]() { close(); });
+  refreshRecent();
+
+  QMenu* editM = m->addMenu("Edit");
+  undoAct_ = add(editM, "Undo", QKeySequence::Undo, [this]() {
+    // While marking up (a markup tool is on), Ctrl+Z takes back the mark being drawn, then the
+    // last mark, before it touches the model.
+    if (stageStack_->currentWidget() == viewArea_ && viewer_->tool() != "select") {
+      if (viewer_->cancelDrafting()) return;
+      if (!markup_->isEmpty()) { markup_->remove(markup_->marks().back().uid); return; }
+    }
+    model_->undo();
+  });
+  redoAct_ = add(editM, "Redo", QKeySequence::Redo, [this]() { model_->redo(); });
+  undoAct_->setEnabled(false);
+  redoAct_->setEnabled(false);
+  editM->addSeparator();
+  add(editM, "Clear all marks", QKeySequence(), [this]() { markup_->clear(); });
+  add(editM, "New sketch sheet", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_K), [this]() { newSheet(); });
+
+  QMenu* view = m->addMenu("View");
+  const QList<QPair<QString, QString>> views = {{"Front", "front"}, {"Back", "back"}, {"Left", "left"}, {"Right", "right"},
+                                                {"Top", "top"}, {"Bottom", "bottom"}, {"Isometric", "iso"}, {"Normal to selection", "normal"}};
+  for (int i = 0; i < views.size(); ++i) {
+    QString name = views[i].second;
+    add(view, views[i].first, QKeySequence(Qt::CTRL | (Qt::Key_1 + i)), [this, name]() { viewer_->setView(name); });
+  }
+  add(view, "Fit", QKeySequence(Qt::Key_F), [this]() { viewer_->fit(); });
+  view->addSeparator();
+  auto toggle = [&](const QString& text, QKeySequence key, bool on, std::function<void(bool)> fn) {
+    QAction* a = view->addAction(text);
+    a->setShortcut(key);
+    a->setCheckable(true);
+    a->setChecked(on);
+    a->setToolTip(text + (key.isEmpty() ? "" : " (" + key.toString() + ")"));
+    connect(a, &QAction::toggled, this, fn);
+    addAction(a);
+    return a;
+  };
+  xrayAct_ = toggle("X-ray", QKeySequence(Qt::Key_X), false, [this](bool b) { viewer_->setXray(b); });
+  sectionAct_ = toggle("Section", QKeySequence(), false, [this](bool b) { viewer_->setSection(b); });
+  edgesAct_ = toggle("Edges", QKeySequence(), true, [this](bool b) { viewer_->setEdges(b); });
+  view->addSeparator();
+  detailsAct_ = toggle("Feature details", QKeySequence(), false, [this](bool b) { details_->setVisible(b); QSettings().setValue("details", b); });
+  detailsAct_->setToolTip("Feature details: properties and parameters (normally Claude does the building)");
+  darkAct_ = toggle("Dark theme", QKeySequence(), dark_, [this](bool b) { applyTheme(b); });
+
+  QMenu* help = m->addMenu("Help");
+  help->addAction("Connect a Claude session…", this, [this]() { chat_->showConnectHelp(); });
+  help->addAction("About CAD Markup", this, [this]() {
+    QMessageBox::about(this, "CAD Markup", "<b>CAD Markup</b> " CADMARKUP_VERSION "<br>Mark up a part, and Claude builds it.<br>Engine: OpenCascade.");
+  });
+}
+
+QWidget* MainWindow::buildLeftPanel() {
+  auto* panel = new QWidget(this);
+  panel->setObjectName("leftPanel");
+  panel->setAttribute(Qt::WA_StyledBackground);
+  panel->setStyleSheet(theme::css("#leftPanel { background: {panel}; border-right: 1px solid {line}; }"));
+  auto* v = new QVBoxLayout(panel);
+  v->setContentsMargins(8, 12, 8, 8);
+  v->setSpacing(6);
+  auto* head = new QHBoxLayout;
+  head->setContentsMargins(8, 0, 4, 0);
+  auto* title = new QLabel("Model", panel);
+  title->setObjectName("panelTitle");
+  treeCount_ = new QLabel(panel);
+  treeCount_->setObjectName("panelHint");
+  head->addWidget(title);
+  head->addStretch();
+  head->addWidget(treeCount_);
+  v->addLayout(head);
+
+  auto* split = new QSplitter(Qt::Vertical, panel);
+  split->setChildrenCollapsible(false);
+  split->addWidget(tree_);
+  details_ = new QTabWidget(panel);
+  details_->setDocumentMode(true);
+  details_->addTab(props_, "Properties");
+  details_->addTab(params_, "Parameters");
+  details_->setVisible(QSettings().value("details", false).toBool());
+  split->addWidget(details_);
+  split->setSizes({400, 260});
+  v->addWidget(split, 1);
+  return panel;
+}
+
+QWidget* MainWindow::buildStage() {
+  auto* stage = new QWidget(this);
+  stage->setObjectName("stage");
+  stage->setAttribute(Qt::WA_StyledBackground);
+  auto* v = new QVBoxLayout(stage);
+  v->setContentsMargins(0, 0, 0, 0);
+  v->setSpacing(0);
+  stageStack_ = new QStackedWidget(stage);
+  welcome_ = buildWelcome();
+  stageStack_->addWidget(welcome_);
+
+  viewArea_ = new QWidget(stage);
+  auto* h = new QHBoxLayout(viewArea_);
+  h->setContentsMargins(10, 10, 10, 0);
+  h->setSpacing(10);
+
+  // The markup tool rail: tools, then the intent colors, then clear.
+  auto* rail = new QFrame(viewArea_);
+  rail->setObjectName("toolRail");
+  auto* rv = new QVBoxLayout(rail);
+  rv->setContentsMargins(5, 6, 5, 6);
+  rv->setSpacing(2);
+  auto* tools = new QButtonGroup(rail);
+  for (auto [name, icon, tip, key] : std::initializer_list<std::tuple<const char*, const char*, const char*, Qt::Key>>{
+           {"select", "select", "Select and rotate", Qt::Key_V}, {"pin", "pin", "Pin a note", Qt::Key_P},
+           {"pen", "pen", "Draw", Qt::Key_D}, {"arrow", "arrow", "Arrow", Qt::Key_A},
+           {"measure", "measure", "Measure", Qt::Key_M}, {"erase", "erase", "Erase a mark", Qt::Key_E}}) {
+    auto* b = iconButton(icon, QString("%1 (%2)").arg(tip, QKeySequence(key).toString()), rail);
+    b->setObjectName("railTool");
+    b->setIconSize(QSize(20, 20));
+    b->setCheckable(true);
+    QString n = name;
+    connect(b, &QToolButton::clicked, this, [this, n]() { setTool(n); });
+    auto* a = new QAction(this);
+    a->setShortcut(key);
+    a->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    connect(a, &QAction::triggered, this, [this, n]() { setTool(n); });
+    viewArea_->addAction(a);
+    tools->addButton(b);
+    rv->addWidget(b);
+    toolButtons_[n] = b;
+  }
+  toolButtons_["select"]->setChecked(true);
+  auto* sep = new QFrame(rail);
+  sep->setFixedHeight(1);
+  sep->setStyleSheet(theme::css("background: {line}; margin: 4px 4px;"));
+  rv->addSpacing(4);
+  rv->addWidget(sep);
+  rv->addSpacing(4);
+  auto* intents = new QButtonGroup(rail);
+  int k = 0;
+  for (auto [name, label] : std::initializer_list<std::pair<const char*, const char*>>{
+           {"change", "Change"}, {"add", "Add"}, {"remove", "Remove"}, {"note", "Note"}}) {
+    auto* b = new QToolButton(rail);
+    b->setObjectName("swatch");
+    b->setCheckable(true);
+    b->setCursor(Qt::PointingHandCursor);
+    b->setToolTip(QString("%1 (%2): the color of new marks").arg(label).arg(++k));
+    QPixmap pm(36, 36);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(Qt::NoPen);
+    p.setBrush(theme::markColor(name));
+    p.drawEllipse(QRectF(8, 8, 20, 20));
+    p.end();
+    b->setIcon(QIcon(pm));
+    b->setIconSize(QSize(18, 18));
+    QString n = name;
+    connect(b, &QToolButton::clicked, this, [this, n]() { markup_->setIntent(n); });
+    auto* a = new QAction(this);
+    a->setShortcut(Qt::Key_0 + k);
+    a->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    connect(a, &QAction::triggered, b, &QToolButton::click);
+    viewArea_->addAction(a);
+    intents->addButton(b);
+    rv->addWidget(b);
+    intentButtons_[n] = b;
+  }
+  intentButtons_["change"]->setChecked(true);
+  rv->addStretch(1);
+  auto* clear = iconButton("trash", "Clear all marks", rail);
+  clear->setObjectName("railTool");
+  connect(clear, &QToolButton::clicked, markup_, &Markup::clear);
+  rv->addWidget(clear);
+  h->addWidget(rail, 0, Qt::AlignTop);
+  h->addWidget(viewer_, 1);
+  stageStack_->addWidget(viewArea_);
+  stageStack_->addWidget(buildSheetArea());
+  v->addWidget(stageStack_, 1);
+
+  // Bottom line: what the current tool does, rebuild state, model stats.
+  auto* bottom = new QHBoxLayout;
+  bottom->setContentsMargins(70, 6, 14, 8);
+  hint_ = new QLabel(stage);
+  hint_->setObjectName("hintBar");
+  busy_ = new QLabel(stage);
+  busy_->setStyleSheet(theme::css("color: {accent};"));
+  status_ = new QLabel(stage);
+  status_->setObjectName("hintBar");
+  bottom->addWidget(hint_);
+  bottom->addStretch();
+  bottom->addWidget(busy_);
+  bottom->addSpacing(10);
+  bottom->addWidget(status_);
+  v->addLayout(bottom);
+  return stage;
+}
+
+QWidget* MainWindow::buildWelcome() {
+  auto* w = new QWidget(this);
+  auto* outer = new QVBoxLayout(w);
+  outer->addStretch(2);
+  auto* col = new QWidget(w);
+  col->setMaximumWidth(560);
+  auto* v = new QVBoxLayout(col);
+  v->setSpacing(10);
+  auto* icon = new QLabel(col);
+  icon->setPixmap(theme::icon("cube", theme::t().accent).pixmap(44, 44));
+  auto* title = new QLabel("Start a part", col);
+  title->setStyleSheet("font-size: 20pt; font-weight: 600;");
+  auto* sub = new QLabel("Import a model to mark it up, or describe a new part to Claude in the chat. "
+                         "Mark up what you want changed and Claude builds it.", col);
+  sub->setWordWrap(true);
+  sub->setObjectName("panelHint");
+  sub->setStyleSheet("font-size: 10.5pt;");
+  v->addWidget(icon);
+  v->addWidget(title);
+  v->addWidget(sub);
+  v->addSpacing(14);
+  auto* cards = new QHBoxLayout;
+  cards->setSpacing(10);
+  auto card = [&](const QString& ic, const QString& head, const QString& text, std::function<void()> fn) {
+    auto* b = new QPushButton(col);
+    b->setCursor(Qt::PointingHandCursor);
+    b->setMinimumHeight(132);
+    b->setStyleSheet(theme::css("QPushButton { background: {panel}; border: 1px solid {line}; border-radius: 14px; text-align: left; padding: 14px; }"
+                                "QPushButton:hover { border-color: {accent}; }"));
+    auto* l = new QVBoxLayout(b);
+    l->setContentsMargins(14, 14, 14, 12);
+    auto* i = new QLabel(b);
+    i->setPixmap(theme::icon(ic, theme::t().accent).pixmap(24, 24));
+    auto* h = new QLabel("<b>" + head + "</b>", b);
+    auto* t = new QLabel(text, b);
+    t->setWordWrap(true);
+    t->setObjectName("panelHint");
+    for (QLabel* x : {i, h, t}) x->setAttribute(Qt::WA_TransparentForMouseEvents);
+    l->addWidget(i);
+    l->addStretch();
+    l->addWidget(h);
+    l->addWidget(t);
+    connect(b, &QPushButton::clicked, this, fn);
+    cards->addWidget(b, 1);
+  };
+  card("import", "Import a model", "STEP or STL, or drop a file here", [this]() { importModel(); });
+  card("sparkle", "Describe it to Claude", "“A 60 × 40 mm bracket with two M3 holes”", [this]() { chat_->focusInput(); });
+  card("open", "Open a part", ".cad.json files made here", [this]() { open(); });
+  card("sheet", "Sketch an idea", "A blank sheet in mm: lines, circles, dimensions", [this]() { newSheet(); });
+  v->addLayout(cards);
+  v->addSpacing(8);
+  auto* plate = new QPushButton("or start from a simple plate", col);
+  plate->setProperty("ghost", true);
+  plate->setCursor(Qt::PointingHandCursor);
+  connect(plate, &QPushButton::clicked, this, &MainWindow::startPlate);
+  auto* pr = new QHBoxLayout;
+  pr->addWidget(plate);
+  pr->addStretch();
+  v->addLayout(pr);
+  recentBox_ = new QWidget(col);
+  new QVBoxLayout(recentBox_);
+  recentBox_->layout()->setContentsMargins(0, 10, 0, 0);
+  recentBox_->layout()->setSpacing(2);
+  v->addWidget(recentBox_);
+  auto* row = new QHBoxLayout;
+  row->addStretch(1);
+  row->addWidget(col, 4);
+  row->addStretch(1);
+  outer->addLayout(row);
+  outer->addStretch(3);
+  return w;
+}
+
+void MainWindow::setTool(const QString& tool) {
+  viewer_->setTool(tool);
+  if (toolButtons_.contains(tool)) toolButtons_[tool]->setChecked(true);
+  refreshIcons();
+  if (tool != "select") viewer_->setFocus();
+  updateUndo();
+}
+
+void MainWindow::applyTheme(bool dark) {
+  dark_ = dark;
+  QSettings().setValue("dark", dark);
+  theme::apply(dark);
+  refreshIcons();
+  viewer_->setDark(dark);
+  chat_->setDark(dark);
+  tree_->viewport()->update();
+  for (QWidget* w : findChildren<QWidget*>()) {
+    // Widgets that built their own style sheet from the tokens.
+    if (w->objectName() == "leftPanel") w->setStyleSheet(theme::css("#leftPanel { background: {panel}; border-right: 1px solid {line}; }"));
+  }
+}
+
+QString MainWindow::edit(const std::vector<json>& opsIn, const QString& label, const QString& group) {
+  std::vector<json> ops = opsIn;
+  for (json& op : ops) {  // the tree's "suppress / unsuppress" toggles the current value
+    if (op.value("value", json()) == "__toggle__") {
+      bool now = false;
+      for (const auto& f : model_->doc()["features"]) if (f.value("id", "") == op["id"]) now = f.value("suppressed", false);
+      op["value"] = !now;
+    }
+  }
+  try {
+    model_->apply(ops, label, group);
+    if (group.isEmpty()) aiChanged_.clear();  // user edits clear the AI badges
+    return {};
+  } catch (const cad::DocError& e) {
+    status_->setText(QString("Not changed: ") + e.what());
+    tree_->refresh(model_->doc(), model_->last(), aiChanged_);  // undo a refused drag in the tree
+    if (group.isEmpty()) QMessageBox::warning(this, "Can't make that change", e.what());
+    return QString::fromUtf8(e.what());
+  }
+}
+
+void MainWindow::showAiChange(const cad::Change& change, BuildPtr before) {
+  aiChanged_.clear();
+  QStringList added, modified;
+  bool removed = false;
+  for (size_t i = 0; i < change.ops.size(); ++i) {
+    QString id = QString::fromStdString(change.ids[i]);
+    std::string op = change.ops[i].value("op", "");
+    if (!id.isEmpty()) aiChanged_.insert(id);
+    if (op == "insert") added << id;
+    else if (op == "delete") removed = true;
+    else if (!id.isEmpty()) modified << id;
+  }
+  flash_ = {added, modified, before, true};
+  if (removed) flash_.before = before;
+  tree_->refresh(model_->doc(), model_->last(), aiChanged_);
+}
+
+void MainWindow::syncMeshes() {
+  QList<MeshRef> meshes;
+  for (const auto& m : model_->doc().value("meshes", json::array())) {
+    meshes << MeshRef{QString::fromStdString(m.value("id", "")), QString::fromStdString(m.value("name", "")), QString::fromStdString(m.value("file", ""))};
+  }
+  QStringList failed = viewer_->showMeshes(meshes);
+  if (!failed.isEmpty()) status_->setText("Could not read " + failed.join(", "));
+}
+
+void MainWindow::updateStage(bool toModel) {
+  const json& doc = model_->doc();
+  // An open sheet stays open (through edits and undo) until the user goes back to the model.
+  if (!toModel && sheetArea_ && stageStack_->currentWidget() == sheetArea_) {
+    for (const auto& s : sheets())
+      if (s.value("id", "") == sheetView_->sheetId().toStdString()) {
+        sheetView_->setSheet(s);
+        sheetTitle_->setText(QString::fromStdString(s.value("name", "")));
+        hint_->setVisible(true);
+        hint_->setText(sheetView_->hint());
+        return;
+      }
+  }
+  bool has = !doc.value("features", json::array()).empty() || !doc.value("meshes", json::array()).empty();
+  if (stageStack_->currentWidget() == sheetArea_) hint_->setText(viewer_->hint());
+  stageStack_->setCurrentWidget(has ? viewArea_ : welcome_);
+  hint_->setVisible(has);
+  if (!has) treeCount_->setText("empty");
+  if (!has) refreshRecent();
+}
+
+void MainWindow::onRebuilt(BuildPtr r) {
+  BuildPtr previous = viewer_ ? flash_.before : nullptr;
+  bool wasWelcome = stageStack_->currentWidget() == welcome_;
+  updateStage();
+  viewer_->showResult(r);
+  syncMeshes();
+  if (wasWelcome && stageStack_->currentWidget() == viewArea_) QTimer::singleShot(150, viewer_, &Viewer::fit);
+  tree_->refresh(model_->doc(), r, aiChanged_);
+  params_->refresh(model_->doc(), r);
+  showProperties(props_->featureId());
+  if (flash_.pending && r->version == model_->version()) {
+    bool lostMaterial = previous && previous->body && r->volume < previous->volume - 1e-6;
+    viewer_->flashChanges(flash_.added, flash_.modified, lostMaterial ? previous : nullptr);
+    flash_.pending = false;
+  }
+  int errors = 0;
+  for (const auto& f : r->features) errors += f.status == "error";
+  QString s;
+  if (!r->error.isEmpty()) s = "⚠ " + r->error;
+  else if (r->body) s = QString("%1%2 mm³ · %3 faces · %4 ms")
+                          .arg(errors ? QString("%1 error%2 · ").arg(errors).arg(errors > 1 ? "s" : "") : "")
+                          .arg(r->volume, 0, 'f', 1).arg(r->faceCount).arg(r->ms, 0, 'f', 0);
+  status_->setText(s);
+  updateTitle();
+}
+
+void MainWindow::showProperties(const QString& id) {
+  if (id.isEmpty()) { props_->clear(); return; }
+  for (const auto& f : model_->doc()["features"]) {
+    if (QString::fromStdString(f.value("id", "")) == id) {
+      BuildPtr b = model_->last();
+      props_->showFeature(f, b ? b->status(id.toStdString()) : nullptr);
+      return;
+    }
+  }
+  props_->clear();
+}
+
+QString MainWindow::ownerLabel(const QString& id) const {
+  for (const auto& f : model_->doc()["features"]) {
+    if (QString::fromStdString(f.value("id", "")) == id)
+      return QString("feature #%1 \"%2\" [%3]").arg(tree_->numberOf(id)).arg(QString::fromStdString(f.value("name", f.value("id", ""))), id);
+  }
+  for (const auto& m : model_->doc().value("meshes", json::array())) {
+    if (QString::fromStdString(m.value("id", "")) == id) return QString("mesh \"%1\" [%2]").arg(QString::fromStdString(m.value("name", "")), id);
+  }
+  return id;
+}
+
+QString MainWindow::selectionContext() const {
+  QStringList parts;
+  BuildPtr b = model_->last();
+  for (const Pick& p : viewer_->picks()) {
+    if (p.kind == "mesh") { parts << ownerLabel(p.feature); continue; }
+    QString d = QString("%1 %2").arg(p.kind).arg(p.index);
+    if (b && b->body && p.kind == "face") {
+      const auto& fi = model_->kernelUnsafe().faces(b->body);  // caches are filled on the worker; read-only here
+      if (p.index < int(fi.size())) {
+        const cad::FaceInfo& f = fi[p.index];
+        if (f.kind == cad::SurfaceKind::Plane) d += QString(" (plane, normal %1 %2 %3)").arg(f.normal.x, 0, 'g', 3).arg(f.normal.y, 0, 'g', 3).arg(f.normal.z, 0, 'g', 3);
+        else if (f.radius > 0) d += QString(" (round, r %1)").arg(f.radius, 0, 'g', 4);
+      }
+    }
+    if (!p.feature.isEmpty()) d += " of " + ownerLabel(p.feature);
+    parts << d;
+  }
+  if (parts.isEmpty()) {
+    for (const QString& id : tree_->selectedIds()) parts << ownerLabel(id);
+  }
+  return parts.join("; ");
+}
+
+json MainWindow::selectionJson() const {
+  json out = json::array();
+  for (const Pick& p : viewer_->picks()) out.push_back({{"kind", p.kind.toStdString()}, {"index", p.index}, {"feature", p.feature.toStdString()}});
+  if (out.empty()) for (const QString& id : tree_->selectedIds()) out.push_back({{"kind", "feature"}, {"feature", id.toStdString()}});
+  return out;
+}
+
+QImage MainWindow::screenshot() {
+  QImage shot = grab().toImage();
+  QRect r(viewer_->mapTo(this, QPoint(0, 0)), viewer_->size());
+  QImage view = viewer_->grabView(int(r.width() * devicePixelRatioF()), int(r.height() * devicePixelRatioF()));
+  if (!view.isNull()) {
+    QPainter p(&shot);
+    p.drawImage(QRectF(r.topLeft(), QSizeF(r.size())), view);
+  }
+  return shot;
+}
+
+QImage MainWindow::viewShot() {
+  if (stageStack_->currentWidget() != viewArea_) return {};
+  // Big enough to read, small enough to send: at most 1400 px wide.
+  double scale = std::min(1.0, 1400.0 / std::max(1, viewer_->width()));
+  return viewer_->grabView(int(viewer_->width() * scale), int(viewer_->height() * scale));
+}
+
+void MainWindow::runShot(const QString& path, bool demoMarks) {
+  // --demo on an empty part: the part appears while the welcome screen is up (as when
+  // Claude builds the first features), then the marks are drawn on it.
+  int start = 2500;
+  if (demoMarks && model_->doc().value("features", json::array()).empty() && model_->path().isEmpty()) {
+    QTimer::singleShot(1500, this, [this]() { if (stageStack_->currentWidget() == welcome_) startPlate(); });
+    start = 3500;
+  }
+  QTimer::singleShot(start, this, [this, path, demoMarks]() {
+    auto mouse = [this](QEvent::Type t, QPointF at, Qt::MouseButton b, Qt::MouseButtons held) {
+      QMouseEvent e(t, at, viewer_->mapToGlobal(at), b, held, Qt::NoModifier);
+      QApplication::sendEvent(viewer_, &e);
+    };
+    // The nearest point to (fx, fy) (fractions of the view) that is on the model, so the
+    // demo marks land on any part, not only the one they were placed for.
+    auto snap = [this](QPointF f) {
+      auto hits = [this](QPointF g) { return viewer_->hitsModel(QPointF(viewer_->width() * g.x(), viewer_->height() * g.y())); };
+      if (hits(f)) return f;
+      for (double r = 0.02; r < 0.5; r += 0.02)
+        for (int k = 0; k < 16; ++k) {
+          QPointF g = f + QPointF(r * std::cos(k * M_PI / 8), r * std::sin(k * M_PI / 8));
+          if (g.x() > 0.02 && g.x() < 0.98 && g.y() > 0.02 && g.y() < 0.98 && hits(g)) return g;
+        }
+      return f;
+    };
+    auto click = [&](double fx, double fy) {
+      QPointF s = snap(QPointF(fx, fy));
+      QPointF at(viewer_->width() * s.x(), viewer_->height() * s.y());
+      mouse(QEvent::MouseButtonPress, at, Qt::LeftButton, Qt::LeftButton);
+      mouse(QEvent::MouseButtonRelease, at, Qt::LeftButton, Qt::NoButton);
+    };
+    auto drag = [&](QList<QPointF> pts) {
+      QPointF shift = snap(pts.first()) - pts.first();
+      for (QPointF& p : pts) p += shift;
+      auto px = [this](QPointF f) { return QPointF(viewer_->width() * f.x(), viewer_->height() * f.y()); };
+      mouse(QEvent::MouseButtonPress, px(pts.first()), Qt::LeftButton, Qt::LeftButton);
+      for (const QPointF& p : pts) mouse(QEvent::MouseMove, px(p), Qt::NoButton, Qt::LeftButton);
+      mouse(QEvent::MouseButtonRelease, px(pts.last()), Qt::LeftButton, Qt::NoButton);
+    };
+    if (demoMarks && stageStack_->currentWidget() == viewArea_) {
+      setTool("pin");
+      click(0.78, 0.30);
+      markup_->setNote(markup_->marks().value(0).uid, "Make this wall 2 mm thinner");
+      markup_->setIntent("add");
+      intentButtons_["add"]->setChecked(true);
+      setTool("pen");
+      QList<QPointF> stroke;
+      for (int i = 0; i <= 24; ++i) stroke << QPointF(0.30 + 0.012 * i, 0.68 + 0.03 * std::sin(i / 3.0));
+      drag(stroke);
+      if (!markup_->isEmpty()) markup_->setNote(markup_->marks().back().uid, "A rib along here");
+      markup_->setIntent("remove");
+      intentButtons_["remove"]->setChecked(true);
+      setTool("arrow");
+      click(0.62, 0.55);
+      markup_->setIntent("note");
+      intentButtons_["note"]->setChecked(true);
+      setTool("measure");
+      click(0.40, 0.25);
+      click(0.62, 0.40);
+      setTool("pin");
+      // CAD_MARKUP_DEMO_EDIT: drag mark 1's badge to another spot, then Ctrl+Z the last mark.
+      if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_EDIT") && markup_->count() == 4) {
+        P3 a = markup_->marks()[0].points[0];
+        QPointF from = viewer_->toScreenPublic(a);
+
+        QPointF to = snap(QPointF(0.5, 0.5));
+        to = QPointF(viewer_->width() * to.x(), viewer_->height() * to.y());
+        mouse(QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton);
+        for (int i = 1; i <= 10; ++i) mouse(QEvent::MouseMove, from + (to - from) * (i / 10.0), Qt::NoButton, Qt::LeftButton);
+        mouse(QEvent::MouseButtonRelease, to, Qt::LeftButton, Qt::NoButton);
+        undoAct_->trigger();
+      }
+    }
+    // CAD_MARKUP_DEMO_SHEET: draw a sketch sheet with the Sketchbook tools, like a user.
+    if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_SHEET")) {
+      newSheet();
+      // CAD_MARKUP_DEMO_LINK=n: click the "#n" link in Claude's reply.
+      if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_LINK")) {
+        QString url = "cadfeature:" + qEnvironmentVariable("CAD_MARKUP_DEMO_LINK");
+        for (QLabel* l : chat_->findChildren<QLabel*>())
+          if (l->text().contains("(" + url + ")")) { emit l->linkActivated(url); break; }
+      }
+      QApplication::processEvents();
+      sheetView_->fit();
+      auto at = [this](double x, double y, QEvent::Type t) {
+        QPointF px = sheetView_->toScreen(QPointF(x, y));
+        QMouseEvent e(t, px, sheetView_->mapToGlobal(px), Qt::LeftButton, t == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(sheetView_, &e);
+      };
+      auto clicks = [&](const QString& tool, std::initializer_list<QPointF> pts) {
+        sheetView_->setTool(tool);
+        for (QPointF p : pts) { at(p.x(), p.y(), QEvent::MouseButtonPress); at(p.x(), p.y(), QEvent::MouseButtonRelease); }
+      };
+      clicks("rect", {{0, 0}, {60, 40}});
+      clicks("circle", {{15, 20}, {20, 20}});
+      clicks("circle", {{45, 20}, {50, 20}});
+      clicks("arc", {{30, 40}, {38, 40}, {22, 40}});
+      clicks("dim", {{0, 0}, {60, 0}, {30, -8}});
+      clicks("dim", {{60, 0}, {60, 40}, {68, 20}});
+      clicks("line", {{-10, 20}, {-25, 20}});
+      sheetView_->setTool("line");
+      at(-25, 30, QEvent::MouseMove);
+      sheetView_->fit();
+    }
+    // CAD_MARKUP_DEMO_SEND: also send a message (with a test stand-in for Claude Code).
+    int wait = 600;
+    if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_SEND")) {
+      chat_->sendText(qEnvironmentVariable("CAD_MARKUP_DEMO_SEND"));
+      wait = 5000;
+    }
+    QTimer::singleShot(wait, this, [this, path]() {
+      // CAD_MARKUP_DEMO_EDIT with a send: click the first mark row of the sent message, which
+      // shows its marks on the model again.
+      if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_EDIT"))
+        for (QLabel* l : chat_->findChildren<QLabel*>())
+          if (l->property("recallIndex").isValid() && l->property("recallIndex").toInt() == 0) {
+            QMouseEvent e(QEvent::MouseButtonPress, QPointF(2, 2), l->mapToGlobal(QPointF(2, 2)), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(l, &e);
+            break;
+          }
+      // CAD_MARKUP_DEMO_LINK=n: click the "#n" link in Claude's reply.
+      if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_LINK")) {
+        QString url = "cadfeature:" + qEnvironmentVariable("CAD_MARKUP_DEMO_LINK");
+        for (QLabel* l : chat_->findChildren<QLabel*>())
+          if (l->text().contains("(" + url + ")")) { emit l->linkActivated(url); break; }
+      }
+      QApplication::processEvents();
+      // What the window really shows (the 3D view as drawn, not re-rendered offscreen),
+      // captured even when other windows cover it.
+      QString screenPath = path;
+      screenPath.replace(QRegularExpression(R"(\.png$)", QRegularExpression::CaseInsensitiveOption), "");
+#ifdef _WIN32
+      HWND hwnd = (HWND)winId();
+      RECT rc;
+      GetWindowRect(hwnd, &rc);
+      HDC screenDc = GetDC(nullptr);
+      HDC dc = CreateCompatibleDC(screenDc);
+      HBITMAP bmp = CreateCompatibleBitmap(screenDc, rc.right - rc.left, rc.bottom - rc.top);
+      HGDIOBJ old = SelectObject(dc, bmp);
+      PrintWindow(hwnd, dc, 2 /* PW_RENDERFULLCONTENT */);
+      SelectObject(dc, old);
+      QImage::fromHBITMAP(bmp).save(screenPath + "-screen.png");
+      DeleteObject(bmp);
+      DeleteDC(dc);
+      ReleaseDC(nullptr, screenDc);
+      RECT vr;
+      GetWindowRect((HWND)viewer_->winId(), &vr);
+      json viewRect = {vr.left - rc.left, vr.top - rc.top, vr.right - vr.left, vr.bottom - vr.top};
+#else
+      json viewRect = json::array();
+#endif
+      screenshot().save(path);  // after: rendering offscreen must not disturb the view
+      // A report next to the images for automated checks (app/tests): what was drawn and
+      // where the 3D view is in -screen.png (x, y, w, h in its pixels).
+      json marks = json::array();
+      for (const Mark& m : markup_->marks())
+        marks.push_back({{"type", m.type.toStdString()}, {"intent", m.intent.toStdString()},
+                         {"owner", m.owner.toStdString()}, {"points", int(m.points.size())}, {"note", m.note.toStdString()},
+                         {"at", {m.points.value(0)[0], m.points.value(0)[1], m.points.value(0)[2]}}});
+      json report = {{"marks", marks}, {"viewRect", viewRect}, {"features", 0}, {"errors", 0}, {"faces", 0},
+                     {"describe", markup_->describe([this](const QString& id) { return id; }).toStdString()}};
+      json sheetCounts = json::array();
+      for (const auto& s : sheets()) sheetCounts.push_back(sheet::count(s));
+      report["sheets"] = sheetCounts;
+      report["sheetOpen"] = stageStack_->currentWidget() == sheetArea_;
+      report["recalled"] = viewer_->recalledCount();
+      report["chatStatus"] = chat_->statusText().toStdString();
+      json selected = json::array();
+      for (const QString& id : tree_->selectedIds()) selected.push_back(id.toStdString());
+      report["selected"] = selected;
+      if (BuildPtr b = model_->last()) {
+        int errors = 0;
+        for (const auto& f : b->features) errors += f.status == "error";
+        report["features"] = int(b->features.size());
+        report["errors"] = errors;
+        report["faces"] = b->faceCount;
+      }
+      QFile rf(screenPath + "-report.json");
+      if (rf.open(QIODevice::WriteOnly)) rf.write(QByteArray::fromStdString(report.dump(2)));
+      model_->markSaved();  // a screenshot run never asks to save
+      close();
+    });
+  });
+}
+
+// ── Files ─────────────────────────────────────────────────────────────────────────
+
+void MainWindow::newFile() {
+  if (!maybeSave()) return;
+  aiChanged_.clear();
+  markup_->clear();
+  model_->load(cad::newDocument(), {});
+  updateTitle();
+  updateStage();
+}
+
+void MainWindow::startPlate() {
+  aiChanged_.clear();
+  model_->load(plateDocument(), {});
+  updateTitle();
+  QTimer::singleShot(300, viewer_, &Viewer::fit);
+}
+
+void MainWindow::open() {
+  if (!maybeSave()) return;
+  QString path = QFileDialog::getOpenFileName(this, "Open", QSettings().value("lastDir").toString(),
+                                              "CAD Markup parts (*.cad.json *.json);;Models to import (*.step *.stp *.stl)");
+  if (path.isEmpty()) return;
+  if (isModelFile(path)) importPath(path);
+  else openFile(path);
+}
+
+bool MainWindow::openFile(const QString& path) {
+  if (isModelFile(path)) return importPath(path);
+  QFile f(path);
+  if (!f.open(QIODevice::ReadOnly)) { QMessageBox::warning(this, "Open", "Cannot open " + path); return false; }
+  json doc;
+  try {
+    doc = json::parse(f.readAll().toStdString());
+    cad::parseDocument(doc.dump());  // reject broken files with a clear message
+  } catch (const std::exception& e) {
+    QMessageBox::warning(this, "Open", QString("%1 is not a valid model:\n%2").arg(path, e.what()));
+    return false;
+  }
+  aiChanged_.clear();
+  markup_->clear();
+  model_->load(doc, path);
+  QSettings().setValue("lastDir", QFileInfo(path).absolutePath());
+  addRecent(path);
+  updateTitle();
+  QTimer::singleShot(300, viewer_, &Viewer::fit);
+  return true;
+}
+
+void MainWindow::importModel() {
+  QString path = QFileDialog::getOpenFileName(this, "Import a model", QSettings().value("lastDir").toString(),
+                                              "Models (*.step *.stp *.stl);;STEP, to build on (*.step *.stp);;STL mesh, to mark up (*.stl)");
+  if (!path.isEmpty()) importPath(path);
+}
+
+// STEP becomes an "import" feature (the start of the solid, editable further); STL is a
+// reference mesh (shown for markup only).
+bool MainWindow::importPath(const QString& path) {
+  QFileInfo fi(path);
+  QSettings().setValue("lastDir", fi.absolutePath());
+  const json& doc = model_->doc();
+  QString file = QDir::fromNativeSeparators(fi.absoluteFilePath());
+  QString name = fi.completeBaseName();
+  std::string ext = fi.suffix().toLower().toStdString();
+  if (ext == "stl") {
+    json meshes = doc.value("meshes", json::array());
+    int n = 1;
+    std::set<std::string> ids;
+    for (const auto& m : meshes) ids.insert(m.value("id", ""));
+    while (ids.count("mesh" + std::to_string(n))) ++n;
+    meshes.push_back({{"id", "mesh" + std::to_string(n)}, {"name", fi.fileName().toStdString()}, {"file", file.toStdString()}});
+    if (!edit({{{"op", "meshes"}, {"value", meshes}}}, "Import " + fi.fileName()).isEmpty()) return false;
+  } else {
+    json feature = {{"type", "import"}, {"name", name.toStdString()}, {"file", file.toStdString()}};
+    if (!edit({{{"op", "insert"}, {"feature", feature}}}, "Import " + fi.fileName()).isEmpty()) return false;
+  }
+  if (model_->path().isEmpty()) setWindowFilePath(path);
+  updateTitle();
+  QTimer::singleShot(400, viewer_, &Viewer::fit);
+  return true;
+}
+
+bool MainWindow::save() { return model_->path().isEmpty() ? saveAs() : saveTo(model_->path()); }
+
+bool MainWindow::saveAs() {
+  QString base = windowFilePath().isEmpty() ? "part" : QFileInfo(windowFilePath()).completeBaseName();
+  QString path = QFileDialog::getSaveFileName(this, "Save", QSettings().value("lastDir").toString() + "/" + base + ".cad.json", "CAD Markup parts (*.cad.json)");
+  if (path.isEmpty()) return false;
+  if (!path.endsWith(".json")) path += ".cad.json";
+  return saveTo(path);
+}
+
+bool MainWindow::saveTo(const QString& path) {
+  QFile f(path);
+  if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) { QMessageBox::warning(this, "Save", "Cannot write " + path); return false; }
+  f.write(QByteArray::fromStdString(model_->doc().dump(2) + "\n"));
+  f.close();
+  model_->setPath(path);
+  model_->markSaved();
+  QFile::remove(autosavePath());
+  addRecent(path);
+  updateTitle();
+  status_->setText("Saved " + QFileInfo(path).fileName());
+  return true;
+}
+
+bool MainWindow::maybeSave() {
+  if (!model_->dirty()) return true;
+  auto r = QMessageBox::question(this, "Unsaved changes", "Save changes to this part first?",
+                                 QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
+  if (r == QMessageBox::Save) return save();
+  return r == QMessageBox::Discard;
+}
+
+void MainWindow::exportStep() {
+  BuildPtr b = model_->last();
+  if (!b || !b->body) { QMessageBox::information(this, "Export STEP", "There is no solid to export yet."); return; }
+  QString base = model_->path().isEmpty() ? "part" : QFileInfo(model_->path()).completeBaseName().remove(".cad");
+  QString path = QFileDialog::getSaveFileName(this, "Export STEP", QSettings().value("lastDir").toString() + "/" + base + ".step", "STEP (*.step *.stp)");
+  if (path.isEmpty()) return;
+  auto fut = model_->onKernel<QString>([path, base](cad::Kernel& k, BuildPtr b) -> QString {
+    try { k.writeStep(b->body, path.toStdString(), base.toStdString()); return {}; }
+    catch (const std::exception& e) { return e.what(); }
+  });
+  fut.then(this, [this, path](const QString& err) {
+    if (err.isEmpty()) status_->setText("Exported " + QFileInfo(path).fileName());
+    else QMessageBox::warning(this, "Export STEP", err);
+  });
+}
+
+void MainWindow::addRecent(const QString& pathIn) {
+  QString path = QDir::toNativeSeparators(QFileInfo(pathIn).absoluteFilePath());
+  QSettings st;
+  QStringList r;
+  for (const QString& p : st.value("recent").toStringList()) {
+    QString n = QDir::toNativeSeparators(QFileInfo(p).absoluteFilePath());
+    if (n.compare(path, Qt::CaseInsensitive) != 0 && !r.contains(n, Qt::CaseInsensitive)) r << n;
+  }
+  r.prepend(path);
+  st.setValue("recent", r.mid(0, 10));
+  refreshRecent();
+}
+
+void MainWindow::refreshRecent() {
+  QStringList recent = QSettings().value("recent").toStringList();
+  if (recentMenu_) {
+    recentMenu_->clear();
+    for (const QString& p : recent) recentMenu_->addAction(p, this, [this, p]() { if (maybeSave()) openFile(p); });
+    recentMenu_->setEnabled(!recentMenu_->isEmpty());
+  }
+  if (!recentBox_) return;
+  for (QWidget* w : recentBox_->findChildren<QWidget*>(Qt::FindDirectChildrenOnly)) w->deleteLater();
+  int shown = 0;
+  QStringList seen;
+  for (const QString& p : recent) {
+    QString key = QFileInfo(p).absoluteFilePath().toLower();
+    if (!QFile::exists(p) || shown >= 4 || seen.contains(key)) continue;
+    seen << key;
+    if (!shown++) {
+      auto* l = new QLabel("RECENT", recentBox_);
+      l->setObjectName("sectionLabel");
+      recentBox_->layout()->addWidget(l);
+    }
+    auto* b = new QPushButton(QFileInfo(p).fileName().remove(".cad.json") + "   ·  " + QFileInfo(p).absoluteDir().dirName(), recentBox_);
+    b->setToolTip(QDir::toNativeSeparators(p));
+    b->setProperty("ghost", true);
+    b->setCursor(Qt::PointingHandCursor);
+    b->setStyleSheet("text-align: left;");
+    connect(b, &QPushButton::clicked, this, [this, p]() { if (maybeSave()) openFile(p); });
+    recentBox_->layout()->addWidget(b);
+  }
+}
+
+void MainWindow::updateTitle() {
+  QString name = !model_->path().isEmpty() ? QFileInfo(model_->path()).fileName()
+                 : !windowFilePath().isEmpty() ? QFileInfo(windowFilePath()).completeBaseName() : "Untitled";
+  QString shown = name;
+  shown.remove(".cad.json");
+  setWindowTitle(QString("%1%2 — CAD Markup").arg(shown, model_->dirty() ? " •" : ""));
+  if (docTitle_) docTitle_->setText(shown);
+  if (docSub_) docSub_->setText(model_->path().isEmpty() ? (model_->dirty() ? "Not saved yet" : "New part") : model_->dirty() ? "Edited" : "Saved");
+}
+
+// ── Drag and drop ────────────────────────────────────────────────────────────────
+
+void MainWindow::dragEnterEvent(QDragEnterEvent* e) {
+  if (e->mimeData()->hasUrls()) e->acceptProposedAction();
+}
+
+void MainWindow::dropEvent(QDropEvent* e) {
+  for (const QUrl& u : e->mimeData()->urls()) {
+    QString p = u.toLocalFile();
+    if (p.isEmpty()) continue;
+    if (isModelFile(p)) importPath(p);
+    else if (p.endsWith(".json") && maybeSave()) openFile(p);
+  }
+}
+
+// ── Autosave and crash recovery ──────────────────────────────────────────────────
+
+QString MainWindow::autosavePath() const {
+  QString dir = qEnvironmentVariableIsSet("CAD_MARKUP_PROFILE") ? qEnvironmentVariable("CAD_MARKUP_PROFILE")
+                                                                 : QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+  QDir().mkpath(dir);
+  return dir + "/autosave.cad.json";
+}
+
+void MainWindow::autosave() {
+  if (!model_->dirty()) return;
+  QFile f(autosavePath());
+  if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return;
+  json wrap = {{"path", model_->path().toStdString()}, {"document", model_->doc()}};
+  f.write(QByteArray::fromStdString(wrap.dump()));
+}
+
+void MainWindow::checkRecovery() {
+  QFile f(autosavePath());
+  if (!f.exists() || !f.open(QIODevice::ReadOnly)) return;
+  json wrap;
+  try { wrap = json::parse(f.readAll().toStdString()); } catch (...) { f.close(); QFile::remove(autosavePath()); return; }
+  f.close();
+  QString path = QString::fromStdString(wrap.value("path", ""));
+  auto r = QMessageBox::question(this, "Recover unsaved work?",
+                                 QString("CAD Markup closed before %1 was saved. Recover the unsaved changes?").arg(path.isEmpty() ? "a new part" : QFileInfo(path).fileName()));
+  if (r == QMessageBox::Yes) {
+    model_->load(wrap["document"], path);
+    model_->apply({}, "Recovered");  // marks it unsaved
+    updateTitle();
+  }
+  QFile::remove(autosavePath());
+}
+
+void MainWindow::closeEvent(QCloseEvent* e) {
+  if (!maybeSave()) { e->ignore(); return; }
+  QFile::remove(autosavePath());
+  QSettings st;
+  st.setValue("geometry", saveGeometry());
+  st.setValue("split", split_->saveState());
+  chat_->shutdown();
+  e->accept();
+}
+
+// ── Sketchbook ────────────────────────────────────────────────────────────────────
+
+json MainWindow::sheets() const {
+  const json& doc = model_->doc();
+  return doc.contains("sheets") && doc["sheets"].is_array() ? doc["sheets"] : json::array();
+}
+
+QWidget* MainWindow::buildSheetArea() {
+  sheetArea_ = new QWidget(this);
+  auto* h = new QHBoxLayout(sheetArea_);
+  h->setContentsMargins(10, 10, 10, 0);
+  h->setSpacing(10);
+  auto* rail = new QFrame(sheetArea_);
+  rail->setObjectName("toolRail");
+  auto* rv = new QVBoxLayout(rail);
+  rv->setContentsMargins(5, 6, 5, 6);
+  rv->setSpacing(2);
+  sheetView_ = new SheetView(sheetArea_);
+  auto* group = new QButtonGroup(rail);
+  for (auto [name, tip, key] : std::initializer_list<std::tuple<const char*, const char*, Qt::Key>>{
+           {"select", "Select", Qt::Key_V}, {"line", "Line", Qt::Key_L}, {"rect", "Rectangle", Qt::Key_R},
+           {"circle", "Circle", Qt::Key_C}, {"arc", "Arc", Qt::Key_A}, {"dim", "Dimension", Qt::Key_D}, {"text", "Note", Qt::Key_T}}) {
+    auto* b = iconButton(name, QString("%1 (%2)").arg(tip, QKeySequence(key).toString()), rail);
+    b->setObjectName("railTool");
+    b->setIconSize(QSize(20, 20));
+    b->setCheckable(true);
+    QString n = name;
+    connect(b, &QToolButton::clicked, this, [this, n]() { sheetView_->setTool(n); });
+    auto* a = new QAction(this);
+    a->setShortcut(key);
+    a->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    connect(a, &QAction::triggered, this, [this, n]() { sheetView_->setTool(n); });
+    sheetArea_->addAction(a);
+    group->addButton(b);
+    rv->addWidget(b);
+    sheetTools_[n] = b;
+  }
+  rv->addStretch(1);
+  auto* back = iconButton("cube", "Back to the model", rail);
+  back->setObjectName("railTool");
+  connect(back, &QToolButton::clicked, this, [this]() { updateStage(true); });
+  rv->addWidget(back);
+  h->addWidget(rail, 0, Qt::AlignTop);
+
+  auto* col = new QVBoxLayout;
+  col->setSpacing(6);
+  auto* head = new QHBoxLayout;
+  sheetTitle_ = new QLabel(sheetArea_);
+  sheetTitle_->setObjectName("panelTitle");
+  auto* note = new QLabel("Sketchbook · goes to Claude as design intent with your next message", sheetArea_);
+  note->setObjectName("panelHint");
+  head->addWidget(sheetTitle_);
+  head->addSpacing(10);
+  head->addWidget(note);
+  head->addStretch();
+  col->addLayout(head);
+  col->addWidget(sheetView_, 1);
+  h->addLayout(col, 1);
+
+  connect(sheetView_, &SheetView::toolChanged, this, [this](const QString& t) {
+    if (auto* b = sheetTools_.value(t)) b->setChecked(true);
+  });
+  connect(sheetView_, &SheetView::hintChanged, this, [this](const QString& t) {
+    if (stageStack_->currentWidget() == sheetArea_) hint_->setText(t);
+  });
+  connect(sheetView_, &SheetView::edited, this, [this](const QString& s, const QString& label) {
+    editSheet(json::parse(s.toStdString()), label);
+  });
+  sheetView_->setTool("line");
+  return sheetArea_;
+}
+
+void MainWindow::editSheet(const json& sheet, const QString& label) {
+  json all = sheets();
+  bool found = false;
+  for (auto& s : all)
+    if (s.value("id", "") == sheet.value("id", "")) { s = sheet; found = true; }
+  if (!found) all.push_back(sheet);
+  edit({{{"op", "sheets"}, {"value", all}}}, label);
+}
+
+void MainWindow::openSheet(const QString& id) {
+  for (const auto& s : sheets())
+    if (s.value("id", "") == id.toStdString()) {
+      sheetView_->setSheet(s);
+      sheetTitle_->setText(QString::fromStdString(s.value("name", "")));
+      stageStack_->setCurrentWidget(sheetArea_);
+      hint_->setVisible(true);
+      hint_->setText(sheetView_->hint());
+      sheetView_->setFocus();
+      return;
+    }
+}
+
+void MainWindow::newSheet() {
+  json all = sheets();
+  QString id = sheet::nextId(all);
+  json s = sheet::make(id, QString("Sheet %1").arg(all.size() + 1));
+  editSheet(s, "New sketch sheet");
+  openSheet(id);
+  sheetView_->setTool("line");
+}
+
+// Undo takes back marks first while a markup tool is on (see the Undo action), so it is
+// available then even when the model has no history.
+void MainWindow::updateUndo() {
+  const cad::History& h = model_->history();
+  bool marking = stageStack_ && stageStack_->currentWidget() == viewArea_ && viewer_->tool() != "select" && !markup_->isEmpty();
+  undoAct_->setEnabled(h.canUndo() || marking);
+  redoAct_->setEnabled(h.canRedo());
+  undoAct_->setText(marking ? "Undo the last mark" : h.canUndo() ? "Undo " + QString::fromStdString(h.nextUndo()->label) : "Undo");
+  redoAct_->setText(h.canRedo() ? "Redo " + QString::fromStdString(h.nextRedo()->label) : "Redo");
+}
+
+// A "#3" link in the chat: select that feature in the tree and highlight it on the model.
+bool MainWindow::selectFeatureNumber(int n) {
+  QString id = tree_->idOfNumber(n);
+  if (id.isEmpty()) {
+    hint_->setText(QString("There is no feature #%1 now (the tree has changed?)").arg(n));
+    return false;
+  }
+  showModel();
+  tree_->selectIds({id});
+  viewer_->highlightFeatures({id});
+  showProperties(id);
+  chat_->selectionChanged();
+  return true;
+}
+
+// ── Assemblies ────────────────────────────────────────────────────────────────────
+
+void MainWindow::partAction(const QString& id, const QString& action) {
+  const json& doc = model_->doc();
+  json parts = doc.contains("parts") && doc["parts"].is_array() ? doc["parts"] : json::array();
+  auto partOf = [&](const json& f) {
+    std::string p = f.value("part", std::string());
+    return p.empty() && !parts.empty() ? parts[0].value("id", "") : p;
+  };
+  auto report = [this](const QString& err) { if (!err.isEmpty()) QMessageBox::warning(this, "Parts", err); };
+  if (action == "select") {
+    QStringList ids;
+    for (const auto& f : doc["features"]) if (partOf(f) == id.toStdString()) ids << QString::fromStdString(f.value("id", ""));
+    showModel();
+    tree_->selectIds(ids);
+    viewer_->highlightFeatures(ids);
+    chat_->selectionChanged();
+    return;
+  }
+  auto newPartId = [&]() {
+    for (int i = 1;; ++i) {
+      std::string pid = "part" + std::to_string(i);
+      bool used = false;
+      for (const auto& p : parts) used |= p.value("id", "") == pid;
+      if (!used) return pid;
+    }
+  };
+  if (action == "new") {
+    if (parts.empty()) parts.push_back({{"id", newPartId()}, {"name", "Part 1"}});
+    std::string pid = newPartId();
+    parts.push_back({{"id", pid}, {"name", "Part " + std::to_string(parts.size() + 1)}});
+    report(edit({{{"op", "parts"}, {"value", parts}}}, "New part"));
+    hint_->setText("New part: ask Claude to build it (\"in the new part, make ...\"), or right-click a feature → Move to part");
+    return;
+  }
+  if (action.startsWith("rename:")) {
+    for (auto& p : parts) if (p.value("id", "") == id.toStdString()) p["name"] = action.mid(7).toStdString();
+    report(edit({{{"op", "parts"}, {"value", parts}}}, "Rename part"));
+    return;
+  }
+  if (action == "delete") {
+    json keep = json::array();
+    for (const auto& p : parts) if (p.value("id", "") != id.toStdString()) keep.push_back(p);
+    for (const auto& f : doc["features"])
+      if (partOf(f) == id.toStdString()) {
+        report("This part still has features. Delete them or move them to another part first.");
+        return;
+      }
+    // Features without "part" belong to the first part; if that one goes, pin them to theirs.
+    std::vector<json> ops;
+    if (!parts.empty() && parts[0].value("id", "") == id.toStdString() && keep.size() == 1) keep = json(nullptr);
+    ops.push_back({{"op", "parts"}, {"value", keep}});
+    report(edit(ops, "Delete part"));
+    return;
+  }
+  if (action == "move") {
+    json* part = nullptr;
+    for (auto& p : parts) if (p.value("id", "") == id.toStdString()) part = &p;
+    if (!part) return;
+    QDialog d(this);
+    d.setWindowTitle("Move or turn " + QString::fromStdString(part->value("name", "")));
+    auto* form = new QFormLayout(&d);
+    auto num = [&](double v, double lo, double hi, const QString& suffix) {
+      auto* s = new QDoubleSpinBox(&d);
+      s->setRange(lo, hi);
+      s->setDecimals(2);
+      s->setSuffix(suffix);
+      s->setValue(v);
+      return s;
+    };
+    json at = part->value("at", json::array({0, 0, 0}));
+    auto val = [](const json& v) { return v.is_number() ? v.get<double>() : 0.0; };
+    QDoubleSpinBox* x = num(val(at[0]), -1e5, 1e5, " mm");
+    QDoubleSpinBox* y = num(val(at[1]), -1e5, 1e5, " mm");
+    QDoubleSpinBox* z = num(val(at[2]), -1e5, 1e5, " mm");
+    json rot = part->value("rotate", json::object());
+    auto* axis = new QComboBox(&d);
+    axis->addItems({"z", "y", "x"});
+    if (rot.contains("axis") && rot["axis"].is_string()) axis->setCurrentText(QString::fromStdString(rot["axis"].get<std::string>()));
+    QDoubleSpinBox* angle = num(rot.contains("angle") ? val(rot["angle"]) : 0, -360, 360, "°");
+    form->addRow("X", x);
+    form->addRow("Y", y);
+    form->addRow("Z", z);
+    form->addRow("Turn about", axis);
+    form->addRow("Angle", angle);
+    auto* note = new QLabel("The part turns about its own origin, then moves.", &d);
+    note->setObjectName("panelHint");
+    form->addRow(note);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &d);
+    connect(buttons, &QDialogButtonBox::accepted, &d, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+    form->addRow(buttons);
+    if (d.exec() != QDialog::Accepted) return;
+    if (x->value() == 0 && y->value() == 0 && z->value() == 0) part->erase("at");
+    else (*part)["at"] = {x->value(), y->value(), z->value()};
+    if (angle->value() == 0) part->erase("rotate");
+    else (*part)["rotate"] = {{"axis", axis->currentText().toStdString()}, {"angle", angle->value()}};
+    report(edit({{{"op", "parts"}, {"value", parts}}}, "Move part"));
+    return;
+  }
+  if (action == "assign") {
+    // The feature goes with everything it is tied to (its sketch, the features built on it).
+    std::set<std::string> group = {id.toStdString()};
+    for (bool grew = true; grew;) {
+      grew = false;
+      for (const auto& f : doc["features"]) {
+        std::string fid = f.value("id", "");
+        for (const auto& ref : cad::featureRefs(f)) {
+          if (group.count(fid) && !group.count(ref)) { group.insert(ref); grew = true; }
+          if (group.count(ref) && !group.count(fid)) { group.insert(fid); grew = true; }
+        }
+      }
+    }
+    QStringList names;
+    for (const auto& p : parts) names << QString::fromStdString(p.value("name", p.value("id", "")));
+    names << "New part";
+    bool ok = false;
+    QString pick = QInputDialog::getItem(this, "Move to part",
+                                         group.size() > 1 ? QString("Moves %1 features (this one and the ones tied to it) to:").arg(group.size())
+                                                          : QString("Move it to:"),
+                                         names, 0, false, &ok);
+    if (!ok) return;
+    std::vector<json> ops;
+    std::string target;
+    int index = int(names.indexOf(pick));
+    if (index == names.size() - 1) {
+      if (parts.empty()) parts.push_back({{"id", newPartId()}, {"name", "Part 1"}});
+      target = newPartId();
+      parts.push_back({{"id", target}, {"name", "Part " + std::to_string(parts.size() + 1)}});
+      ops.push_back({{"op", "parts"}, {"value", parts}});
+    } else {
+      target = parts[index].value("id", "");
+    }
+    for (const auto& fid : group) ops.push_back({{"op", "set"}, {"id", fid}, {"path", "part"}, {"value", target}});
+    report(edit(ops, "Move to part"));
+  }
+}

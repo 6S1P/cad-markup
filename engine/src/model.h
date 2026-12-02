@@ -22,13 +22,21 @@ struct Feature {
   std::string type;      // sketch, extrude, revolve, fillet, chamfer, shell, hole
   std::string name;      // human name shown in the tree
   bool suppressed = false;
+  std::string part;      // the part it belongs to ("" = the first part)
   json data;             // the feature object as written
+};
+
+// One part of an assembly: its features build their own solid, which is then placed.
+struct Part {
+  std::string id, name;
+  json placement = json::object();  // {"at": [x, y, z], "rotate": {"axis": "z", "angle": 90}}
 };
 
 struct Document {
   int version = 1;
   std::string units = "mm";
   json parameters = json::object();  // name -> number or expression string
+  std::vector<Part> parts;           // empty = a single part
   std::vector<Feature> features;
   std::string rollback;              // rebuild stops after this feature id ("" = all)
 };

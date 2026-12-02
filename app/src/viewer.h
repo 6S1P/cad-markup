@@ -1,0 +1,157 @@
+// The 3D view: OpenCascade's own viewer (AIS/V3d) inside a native Qt widget.
+// Mouse like SolidWorks and the web app: middle-drag rotates about the point under the
+// cursor, Ctrl+middle or right-drag pans, the wheel zooms at the cursor. The left button
+// depends on the tool: select (pick faces / edges / marks) or a markup tool (pin, pen,
+// arrow, measure, erase). Marks are drawn on top of the model with numbered badges.
+#pragma once
+
+#include <QWidget>
+#include <QImage>
+#include <QMap>
+#include <QTimer>
+
+#include <AIS_ColoredShape.hxx>
+#include <AIS_InteractiveContext.hxx>
+#include <AIS_ViewController.hxx>
+#include <Graphic3d_ClipPlane.hxx>
+#include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
+#include <V3d_View.hxx>
+
+#include "appmodel.h"
+#include "markup.h"
+
+struct Pick {
+  QString kind;     // "face" | "edge" | "mesh"
+  int index = -1;   // engine face/edge index (-1 for a mesh)
+  QString feature;  // owning feature (faces; for edges the first owning face's feature), or the mesh id
+};
+
+// A reference mesh (STL) shown next to the model, for markup only.
+struct MeshRef {
+  QString id, name, file;
+};
+
+class Viewer : public QWidget, public AIS_ViewController {
+  Q_OBJECT
+public:
+  explicit Viewer(QWidget* parent = nullptr);
+  ~Viewer() override;
+
+  void showResult(BuildPtr result);
+  // Shows these meshes (loaded once per file). Returns the files that could not be read.
+  QStringList showMeshes(const QList<MeshRef>& meshes);
+  void setView(const QString& name);  // front back left right top bottom iso normal
+  void fit();
+  bool hitsModel(const QPointF& p) { Hit h; return surfaceAt(p, h); }  // is the model (or a mesh) under this point?
+  void setXray(bool on);
+  void setSection(bool on);
+  void setEdges(bool on);
+  bool xray() const { return xray_; }
+  bool section() const { return section_; }
+  QList<Pick> picks() const { return picks_; }
+  void clearPicks();
+  // Highlight every face owned by these features (tree selection, AI change cards).
+  void highlightFeatures(const QStringList& ids);
+  void highlightFaces(const QList<int>& faces, const QList<int>& edges = {});
+  // Briefly color faces: added (green) / modified (blue); `removedFrom` shows the old body in red.
+  void flashChanges(const QStringList& added, const QStringList& modified, BuildPtr removedFrom);
+  void setDark(bool dark);
+  // Renders the 3D view offscreen (works even when the window is covered).
+  QImage grabView(int width, int height);
+
+  // Markup.
+  void setMarkup(Markup* markup);
+  void setTool(const QString& tool);  // select | pin | pen | arrow | measure | erase
+  QString tool() const { return tool_; }
+  void pulseMark(int uid);            // briefly enlarges a mark's badge
+  void zoomToMark(int uid);           // brings a mark into view (keeps the direction) and pulses it
+  // Shows marks from a sent message again (lighter), until Esc or hideRecalled().
+  void showRecalled(const QVector<Mark>& marks, int focus);
+  void hideRecalled();
+  int recalledCount() const { return int(recalled_.size()); }
+  QPointF toScreenPublic(const P3& p) const { return toScreen(p); }
+  bool cancelDrafting();              // drops a mark being drawn; false if there was none
+  QString hint() const;
+  bool hasGeometry() const;
+
+  QPaintEngine* paintEngine() const override { return nullptr; }
+
+signals:
+  void picked(const QList<Pick>& picks);
+  void markClicked(int uid);
+  void hintChanged(const QString& hint);
+
+protected:
+  void paintEvent(QPaintEvent*) override;
+  void resizeEvent(QResizeEvent*) override;
+  void showEvent(QShowEvent*) override;
+  void mousePressEvent(QMouseEvent*) override;
+  void mouseReleaseEvent(QMouseEvent*) override;
+  void mouseMoveEvent(QMouseEvent*) override;
+  void wheelEvent(QWheelEvent*) override;
+  void keyPressEvent(QKeyEvent*) override;
+  void handleViewRedraw(const Handle(AIS_InteractiveContext)& ctx, const Handle(V3d_View)& view) override;
+  void OnSelectionChanged(const Handle(AIS_InteractiveContext)& ctx, const Handle(V3d_View)& view) override;
+
+private:
+  struct Hit {
+    gp_Pnt point;
+    gp_Dir normal;
+    QString owner;
+    int face = -1;
+  };
+  void init();
+  void restyle();
+  Graphic3d_Vec2i pos(const QPointF& p) const;
+  Aspect_VKeyFlags flags(Qt::KeyboardModifiers m) const;
+  Aspect_VKeyMouse buttons(Qt::MouseButtons b) const;
+  bool surfaceAt(const QPointF& p, Hit& hit);
+  gp_Pnt onViewPlane(const QPointF& p, const gp_Pnt& through) const;
+  QPointF toScreen(const P3& p) const;
+  int markAt(const QPointF& p, int* point = nullptr) const;  // uid of the mark under the cursor (0 = none); which point
+  P3 anchorOf(const Mark& m) const;   // where its badge is
+  void dragMark(const QPointF& p, bool done);
+  void drawMark(const Mark& m, int number, bool draft, bool recalled);
+  double modelSize() const;
+  void drawMarks();
+  void markupPress(QMouseEvent* e);
+  void markupMove(QMouseEvent* e);
+  void markupRelease(QMouseEvent* e);
+  void cancelDraft();
+  void redraw();
+
+  Handle(V3d_Viewer) viewer_;
+  Handle(V3d_View) view_;
+  Handle(AIS_InteractiveContext) ctx_;
+  Handle(AIS_ColoredShape) shape_;
+  Handle(AIS_Shape) ghost_;
+  Handle(Graphic3d_ClipPlane) clip_;
+  BuildPtr result_;
+  TopTools_IndexedMapOfShape faceMap_;
+  TopTools_IndexedDataMapOfShapeListOfShape edgeMap_;
+  QList<Pick> picks_;
+  QTimer flashTimer_;
+  bool xray_ = false, section_ = false, edges_ = true, dark_ = false, firstFit_ = true;
+  int drawnW_ = -1, drawnH_ = -1;  // window size the view last drew at (see paintEvent)
+
+  // Reference meshes.
+  QMap<QString, Handle(AIS_Shape)> meshes_;      // mesh id -> shown mesh
+  QMap<QString, TopoDS_Shape> meshCache_;        // file -> loaded mesh
+  QList<MeshRef> pendingMeshes_;                 // the latest list (shown once the view exists)
+
+  // Markup.
+  Markup* markup_ = nullptr;
+  QString tool_ = "select";
+  std::vector<Handle(AIS_InteractiveObject)> markObjs_;
+  Mark draft_;           // the mark being drawn (empty type = none)
+  bool drafting_ = false;
+  QPointF pressPos_;
+  QPointF lastScreen_;
+  int pulseUid_ = 0;
+  int dragUid_ = 0, dragPoint_ = -1;  // the mark whose badge is being dragged; measure end being moved (-1 = all)
+  bool dragged_ = false, overBadge_ = false;
+  QPointF dragFrom_;
+  QVector<Mark> recalled_;
+  QTimer pulseTimer_;
+};

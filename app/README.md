@@ -1,0 +1,131 @@
+# CAD Markup desktop app
+
+A standalone Windows CAD app where you mark up a part and Claude builds it. The screen is
+the model with markup tools, a numbered feature tree, and a chat with Claude. The
+parametric engine (`engine/`, OpenCascade) does the building in the background.
+
+![CAD Markup: a bracket with numbered marks, the feature tree and the chat](screenshot.png)
+
+Two ways in:
+- **Import** a model (Import button, Ctrl+I, or drop a file on the window). A STEP file
+  becomes an `import` feature: the start of the solid, which Claude can build on. An STL
+  is a reference mesh: you can mark it up, but it isn't edited.
+- **Describe** a new part to Claude in the chat, or start from a simple plate.
+
+## The AI: the app is a relay (no API key)
+The app doesn't call a model API. It serves its engine as MCP tools on
+`http://127.0.0.1:4330/mcp` (token required; details in `~/.cad-markup/desktop.json`).
+Claude Code sessions use those tools; what you type in the sidebar goes to them.
+
+- **+ New** starts a Claude Code session for you (`claude -p`, your own Claude login), with
+  the model you pick: Opus (best, slower), Sonnet (balanced), Haiku (fastest) or your Claude
+  Code default; the last pick is the default for new chats. Its only tools are the CAD tools.
+  Claude Code starts as soon as a chat is opened (or you start typing into an empty one), so
+  the first message doesn't wait for it. **⋯** changes the chat's model (it resumes the same
+  conversation) and shows the `claude --resume <id>` command to continue it in a terminal.
+  While Claude works, the line under the header says what it is doing and to which feature
+  ("Editing #4 "Upright wall"… 6 s · Sonnet"), and each tool call leaves a step in the chat.
+- **A session you already have:** if it has the CAD Markup MCP server (`server.mjs`), it
+  already has the `cad_*` tools while the app is open. Say *"listen to the CAD app"* in it,
+  and it shows up in the sidebar.
+
+Tools: `cad_listen`, `cad_reply` (chat), `cad_read` (summary / document / feature /
+playbook), `cad_edit` (document operations; rebuilds and returns errors), `cad_select`
+(test a selector), `cad_view` (image of the 3D view), `cad_export_step`.
+
+Every AI edit goes through the same undo stack as yours, grouped per message. The chat
+shows a change card (click a line to select it, ↶ to undo just that line), changed
+features get a badge in the tree, and the view flashes added (green) / changed (blue)
+faces, plus a red ghost where material was removed.
+
+The modeling rules the AI follows are in `ai/modeling-playbook.md` (also meant to ship
+as a skill and in the MCP server later).
+
+## Use
+- **Markup** (tool rail left of the view, shortcuts in brackets): select [V], pin [P],
+  draw [D], arrow [A] (drag for a direction, click for an arrow at the surface), measure
+  [M], erase [E]; Esc cancels. The four colors [1–4] say what a mark means: change, add,
+  remove, note. Every mark gets a number on the model and a row in the chat box with its
+  own note field. Send sends your text, each mark (type, intent, note, coordinates in mm,
+  the numbered feature under it) and a screenshot of the view with the numbers on it.
+- **Editing marks:** drag a mark's number badge to move it (it re-attaches to the surface
+  under it; a measurement's end dots move one end). Ctrl+Z while a markup tool is on takes
+  back the mark being drawn, then the last mark, before it undoes model edits. Click a mark's
+  row in the chat box to zoom to it. In a message you sent, click a mark's row (or the
+  screenshot) to show that message's marks on the model again, paler; Esc hides them.
+- **Sketchbook:** a blank 2D sheet in mm for an idea that has no model yet (*Sketch an idea*
+  on the start screen, Edit → New sketch sheet (Ctrl+Shift+K), or right-click the tree). Tools:
+  select [V], line [L] (keeps going until Esc or right-click), rectangle [R], circle [C], arc [A]
+  (center, start, end), dimension [D] (two points, then where the line goes) and note [T]. Points
+  snap to ends and centers, then to the grid (hold Shift to place freely); wheel zooms, right- or
+  middle-drag pans, F fits. Double-click a dimension to type the value you mean ("45"), Delete
+  removes the selected entity, Ctrl+Z undoes. Sheets are in the tree as S1, S2 ... and saved in
+  the file. A sheet that changed goes with your next message: its entities in mm and an image,
+  as design intent for Claude to build properly (not trace). The cube button goes back to the model.
+- **Assemblies:** a file can hold several parts (box and lid). Each part is a row (P1, P2)
+  in the tree with its own features under it; click a part row to highlight it. Right-click:
+  *New part*, *Move or turn…* (X/Y/Z and a rotation), rename, delete (when empty); on a
+  feature, *Move to part…* moves it with the features tied to it. Claude can build and place
+  parts too (see engine/README.md, "Assemblies").
+- **Feature links:** "#3" or "feature #3" in Claude's replies is a link: click it to select
+  that feature in the tree and on the model ("pin #1", "mark #2" stay plain: those are marks).
+- **Signing in:** if Claude Code isn't signed in (or the sign-in expired), the chat shows a
+  *Sign in* card. It runs `claude auth login`, which opens the browser; paste the code into
+  the card if the page shows one. The message is sent again once you're in. No terminal.
+- Mouse: middle-drag rotates about the point under the cursor, Ctrl+middle or right-drag
+  pans, wheel zooms at the cursor, left-click picks a face/edge (its feature is selected
+  in the tree). Ctrl+1–8 standard views, F fit, X x-ray; Section and Edges in View.
+- Tree: double-click to rename, drag to reorder (the engine refuses impossible orders),
+  right-click for suppress / roll back / delete. Properties: edit any value (numbers or
+  expressions like `w/2 + 3`). Errors show the engine's suggestion with an *Apply* button.
+- File: New / Open / Save / Save As / recent files, Export STEP. Autosave every 30 s;
+  after a crash the app offers to recover.
+
+## Build (Windows, MSYS2)
+Same toolchain as the engine (see `engine/README.md`), plus Qt 6:
+
+```sh
+C:\msys64\usr\bin\bash.exe -lc "pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-{qt6-base,qt6-httpserver,qt6-tools,qt6-svg}"
+export PATH=/c/msys64/ucrt64/bin:$PATH
+cmake -S app -B app/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build app/build
+app/build/cadmarkup.exe engine/examples/bracket.cad.json
+```
+
+**Installer:** `bash app/deploy.sh` builds `app/dist/CAD Markup/` (the app with every DLL it
+needs, ~270 MB), checks that it starts and renders with only Windows on `PATH` (no MSYS2),
+and, if [Inno Setup 6](https://jrsoftware.org/isinfo.php) is installed, makes
+`app/dist/CADMarkup-Setup.exe` with a Start menu entry, a desktop icon and the app icon.
+Install Inno Setup once with `winget install JRSoftware.InnoSetup`.
+The script refuses to run while CAD Markup runs from `app/dist` (its files are locked, and
+deleting half of them would break that copy). `DIST=<folder>` writes somewhere else,
+`--no-check` skips the start check.
+
+**Files:** Windows chooses programs by the last extension, so `model.cad.json` is a `.json`
+file to Windows. The installer adds CAD Markup to *Open with* for `.json` rather than
+taking over all JSON files; the app also opens a file passed on the command line.
+
+## Code map
+| file | what |
+|---|---|
+| `src/appmodel.*` | document + undo history (`engine/src/docops.h`), rebuilds on a worker thread |
+| `src/viewer.*` | OpenCascade view in a Qt widget, picking, highlights, change flashes |
+| `src/panels.*` | feature tree, properties, parameters |
+| `src/mainwindow.*` | window, menus, files, autosave/recovery, theme |
+| `src/relay.*` | the MCP endpoint and the CAD tools |
+| `src/claudeprocess.*` | Claude Code sessions started by the app |
+| `src/chatpanel.*` | the chat sidebar: marks with notes, change cards, sign-in |
+| `src/viewer_markup.cpp` | markup tools on the view, numbered badges, reference meshes |
+| `src/sheet.*` | Sketchbook sheets: entities in mm, their text for Claude |
+| `src/sketchbook.*` | the Sketchbook editor (2D canvas, tools, snapping) and the image sent to Claude |
+| `src/markup.*` | the marks (pin / stroke / arrow / measure) and their text for Claude |
+| `src/theme.*` | colors (light / dark), the style sheet, line icons |
+| `ai/modeling-playbook.md` | rules for the AI |
+
+## Checking the UI without clicking
+`cadmarkup [file] --shot out.png [--demo] [--light|--dark]` opens the file, optionally draws
+a pin, a stroke, an arrow and a measurement like a user would (`--demo`), saves a
+screenshot of the window and quits. Set `CAD_MARKUP_PROFILE` to a folder to run a second
+copy next to the one you use (its own settings and connection file), `CAD_MARKUP_CLAUDE`
+to `test/fake-claude.mjs` to stand in for Claude Code, and `CAD_MARKUP_DEMO_SEND` to a
+message to send it.

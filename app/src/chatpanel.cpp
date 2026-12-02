@@ -1,0 +1,1013 @@
+#include "chatpanel.h"
+
+#include <QAbstractTextDocumentLayout>
+#include <QApplication>
+#include <QDateTime>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QMenu>
+#include <QRegularExpression>
+#include <QDesktopServices>
+#include <QUrl>
+#include <QClipboard>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QDir>
+#include <QFileInfo>
+#include <QHBoxLayout>
+#include <QKeyEvent>
+#include <QLineEdit>
+#include <QMessageBox>
+#include <QPainter>
+#include <QPainterPath>
+#include <QScrollBar>
+#include <QSettings>
+#include <QStandardPaths>
+#include <QStyle>
+#include <QTimer>
+#include <QUuid>
+
+#include "featurelinks.h"
+#include "mainwindow.h"
+#include "markup.h"
+#include "relay.h"
+#include "sheet.h"
+#include "sketchbook.h"
+#include "theme.h"
+#include "viewer.h"
+
+using cad::json;
+
+namespace {
+QPixmap rounded(const QImage& img, int width, qreal dpr) {
+  QImage scaled = img.scaledToWidth(int(width * dpr), Qt::SmoothTransformation);
+  QPixmap out(scaled.size());
+  out.fill(Qt::transparent);
+  QPainter p(&out);
+  p.setRenderHint(QPainter::Antialiasing);
+  QPainterPath path;
+  path.addRoundedRect(QRectF(QPointF(0, 0), QSizeF(scaled.size())), 9 * dpr, 9 * dpr);
+  p.setClipPath(path);
+  p.drawImage(0, 0, scaled);
+  out.setDevicePixelRatio(dpr);
+  return out;
+}
+
+void repolish(QWidget* w) {
+  w->style()->unpolish(w);
+  w->style()->polish(w);
+}
+}  // namespace
+
+ChatPanel::ChatPanel(MainWindow* win, Relay* relay, Markup* markup)
+    : QWidget(win), win_(win), relay_(relay), markup_(markup), signIn_(new ClaudeSignIn(this)) {
+  setObjectName("sidePanel");
+  auto* lay = new QVBoxLayout(this);
+  lay->setContentsMargins(14, 12, 14, 14);
+  lay->setSpacing(8);
+
+  // Header: Claude · session · new · more
+  auto* head = new QHBoxLayout;
+  head->setSpacing(6);
+  auto* title = new QLabel("Claude", this);
+  title->setObjectName("panelTitle");
+  statusDot_ = new QLabel(this);
+  statusDot_->setFixedSize(8, 8);
+  sessions_ = new QComboBox(this);
+  sessions_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+  sessions_->setMinimumContentsLength(10);
+  sessions_->setToolTip("Claude session");
+  newBtn_ = new QToolButton(this);
+  newBtn_->setIcon(theme::icon("plus"));
+  newBtn_->setToolTip("New chat (a new Claude session, with your Claude login)");
+  auto* more = new QToolButton(this);
+  more->setIcon(theme::icon("more"));
+  more->setToolTip("Connect a Claude session · continue this one in Claude");
+  head->addWidget(statusDot_);
+  head->addWidget(title);
+  head->addSpacing(4);
+  head->addWidget(sessions_, 1);
+  head->addWidget(newBtn_);
+  head->addWidget(more);
+  lay->addLayout(head);
+  status_ = new QLabel(this);
+  status_->setObjectName("panelHint");
+  status_->setWordWrap(true);
+  lay->addWidget(status_);
+
+  pages_ = new QStackedWidget(this);
+  lay->addWidget(pages_, 1);
+
+  // Composer: marks, selection, text, send.
+  composer_ = new QFrame(this);
+  composer_->setObjectName("composer");
+  auto* c = new QVBoxLayout(composer_);
+  c->setContentsMargins(10, 10, 10, 8);
+  c->setSpacing(6);
+  marksBox_ = new QWidget(composer_);
+  marksLay_ = new QVBoxLayout(marksBox_);
+  marksLay_->setContentsMargins(0, 0, 0, 0);
+  marksLay_->setSpacing(5);
+  marksBox_->hide();
+  c->addWidget(marksBox_);
+  selection_ = new QLabel(composer_);
+  selection_->setWordWrap(true);
+  selection_->setObjectName("panelHint");
+  selection_->hide();
+  c->addWidget(selection_);
+  input_ = new QPlainTextEdit(composer_);
+  input_->setPlaceholderText("Ask Claude to build or change the part…");
+  input_->installEventFilter(this);
+  input_->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+  c->addWidget(input_);
+  auto* row = new QHBoxLayout;
+  hint_ = new QLabel(composer_);
+  hint_->setObjectName("panelHint");
+  stopBtn_ = new QToolButton(composer_);
+  stopBtn_->setObjectName("stopBtn");
+  stopBtn_->setIcon(theme::icon("stop", theme::t().panel));
+  stopBtn_->setToolTip("Stop");
+  stopBtn_->hide();
+  sendBtn_ = new QToolButton(composer_);
+  sendBtn_->setObjectName("sendBtn");
+  sendBtn_->setIcon(theme::icon("send", Qt::white));
+  sendBtn_->setIconSize(QSize(18, 18));
+  sendBtn_->setToolTip("Send (Enter)");
+  row->addWidget(hint_, 1);
+  row->addWidget(stopBtn_);
+  row->addWidget(sendBtn_);
+  c->addLayout(row);
+  lay->addWidget(composer_);
+
+  connect(input_->document(), &QTextDocument::contentsChanged, this, [this]() { fitInput(); updateComposer(); });
+  connect(sendBtn_, &QToolButton::clicked, this, &ChatPanel::send);
+  // + New: pick the model (speed) for the new chat; the last pick becomes the default.
+  auto* newMenu = new QMenu(newBtn_);
+  for (auto [m, label] : std::initializer_list<std::pair<const char*, const char*>>{
+           {"", "Default model (your Claude Code setting)"}, {"opus", "Opus · best, slower"},
+           {"sonnet", "Sonnet · balanced"}, {"haiku", "Haiku · fastest"}}) {
+    QString model = m;
+    newMenu->addAction(QString("New chat · %1").arg(label), this, [this, model]() {
+      QSettings().setValue("defaultModel", model);
+      ClaudeProcess* p = newAppSession({}, model);
+      sessions_->setCurrentIndex(sessions_->findData(p->id()));
+      warm(p);
+      input_->setFocus();
+    });
+  }
+  newBtn_->setMenu(newMenu);
+  newBtn_->setPopupMode(QToolButton::InstantPopup);
+  newBtn_->setStyleSheet("QToolButton::menu-indicator { image: none; }");
+  moreBtn_ = more;
+  connect(more, &QToolButton::clicked, this, &ChatPanel::showMoreMenu);
+  progressTimer_ = new QTimer(this);
+  progressTimer_->setInterval(1000);
+  connect(progressTimer_, &QTimer::timeout, this, &ChatPanel::updateProgress);
+  // Typing into an empty chat starts a session right away, so Claude Code is up by Send.
+  connect(input_->document(), &QTextDocument::contentsChanged, this, [this]() {
+    if (current().isEmpty() && !input_->toPlainText().trimmed().isEmpty()) {
+      ClaudeProcess* p = newAppSession();
+      sessions_->setCurrentIndex(sessions_->findData(p->id()));
+      warm(p);
+    }
+  });
+  connect(stopBtn_, &QToolButton::clicked, this, [this]() { if (auto* a = app(current())) a->interrupt(); });
+  connect(sessions_, &QComboBox::currentIndexChanged, this, [this]() {
+    QString id = current();
+    if (!id.isEmpty()) pages_->setCurrentWidget(page(id).scroll);
+    if (ClaudeProcess* p = app(id)) warm(p);  // opening a chat starts its Claude Code
+    refreshSessions();
+  });
+  connect(relay_, &Relay::sessionsChanged, this, &ChatPanel::refreshSessions);
+  // Follow the session that is talking, unless the user is in the middle of typing.
+  auto follow = [this](const QString& sid) {
+    int i = sessions_->findData(sid);
+    if (i >= 0 && i != sessions_->currentIndex() && input_->toPlainText().isEmpty()) sessions_->setCurrentIndex(i);
+  };
+  connect(relay_, &Relay::reply, this, [this, follow](const QString& sid, const QString& text) { follow(sid); bubble(sid, text, false); });
+  connect(relay_, &Relay::step, this, [this](const QString& sid, const QString& text, bool err) {
+    if (!app(sid) || err) addStep(sid, text, err);  // app sessions show their own tool steps
+  });
+  connect(relay_, &Relay::edited, this, [this, follow](const QString& sid, const QString& group) { follow(sid); updateCard(sid, group); });
+  connect(win_->model(), &AppModel::historyChanged, this, [this]() {
+    for (auto it = pageMap_.begin(); it != pageMap_.end(); ++it)
+      for (const QString& g : it.value().cards.keys()) updateCard(it.key(), g);
+  });
+  connect(markup_, &Markup::changed, this, &ChatPanel::rebuildMarks);
+  connect(win_->model(), &AppModel::docChanged, this, [this]() { updateComposer(); });
+  connect(signIn_, &ClaudeSignIn::changed, this, &ChatPanel::refreshSignInCards);
+  connect(signIn_, &ClaudeSignIn::finished, this, [this](bool ok, const QString& err) {
+    signInError_ = err;
+    if (!ok) { refreshSignInCards(); return; }
+    for (QPointer<QFrame>& card : signInCards_) {
+      if (!card) continue;
+      delete card->layout();
+      for (QWidget* w : card->findChildren<QWidget*>(Qt::FindDirectChildrenOnly)) w->deleteLater();
+      auto* l = new QHBoxLayout(card);
+      l->setContentsMargins(12, 8, 12, 8);
+      auto* done = new QLabel("✓  Signed in to Claude", card);
+      l->addWidget(done);
+    }
+    signInCards_.clear();
+    QMap<QString, Sent> again = retry_;
+    retry_.clear();
+    for (auto it = again.begin(); it != again.end(); ++it) {
+      if (ClaudeProcess* p = app(it.key())) p->close();  // a fresh process picks up the new login
+      QString sid = it.key();
+      Sent msg = it.value();
+      QTimer::singleShot(1200, this, [this, sid, msg]() { deliver(sid, msg); refreshSessions(); });
+    }
+  });
+
+  // Sessions started from the app earlier come back (not running until you message them).
+  for (const QVariant& v : QSettings().value("appSessions").toList()) {
+    QVariantMap m = v.toMap();
+    auto* p = new ClaudeProcess(m["id"].toString(), m["name"].toString(), m["cwd"].toString(), m["started"].toBool(), this);
+    p->setModel(m["model"].toString());
+    apps_ << p;
+    relay_->touch(p->id(), p->name(), "app");
+  }
+  refreshSessions();
+  // The chat that is open at start starts its Claude Code now (in the background).
+  if (ClaudeProcess* p = app(current())) QTimer::singleShot(500, this, [this, p]() { warm(p); });
+  fitInput();
+  updateComposer();
+}
+
+// ── sessions ──────────────────────────────────────────────────────────────────────
+
+QString ChatPanel::current() const { return sessions_->currentData().toString(); }
+
+ClaudeProcess* ChatPanel::app(const QString& id) const {
+  for (ClaudeProcess* p : apps_) if (p->id() == id) return p;
+  return nullptr;
+}
+
+QString ChatPanel::systemPrompt() const {
+  return "You are the AI inside the CAD Markup desktop app, a parametric CAD program. The user talks to you in its chat "
+         "sidebar next to the 3D model; your text replies are shown there (markdown is fine, keep them short). You change "
+         "the model only with the cad_* tools: cad_read to look, cad_edit to change (it rebuilds and reports errors: fix "
+         "them before you reply), cad_select to test edge/face rules, cad_view to see it. Act first instead of asking "
+         "questions, and say which assumptions you made. Each user message includes what they selected, so \"this\" means "
+         "the selection.\n\nThe user gives feedback by marking up the model: numbered pins, strokes, arrows and "
+         "measurements, each with an intent (remove / add / change / note) and their note, with coordinates in mm in model "
+         "space and the face/feature under it. A screenshot of the view with the numbered badges comes with the message. "
+         "\"#2\" in the user's text means mark 2. Features are numbered in the feature tree in order (feature #1, #2 ...); "
+         "the summary from cad_read uses the same numbers.\n\n" +
+         Relay::playbook();
+}
+
+QString ChatPanel::defaultModel() const {
+  if (qEnvironmentVariableIsSet("CAD_MARKUP_MODEL")) return qEnvironmentVariable("CAD_MARKUP_MODEL");
+  return QSettings().value("defaultModel").toString();
+}
+
+void ChatPanel::warm(ClaudeProcess* p) {
+  if (!p || p->running() || signIn_->running() || !retry_.isEmpty()) return;
+  p->configure(relay_->mcpUrl(p->id()), relay_->token(), systemPrompt());
+  wire(p);
+  p->warm();
+  refreshSessions();
+}
+
+ClaudeProcess* ChatPanel::newAppSession(const QString& nameIn, const QString& modelIn) {
+  const QString model = modelIn == "default" ? defaultModel() : modelIn;
+  QString base = win_->model()->path().isEmpty() ? "New part" : QFileInfo(win_->model()->path()).completeBaseName().remove(".cad");
+  QString name = nameIn.isEmpty() ? base : nameIn;
+  QString cwd = win_->model()->path().isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)
+                                                : QFileInfo(win_->model()->path()).absolutePath();
+  auto* p = new ClaudeProcess(QUuid::createUuid().toString(QUuid::WithoutBraces), name, cwd, false, this);
+  p->setModel(model);
+  apps_ << p;
+  relay_->touch(p->id(), name, "app");
+  saveAppSessions();
+  refreshSessions();
+  return p;
+}
+
+void ChatPanel::saveAppSessions() {
+  QVariantList list;
+  for (ClaudeProcess* p : apps_) list << QVariantMap{{"id", p->id()}, {"name", p->name()}, {"cwd", p->cwd()}, {"started", p->started()}, {"model", p->model()}};
+  QSettings().setValue("appSessions", list);
+}
+
+void ChatPanel::refreshSessions() {
+  QString keep = current();
+  if (keep.isEmpty()) keep = QSettings().value("chatTarget").toString();
+  sessions_->blockSignals(true);
+  sessions_->clear();
+  for (RelaySession* s : relay_->sessions()) {
+    QString label = s->name;
+    if (ClaudeProcess* p = app(s->id)) label = p->name();
+    else label += "  (connected)";
+    sessions_->addItem(label, s->id);
+  }
+  if (sessions_->count() == 0) sessions_->addItem("New chat", QString());
+  int i = sessions_->findData(keep);
+  sessions_->setCurrentIndex(i >= 0 ? i : 0);
+  sessions_->blockSignals(false);
+  QString id = current();
+  QSettings().setValue("chatTarget", id);
+  pages_->setCurrentWidget(page(id).scroll);
+
+  QString st;
+  bool busy = false, live = false;
+  if (ClaudeProcess* p = app(id)) {
+    busy = p->busy();
+    live = p->running();
+    st = busy ? activity_.value(id, "Working…") : p->running() ? "Ready" : "Starts when you open or type";
+    st += " · " + ClaudeProcess::modelLabel(p->model());
+  } else if (RelaySession* s = relay_->session(id)) {
+    busy = s->working;
+    live = s->listening;
+    st = s->listening ? "Listening" : s->working ? "Working…" : "Connected, not listening. In that Claude session, say “listen to the CAD app”.";
+    if (!s->inbox.empty()) st += QString(" · %1 message(s) waiting").arg(s->inbox.size());
+  } else {
+    st = "Uses your Claude login · starts when you type";
+  }
+  if (signIn_->running() || !retry_.isEmpty()) st = "Waiting for you to sign in";
+  status_->setText(st);
+  QColor dot = busy ? theme::t().accent : live ? theme::t().ok : theme::t().line;
+  statusDot_->setStyleSheet(QString("background: %1; border-radius: 4px;").arg(dot.name()));
+  stopBtn_->setVisible(busy && app(id));
+  updateComposer();
+}
+
+// ── thread ───────────────────────────────────────────────────────────────────────
+
+QWidget* ChatPanel::makeEmptyState() {
+  auto* w = new QWidget;
+  w->setObjectName("emptyState");
+  auto* l = new QVBoxLayout(w);
+  l->setContentsMargins(4, 30, 4, 10);
+  l->setSpacing(10);
+  auto* icon = new QLabel(w);
+  icon->setPixmap(theme::icon("sparkle", theme::t().accent).pixmap(30, 30));
+  icon->setAlignment(Qt::AlignCenter);
+  auto* head = new QLabel("<b>Tell Claude what to make or change</b>", w);
+  head->setAlignment(Qt::AlignCenter);
+  auto* sub = new QLabel("Draw on the model to point at things: pins, strokes, arrows and measurements show up in your message, "
+                         "numbered, each with its own note.", w);
+  sub->setWordWrap(true);
+  sub->setAlignment(Qt::AlignCenter);
+  sub->setObjectName("panelHint");
+  l->addWidget(icon);
+  l->addWidget(head);
+  l->addWidget(sub);
+  l->addSpacing(6);
+  for (QString s : {"Make a 60 × 40 × 3 mm mounting plate with M3 holes in the corners",
+                    "Round all the outside edges 1 mm",
+                    "Make the wall at #1 twice as thick"}) {
+    // A label (it wraps; a button would not) that fills the composer when clicked.
+    auto* b = new QLabel(s, w);
+    b->setWordWrap(true);
+    b->setCursor(Qt::PointingHandCursor);
+    b->setProperty("suggestion", s);
+    b->setStyleSheet(theme::css("QLabel { border: 1px solid {line}; border-radius: 10px; padding: 8px 11px; color: {text}; background: {panel}; }"
+                                "QLabel:hover { border-color: {accent}; background: {accent12}; }"));
+    b->setAttribute(Qt::WA_Hover);
+    b->installEventFilter(this);
+    l->addWidget(b);
+  }
+  return w;
+}
+
+ChatPanel::Page& ChatPanel::page(const QString& sid) {
+  auto it = pageMap_.find(sid);
+  if (it != pageMap_.end()) return it.value();
+  Page p;
+  p.scroll = new QScrollArea(pages_);
+  p.scroll->setWidgetResizable(true);
+  p.scroll->setFrameShape(QFrame::NoFrame);
+  p.scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  auto* inner = new QWidget(p.scroll);
+  inner->setObjectName("sidePanel");
+  p.list = new QVBoxLayout(inner);
+  p.list->setContentsMargins(0, 4, 4, 4);
+  p.list->setSpacing(10);
+  p.empty = makeEmptyState();
+  p.list->addWidget(p.empty);
+  p.list->addStretch();
+  p.scroll->setWidget(inner);
+  pages_->addWidget(p.scroll);
+  return pageMap_.insert(sid, p).value();
+}
+
+void ChatPanel::scrollDown(const QString& sid) {
+  QScrollArea* sa = page(sid).scroll;
+  QTimer::singleShot(0, sa, [sa]() { sa->verticalScrollBar()->setValue(sa->verticalScrollBar()->maximum()); });
+}
+
+void ChatPanel::addRow(const QString& sid, QWidget* w, Qt::Alignment align) {
+  Page& pg = page(sid);
+  if (pg.empty) { pg.empty->hide(); }
+  auto* row = new QHBoxLayout;
+  row->setContentsMargins(0, 0, 0, 0);
+  if (align & Qt::AlignRight) row->addStretch(1);
+  if (align & Qt::AlignHCenter) row->addStretch(1);
+  row->addWidget(w, align ? 0 : 1);
+  if (align & Qt::AlignLeft) row->addStretch(1);
+  if (align & Qt::AlignHCenter) row->addStretch(1);
+  pg.list->addLayout(row);
+  scrollDown(sid);
+}
+
+QLabel* ChatPanel::bubble(const QString& sid, const QString& text, bool mine, const QImage& shot, const QStringList& marks,
+                          const QVector<Mark>& sentMarks) {
+  auto* frame = new QFrame;
+  frame->setObjectName(mine ? "bubbleMine" : "bubbleClaude");
+  frame->setMaximumWidth(mine ? 330 : 16777215);
+  auto* v = new QVBoxLayout(frame);
+  v->setContentsMargins(12, 9, 12, 9);
+  v->setSpacing(7);
+  if (!shot.isNull()) {
+    auto* img = new QLabel(frame);
+    img->setPixmap(rounded(shot, 280, devicePixelRatioF()));
+    img->setToolTip("The view you sent, with your marks");
+    if (!sentMarks.isEmpty()) {
+      img->setToolTip("The view you sent · click to show these marks on the model again");
+      img->setProperty("recallIndex", -1);
+      img->setCursor(Qt::PointingHandCursor);
+      img->installEventFilter(this);
+    }
+    v->addWidget(img);
+  }
+  if (!sentMarks.isEmpty()) {
+    recall_[frame] = sentMarks;
+    connect(frame, &QObject::destroyed, this, [this, frame]() { recall_.remove(frame); });
+  }
+  for (int i = 0; i < marks.size(); ++i) {
+    auto* l = new QLabel(marks[i], frame);
+    l->setTextFormat(Qt::RichText);
+    l->setWordWrap(true);
+    if (i < sentMarks.size()) {
+      l->setProperty("recallIndex", i);
+      l->setCursor(Qt::PointingHandCursor);
+      l->setToolTip("Show this mark on the model again");
+      l->installEventFilter(this);
+    }
+    v->addWidget(l);
+  }
+  auto* l = new QLabel(frame);
+  l->setTextFormat(mine ? Qt::PlainText : Qt::MarkdownText);
+  l->setText(mine ? text : linkFeatureRefs(text));
+  l->setWordWrap(true);
+  l->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::LinksAccessibleByMouse);
+  // "#3" in Claude's text links to feature #3 in the tree; other links open in the browser.
+  connect(l, &QLabel::linkActivated, this, [this](const QString& url) {
+    if (int n = featureRefNumber(url)) win_->selectFeatureNumber(n);
+    else QDesktopServices::openUrl(QUrl(url));
+  });
+  connect(l, &QLabel::linkHovered, l, [l](const QString& url) {
+    int n = featureRefNumber(url);
+    l->setToolTip(n ? QString("Select feature #%1 in the tree and on the model").arg(n) : url);
+  });
+  l->setVisible(!text.isEmpty() || !mine);
+  v->addWidget(l);
+  addRow(sid, frame, mine ? Qt::AlignRight : Qt::Alignment());
+  return l;
+}
+
+void ChatPanel::addStep(const QString& sid, const QString& text, bool error) {
+  auto* l = new QLabel("› " + text);
+  l->setWordWrap(true);
+  l->setStyleSheet(theme::css(QString("color: %1; font-family: 'Cascadia Mono', Consolas, monospace; font-size: 8.5pt; padding-left: 4px;")
+                                  .arg(error ? "{danger}" : "{muted}")));
+  addRow(sid, l);
+  page(sid).live = nullptr;
+}
+
+void ChatPanel::addNote(const QString& sid, const QString& text) {
+  auto* l = new QLabel(text);
+  l->setWordWrap(true);
+  l->setAlignment(Qt::AlignCenter);
+  l->setObjectName("panelHint");
+  addRow(sid, l);
+}
+
+// A change card: every edit of one AI turn, each line clickable and undoable on its own.
+void ChatPanel::updateCard(const QString& sid, const QString& group) {
+  Page& pg = page(sid);
+  const cad::Change* change = nullptr;
+  const auto& steps = win_->model()->history().steps();
+  for (auto it = steps.rbegin(); it != steps.rend(); ++it) if (QString::fromStdString(it->group) == group) { change = &*it; break; }
+  QWidget* card = pg.cards.value(group);
+  if (!card) {
+    if (!change) return;
+    card = new QFrame;
+    card->setObjectName("card");
+    pg.cards[group] = card;
+    addRow(sid, card);
+    pg.live = nullptr;  // text after the card starts a new bubble
+  }
+  delete card->layout();
+  for (QWidget* w : card->findChildren<QWidget*>(Qt::FindDirectChildrenOnly)) w->deleteLater();
+  auto* lay = new QVBoxLayout(card);
+  lay->setContentsMargins(12, 9, 8, 9);
+  lay->setSpacing(3);
+  auto* title = new QLabel(change ? theme::css("<b>Changes</b>&nbsp;&nbsp;<span style='color:{muted}'>click to show · ↶ to undo one</span>")
+                                  : theme::css("<b>Changes</b>&nbsp;&nbsp;<span style='color:{muted}'>undone</span>"));
+  lay->addWidget(title);
+  if (!change) return;
+  for (size_t i = 0; i < change->lines.size(); ++i) {
+    auto* row = new QHBoxLayout;
+    QString id = QString::fromStdString(change->ids[i]);
+    std::string op = change->ops[i].value("op", "");
+    QString color = op == "insert" ? theme::t().ok.name() : op == "delete" ? theme::t().danger.name() : "#3e7bfa";
+    auto* line = new QPushButton(QString::fromStdString(change->lines[i]));
+    line->setFlat(true);
+    line->setCursor(Qt::PointingHandCursor);
+    line->setStyleSheet(theme::css(QString("QPushButton { text-align: left; border: 0; border-left: 3px solid %1; border-radius: 0; padding: 3px 8px; background: transparent; }"
+                                           "QPushButton:hover { background: {text6}; }").arg(color)));
+    connect(line, &QPushButton::clicked, this, [this, id]() {
+      if (id.isEmpty()) return;
+      win_->viewer()->highlightFeatures({id});
+    });
+    auto* undo = new QToolButton;
+    undo->setIcon(theme::icon("undo", theme::t().muted));
+    undo->setToolTip("Undo just this change");
+    cad::Change copy = *change;
+    connect(undo, &QToolButton::clicked, this, [this, copy, i]() {
+      try { win_->model()->revertOne(copy, i); }
+      catch (const std::exception& e) { QMessageBox::warning(this, "Undo", e.what()); }
+    });
+    row->addWidget(line, 1);
+    row->addWidget(undo);
+    lay->addLayout(row);
+  }
+  scrollDown(sid);
+}
+
+// ── marks in the composer ─────────────────────────────────────────────────────────
+
+void ChatPanel::rebuildMarks() {
+  int newest = markup_->isEmpty() ? 0 : markup_->marks().back().uid;
+  bool added = newest && !markRows_.contains(newest);
+  for (QWidget* w : markRows_) w->deleteLater();
+  markRows_.clear();
+  const auto& marks = markup_->marks();
+  for (int i = 0; i < marks.size(); ++i) {
+    const Mark& m = marks[i];
+    auto* row = new QFrame(marksBox_);
+    row->setObjectName("markRow");
+    auto* h = new QHBoxLayout(row);
+    h->setContentsMargins(6, 4, 4, 4);
+    h->setSpacing(7);
+    auto* badge = new QToolButton(row);
+    badge->setIcon(QIcon(theme::badge(i + 1, theme::markColor(m.intent), 20)));
+    badge->setIconSize(QSize(20, 20));
+    badge->setToolTip("Show it on the model");
+    badge->setStyleSheet("QToolButton { padding: 0; }");
+    int uid = m.uid;
+    connect(badge, &QToolButton::clicked, this, [this, uid]() { emit markup_->focusRequested(uid); });
+    auto* kind = new QLabel(markTypeLabel(m.type) + (m.type == "measure" ? QString(" %1 mm").arg(m.length(), 0, 'f', 1) : QString()), row);
+    kind->setObjectName("panelHint");
+    auto* note = new QLineEdit(m.note, row);
+    note->setPlaceholderText(m.type == "measure" ? "Note (optional)" : m.intent == "remove" ? "What should go?" : m.intent == "add" ? "What should be added?" : "What should change here?");
+    connect(note, &QLineEdit::textEdited, this, [this, uid](const QString& t) { markup_->setNote(uid, t); });
+    connect(note, &QLineEdit::returnPressed, this, [this]() { input_->setFocus(); });
+    auto* del = new QToolButton(row);
+    del->setIcon(theme::icon("close", theme::t().muted));
+    del->setIconSize(QSize(14, 14));
+    del->setToolTip("Remove this mark");
+    connect(del, &QToolButton::clicked, this, [this, uid]() { markup_->remove(uid); });
+    h->addWidget(badge);
+    h->addWidget(kind);
+    h->addWidget(note, 1);
+    h->addWidget(del);
+    marksLay_->addWidget(row);
+    markRows_[uid] = row;
+    // Clicking the row (not its note field) shows the mark on the model.
+    row->setProperty("markUid", uid);
+    row->setCursor(Qt::PointingHandCursor);
+    row->setToolTip("Click to show it on the model");
+    row->installEventFilter(this);
+  }
+  marksBox_->setVisible(!marks.isEmpty());
+  updateComposer();
+  if (added) focusMarkNote(newest);
+}
+
+void ChatPanel::focusMarkNote(int uid) {
+  QWidget* row = markRows_.value(uid);
+  if (!row) return;
+  if (auto* e = row->findChild<QLineEdit*>()) QTimer::singleShot(0, e, [e]() { e->setFocus(); });
+}
+
+void ChatPanel::focusInput() { input_->setFocus(); }
+
+void ChatPanel::sendText(const QString& text) {
+  input_->setPlainText(text);
+  send();
+}
+
+void ChatPanel::fitInput() {
+  // A plain text document's layout measures its height in lines (wrapped lines included).
+  QFontMetrics fm(input_->font());
+  int lines = std::max(1, input_->document()->documentLayout()->documentSize().toSize().height());
+  int h = std::clamp(lines * fm.lineSpacing() + 14, fm.lineSpacing() * 2 + 14, fm.lineSpacing() * 8 + 14);
+  input_->setFixedHeight(h);
+}
+
+void ChatPanel::updateComposer() {
+  const bool hasText = !input_->toPlainText().trimmed().isEmpty();
+  const int n = markup_->count();
+  const int sheets = int(pendingSheets().size());
+  sendBtn_->setEnabled(hasText || n > 0 || sheets > 0);
+  QStringList going;
+  if (n) going << QString("%1 mark%2").arg(n).arg(n > 1 ? "s" : "");
+  if (sheets) going << QString("%1 sketch sheet%2").arg(sheets).arg(sheets > 1 ? "s" : "");
+  hint_->setText(going.isEmpty() ? "Draw on the model to point at things"
+                                 : going.join(" and ") + (n + sheets > 1 ? " go" : " goes") + " with your message");
+  input_->setPlaceholderText(n || sheets ? "Anything else? (optional)" : "Ask Claude to build or change the part…");
+}
+
+// ── sending ──────────────────────────────────────────────────────────────────────
+
+void ChatPanel::send() {
+  QString text = input_->toPlainText().trimmed();
+  const std::vector<json> sheets = pendingSheets();
+  if (text.isEmpty() && markup_->isEmpty() && sheets.empty()) return;
+  QString sid = current();
+  if (sid.isEmpty()) {  // no session yet: start one, seamlessly
+    ClaudeProcess* p = newAppSession();
+    sessions_->setCurrentIndex(sessions_->findData(p->id()));
+    sid = p->id();
+  }
+  Sent msg;
+  QStringList markLines;
+  QImage shot;
+  QString full = text;
+  if (!markup_->isEmpty()) {
+    shot = win_->viewShot();
+    if (!shot.isNull()) msg.images << shot;
+    full += QString(full.isEmpty() ? "" : "\n\n") +
+            "Markup on the model (numbers match the badges in the screenshot; coordinates in mm, model space):\n" +
+            markup_->describe([this](const QString& id) { return win_->ownerLabel(id); });
+    const auto& marks = markup_->marks();
+    for (int i = 0; i < marks.size(); ++i) {
+      const Mark& m = marks[i];
+      QString note = m.note.trimmed().isEmpty() ? theme::css("<span style='color:{muted}'>" + markTypeLabel(m.type) + "</span>") : m.note.toHtmlEscaped();
+      markLines << QString("<span style='background:%1;color:white;border-radius:8px;font-weight:600'>&nbsp;%2&nbsp;</span>&nbsp; %3")
+                       .arg(theme::markColor(m.intent).name()).arg(i + 1).arg(note);
+    }
+  }
+  if (!sheets.empty()) {
+    full += QString(full.isEmpty() ? "" : "\n\n") +
+            "Sketchbook (design intent for a new part, drawn on blank 2D sheets in mm; build it as proper parametric "
+            "features with named dimensions, not by tracing the lines; an image of each sheet comes with the message):";
+    const json all = win_->sheets();
+    for (const json& s : sheets) {
+      int number = 0;
+      for (size_t i = 0; i < all.size(); ++i)
+        if (all[i].value("id", "") == s.value("id", "")) number = int(i) + 1;
+      full += "\n" + sheet::describe(s, number);
+      QImage img = SheetView::render(s, QSize(1000, 750));
+      msg.images << img;
+      if (shot.isNull()) shot = img;
+      markLines << QString("<b>S%1</b>&nbsp; %2 <span style='color:%3'>(%4)</span>")
+                       .arg(number)
+                       .arg(QString::fromStdString(s.value("name", "")).toHtmlEscaped(), theme::t().muted.name(), sheet::summary(s));
+      sentSheets_[s.value("id", "")] = s.dump();
+    }
+  }
+  QString sel = win_->selectionContext();
+  if (!sel.isEmpty()) full += "\n\n[Selected in the app: " + sel + "]";
+  msg.text = full;
+  input_->clear();
+  const QVector<Mark> sentMarks = markup_->marks();
+  markup_->clear();
+  win_->viewer()->hideRecalled();
+  bubble(sid, text, true, shot, markLines, sentMarks);
+  if (!sel.isEmpty()) addNote(sid, "with your selection: " + sel);
+  deliver(sid, msg);
+  refreshSessions();
+}
+
+void ChatPanel::deliver(const QString& sid, const Sent& msg) {
+  relay_->newTurn();
+  page(sid).live = nullptr;
+  lastSent_[sid] = msg;
+  if (ClaudeProcess* p = app(sid)) {
+    p->configure(relay_->mcpUrl(p->id()), relay_->token(), systemPrompt());
+    wire(p);
+    p->send(msg.text, msg.images);
+  } else {
+    json m = {{"text", msg.text.toStdString()}};
+    if (!msg.images.isEmpty()) m["image"] = Relay::pngBase64(msg.images.first()).toStdString();
+    relay_->deliver(sid, m);
+    if (RelaySession* s = relay_->session(sid); s && !s->working && !s->listening)
+      addNote(sid, "Waiting for this session to listen. In Claude, say “listen to the CAD app”.");
+  }
+}
+
+void ChatPanel::wire(ClaudeProcess* p) {
+  if (wired_.contains(p)) return;  // connect once (Qt::UniqueConnection does not work with lambdas)
+  wired_.insert(p);
+  connect(p, &ClaudeProcess::delta, this, [this, p](const QString& t) {
+    Page& pg = page(p->id());
+    if (!pg.live) { pg.liveText.clear(); pg.live = bubble(p->id(), "", false); }
+    pg.liveText += t;
+    pg.live->setText(linkFeatureRefs(pg.liveText));
+    scrollDown(p->id());
+  });
+  connect(p, &ClaudeProcess::text, this, [this, p](const QString& t) {
+    Page& pg = page(p->id());
+    if (isAuthError(t)) {
+      if (pg.live) { pg.live->parentWidget()->hide(); pg.live = nullptr; }
+      needSignIn(p->id());
+      return;
+    }
+    if (pg.live) pg.live->setText(linkFeatureRefs(t));
+    else bubble(p->id(), t, false);
+    pg.live = nullptr;
+  });
+  connect(p, &ClaudeProcess::toolUse, this, [this, p](const QString& name, const QJsonObject& input) {
+    QString what = describeTool(name, input);
+    activity_[p->id()] = what + "…";
+    addStep(p->id(), what);
+    updateProgress();
+  });
+  connect(p, &ClaudeProcess::delta, this, [this, p]() {
+    if (activity_.value(p->id()) != "Writing…") { activity_[p->id()] = "Writing…"; updateProgress(); }
+  });
+  connect(p, &ClaudeProcess::toolError, this, [this, p](const QString& t) { addStep(p->id(), t.left(300), true); });
+  connect(p, &ClaudeProcess::error, this, [this, p](const QString& t) {
+    if (isAuthError(t)) needSignIn(p->id());
+    else if (!retry_.contains(p->id())) addNote(p->id(), t);
+  });
+  connect(p, &ClaudeProcess::busyChanged, this, [this, p](bool busy) {
+    if (busy) {
+      turnStart_[p->id()] = QDateTime::currentMSecsSinceEpoch();
+      activity_[p->id()] = "Thinking…";
+      progressTimer_->start();
+    } else {
+      activity_.remove(p->id());
+      turnStart_.remove(p->id());
+      bool any = false;
+      for (ClaudeProcess* a : apps_) any |= a->busy();
+      if (!any) progressTimer_->stop();
+    }
+    refreshSessions();
+    updateProgress();
+  });
+  connect(p, &ClaudeProcess::startedChanged, this, [this]() { saveAppSessions(); });
+}
+
+// ── signing in (no terminal) ─────────────────────────────────────────────────────
+
+bool ChatPanel::isAuthError(const QString& t) const {
+  static const QRegularExpression re(R"(Failed to authenticate|not logged in|run /login|Invalid API key|OAuth (session|token)[^.]*expired)",
+                                     QRegularExpression::CaseInsensitiveOption);
+  return re.match(t).hasMatch();
+}
+
+void ChatPanel::needSignIn(const QString& sid) {
+  if (lastSent_.contains(sid)) retry_[sid] = lastSent_[sid];
+  for (const QPointer<QFrame>& c : signInCards_) if (c && c->property("sid").toString() == sid) return;
+  auto* card = new QFrame;
+  card->setObjectName("loginCard");
+  card->setProperty("sid", sid);
+  signInCards_ << card;
+  addRow(sid, card);
+  refreshSignInCards();
+  refreshSessions();
+}
+
+void ChatPanel::refreshSignInCards() {
+  for (const QPointer<QFrame>& cardPtr : signInCards_) {
+    QFrame* card = cardPtr;
+    if (!card) continue;
+    delete card->layout();
+    for (QWidget* w : card->findChildren<QWidget*>(Qt::FindDirectChildrenOnly)) w->deleteLater();
+    auto* v = new QVBoxLayout(card);
+    v->setContentsMargins(14, 12, 14, 12);
+    v->setSpacing(8);
+    auto* title = new QLabel("<b>Sign in to Claude</b>", card);
+    auto* text = new QLabel("Claude needs you to sign in (or your sign-in expired). Your message is sent again once you're in.", card);
+    text->setWordWrap(true);
+    v->addWidget(title);
+    v->addWidget(text);
+    if (!signInError_.isEmpty()) {
+      auto* err = new QLabel(signInError_, card);
+      err->setWordWrap(true);
+      err->setStyleSheet(theme::css("color: {danger};"));
+      v->addWidget(err);
+    }
+    if (!signIn_->running()) {
+      auto* b = new QPushButton(signInError_.isEmpty() ? "Sign in" : "Try again", card);
+      b->setProperty("primary", true);
+      b->setCursor(Qt::PointingHandCursor);
+      connect(b, &QPushButton::clicked, this, [this]() { signInError_.clear(); signIn_->start(); });
+      auto* row = new QHBoxLayout;
+      row->addWidget(b);
+      row->addStretch();
+      v->addLayout(row);
+      continue;
+    }
+    auto* wait = new QLabel(card);
+    wait->setTextFormat(Qt::RichText);
+    wait->setOpenExternalLinks(true);
+    wait->setWordWrap(true);
+    wait->setText(theme::css("<span style='color:{muted}'>Finish signing in in your browser.</span>") +
+                  (signIn_->url().isEmpty() ? QString() : QString(" <a href='%1'>Browser didn't open?</a>").arg(signIn_->url().toHtmlEscaped())));
+    v->addWidget(wait);
+    auto* row = new QHBoxLayout;
+    auto* code = new QLineEdit(card);
+    code->setPlaceholderText("Code from the page, if it shows one");
+    auto* submit = new QPushButton("Submit", card);
+    submit->setProperty("primary", true);
+    auto go = [this, code, submit]() {
+      if (code->text().trimmed().isEmpty()) return;
+      submit->setEnabled(false);
+      signIn_->submitCode(code->text());
+    };
+    connect(submit, &QPushButton::clicked, this, go);
+    connect(code, &QLineEdit::returnPressed, this, go);
+    auto* cancel = new QPushButton("Cancel", card);
+    cancel->setProperty("ghost", true);
+    connect(cancel, &QPushButton::clicked, this, [this]() { signIn_->cancel(); });
+    row->addWidget(code, 1);
+    row->addWidget(submit);
+    v->addLayout(row);
+    auto* r2 = new QHBoxLayout;
+    r2->addWidget(cancel);
+    r2->addStretch();
+    v->addLayout(r2);
+  }
+  refreshSessions();
+}
+
+// ── misc ─────────────────────────────────────────────────────────────────────────
+
+bool ChatPanel::eventFilter(QObject* o, QEvent* e) {
+  if (e->type() == QEvent::MouseButtonPress && o->property("markUid").isValid()) {
+    emit markup_->focusRequested(o->property("markUid").toInt());
+    return false;
+  }
+  // A row (or the screenshot) of a sent message: show those marks on the model again.
+  if (e->type() == QEvent::MouseButtonPress && o->property("recallIndex").isValid()) {
+    QObject* frame = o->parent();
+    if (recall_.contains(frame)) {
+      win_->viewer()->showRecalled(recall_.value(frame), o->property("recallIndex").toInt());
+      win_->showModel();
+    }
+    return true;
+  }
+  if (e->type() == QEvent::MouseButtonRelease && o->property("suggestion").isValid()) {
+    input_->setPlainText(o->property("suggestion").toString());
+    input_->setFocus();
+    input_->moveCursor(QTextCursor::End);
+    return true;
+  }
+  if (o == input_ && e->type() == QEvent::KeyPress) {
+    auto* k = static_cast<QKeyEvent*>(e);
+    if ((k->key() == Qt::Key_Return || k->key() == Qt::Key_Enter) && !(k->modifiers() & Qt::ShiftModifier)) {
+      send();
+      return true;
+    }
+  }
+  if (o == input_ && (e->type() == QEvent::FocusIn || e->type() == QEvent::FocusOut)) {
+    composer_->setProperty("focused", e->type() == QEvent::FocusIn);
+    repolish(composer_);
+  }
+  return QWidget::eventFilter(o, e);
+}
+
+void ChatPanel::selectionChanged() {
+  QString sel = win_->selectionContext();
+  selection_->setText(sel.isEmpty() ? "" : "Goes with your message: " + sel);
+  selection_->setVisible(!sel.isEmpty());
+}
+
+void ChatPanel::setDark(bool dark) {
+  dark_ = dark;
+  newBtn_->setIcon(theme::icon("plus"));
+  stopBtn_->setIcon(theme::icon("stop", theme::t().panel));
+  rebuildMarks();
+  refreshSessions();
+}
+
+void ChatPanel::showConnectHelp() {
+  QDialog d(this);
+  d.setWindowTitle("Claude sessions");
+  auto* lay = new QVBoxLayout(&d);
+  lay->setContentsMargins(18, 16, 18, 14);
+  QString id = current();
+  QString text;
+  if (ClaudeProcess* p = app(id)) {
+    text += "<b>Continue this chat in Claude Code</b><br>It is a normal Claude Code session:<br><code>" +
+            p->resumeCommand().toHtmlEscaped() + "</code><br>(Don't use it here and there at the same time.)<br><br>";
+  }
+  QString add = QString("claude mcp add --transport http cad-desktop %1 --header \"Authorization: Bearer %2\"").arg(relay_->mcpUrl(), relay_->token());
+  text += "<b>Connect a Claude session you already have</b><br>"
+          "Sessions that have the CAD Markup MCP server get the CAD tools automatically while this app is open. "
+          "Otherwise add the app once:<br><code>" + add.toHtmlEscaped() + "</code><br><br>"
+          "Then, in that session, say: <i>“listen to the CAD app”</i>. It shows up in the list here, and what you type "
+          "in this sidebar goes to it.";
+  auto* label = new QLabel(text);
+  label->setWordWrap(true);
+  label->setTextInteractionFlags(Qt::TextSelectableByMouse);
+  label->setMinimumWidth(520);
+  lay->addWidget(label);
+  auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close);
+  auto* copy = buttons->addButton("Copy the command", QDialogButtonBox::ActionRole);
+  connect(copy, &QPushButton::clicked, &d, [add]() { QApplication::clipboard()->setText(add); });
+  connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+  lay->addWidget(buttons);
+  d.exec();
+}
+
+void ChatPanel::shutdown() {
+  saveAppSessions();
+  signIn_->cancel();
+  for (ClaudeProcess* p : apps_) p->close();
+}
+
+std::vector<json> ChatPanel::pendingSheets() const {
+  std::vector<json> out;
+  for (const json& s : win_->sheets()) {
+    if (!sheet::count(s)) continue;
+    auto it = sentSheets_.find(s.value("id", ""));
+    if (it == sentSheets_.end() || it->second != s.dump()) out.push_back(s);
+  }
+  return out;
+}
+
+// ── progress ─────────────────────────────────────────────────────────────────────
+
+QString ChatPanel::describeTool(const QString& name, const QJsonObject& in) const {
+  auto feature = [this](const QString& id) {
+    QString l = win_->ownerLabel(id);  // feature #3 "Upright wall" [wall]
+    l.remove(QRegularExpression(R"(\s*\[[^\]]*\]$)"));
+    return l.startsWith("feature ") ? l.mid(8) : l;
+  };
+  if (name == "cad_read") {
+    QString what = in["what"].toString("summary");
+    if (what == "feature") return "Reading " + feature(in["id"].toString());
+    if (what == "playbook") return "Reading the modeling playbook";
+    if (what == "document") return "Reading the whole document";
+    return "Reading the model";
+  }
+  if (name == "cad_edit") {
+    QStringList parts;
+    for (const QJsonValue& v : in["ops"].toArray()) {
+      QJsonObject op = v.toObject();
+      QString kind = op["op"].toString();
+      if (kind == "insert") {
+        QJsonObject f = op["feature"].toObject();
+        parts << "adding \"" + f["name"].toString(f["id"].toString()) + "\"";
+      } else if (kind == "param") {
+        parts << "parameter " + op["name"].toString();
+      } else if (kind == "delete") {
+        parts << "deleting " + feature(op["id"].toString());
+      } else if (op.contains("id") && !op["id"].isNull()) {
+        parts << feature(op["id"].toString());
+      } else if (!kind.isEmpty()) {
+        parts << kind;
+      }
+    }
+    parts.removeDuplicates();
+    QString list = parts.mid(0, 3).join(", ") + (parts.size() > 3 ? QString(" and %1 more").arg(parts.size() - 3) : QString());
+    QString summary = in["summary"].toString();
+    return "Editing " + (list.isEmpty() ? QString("the model") : list) + (summary.isEmpty() ? QString() : " (" + summary + ")");
+  }
+  if (name == "cad_select") return "Testing a selector on the " + in["kind"].toString("faces");
+  if (name == "cad_view") return "Looking at the " + (in["view"].toString().isEmpty() ? QString("view") : in["view"].toString() + " view");
+  if (name == "cad_export_step") return "Exporting a STEP file";
+  return name;
+}
+
+void ChatPanel::updateProgress() {
+  QString id = current();
+  ClaudeProcess* p = app(id);
+  if (!p || !p->busy()) return;
+  qint64 t0 = turnStart_.value(id, 0);
+  int s = t0 ? int((QDateTime::currentMSecsSinceEpoch() - t0) / 1000) : 0;
+  status_->setText(QString("%1 %2 s · %3").arg(activity_.value(id, "Working…")).arg(s).arg(ClaudeProcess::modelLabel(p->model())));
+}
+
+void ChatPanel::showMoreMenu() {
+  QMenu m(this);
+  if (ClaudeProcess* p = app(current())) {
+    QMenu* models = m.addMenu("Model for this chat");
+    for (auto [mid, label] : std::initializer_list<std::pair<const char*, const char*>>{
+             {"", "Default (your Claude Code setting)"}, {"opus", "Opus · best, slower"},
+             {"sonnet", "Sonnet · balanced"}, {"haiku", "Haiku · fastest"}}) {
+      QString model = mid;
+      QAction* a = models->addAction(label, this, [this, p, model]() {
+        p->setModel(model);
+        saveAppSessions();
+        refreshSessions();
+        if (!p->busy()) QTimer::singleShot(800, this, [this, p]() { warm(p); });
+      });
+      a->setCheckable(true);
+      a->setChecked(p->model() == model);
+    }
+    m.addSeparator();
+  }
+  m.addAction("Connect a session · continue in a terminal…", this, &ChatPanel::showConnectHelp);
+  m.exec(moreBtn_->mapToGlobal(QPoint(0, moreBtn_->height())));
+}
+
+QString ChatPanel::statusText() const { return status_->text(); }

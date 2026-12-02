@@ -7,17 +7,6 @@ import readline from 'node:readline';
 
 const args = process.argv.slice(2);
 if (process.env.FAKE_CLAUDE_LOG) fs.appendFileSync(process.env.FAKE_CLAUDE_LOG, JSON.stringify({ args, cwd: process.cwd(), chatId: process.env.CAD_MARKUP_CHAT_ID }) + '\n');
-// `claude auth login`: print the sign-in URL, then take a pasted code ("good" signs in).
-const AUTHED = (process.env.FAKE_CLAUDE_LOG || 'fake-claude') + '.authed';
-if (args[0] === 'auth' && args[1] === 'login') {
-  process.stdout.write('Opening browser to sign in…\nIf the browser didn\'t open, visit: https://example.test/oauth?x=1\nPaste code here if prompted > ');
-  readline.createInterface({ input: process.stdin }).once('line', (code) => {
-    if (code.trim() === 'good') { fs.writeFileSync(AUTHED, '1'); process.exit(0); }
-    process.stderr.write('Invalid code\n'); process.exit(1);
-  });
-} else chat();
-
-function chat() {
 const sid = args[args.indexOf('--session-id') + 1] || args[args.indexOf('--resume') + 1];
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 const result = (subtype = 'success') => out({ type: 'result', subtype, is_error: subtype !== 'success', session_id: sid });
@@ -34,9 +23,11 @@ rl.on('line', (line) => {
   const j = JSON.parse(line);
   if (j.type === 'user') {
     const text = j.message.content.filter(c => c.type === 'text').map(c => c.text).join(' ');
-    if (text.includes('login please') && !fs.existsSync(AUTHED)) {
-      out({ type: 'assistant', message: { id: 'm0', role: 'assistant', content: [{ type: 'text', text: 'Failed to authenticate: OAuth session expired and could not be refreshed' }] } });
-      result('error_during_execution');
+    if (text.includes('edit please')) {
+      // A CAD tool call, like Claude editing the model; "slow" keeps the turn open for a while.
+      out({ type: 'assistant', message: { id: 'm3', role: 'assistant', content: [{ type: 'tool_use', id: 'tu2', name: 'mcp__cad__cad_edit',
+        input: { ops: [{ op: 'set', id: 'wall', path: 'depth', value: 5 }], summary: 'thicker wall' } }] } });
+      setTimeout(() => { say('Done.'); result(); }, text.includes('slow') ? 9000 : 300);
     } else if (text.includes('tool please')) {
       out({ type: 'control_request', request_id: 'perm-1', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'echo hi' } } });
     } else {
@@ -54,4 +45,3 @@ rl.on('line', (line) => {
   }
 });
 rl.on('close', () => process.exit(0));
-}

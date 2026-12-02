@@ -1,7 +1,9 @@
 #include "features.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <functional>
 #include <sstream>
 
 #include "expr.h"
@@ -252,6 +254,7 @@ void adopt(State& st, const OpResult& r, const std::string& id) {
 
 // Joins (add/new) or subtracts (cut) a tool solid. Returns a warning.
 std::string applyOp(Kernel& k, State& st, const Shape& tool, const std::string& op, const std::string& id) {
+  st.tools[id].push_back({tool, op == "cut" ? "cut" : "add"});
   if (op == "new" || (op == "add" && !st.body)) {
     if (st.body) {
       throw FeatureError("the model already has a body", "use \"op\": \"add\" to join it, or \"cut\" to remove material");
@@ -342,8 +345,10 @@ OpResult withBisect(Kernel& k, double value, const char* noun, const char* lette
   if (lo > 0) {
     double shown = std::floor(lo * 10) / 10;
     if (shown <= 0) shown = lo;
-    throw FeatureError(msg, std::string("largest ") + (letter[0] == 'r' ? "radius" : "distance") +
-                                " that works on these edges is about " + fmt(shown) + " mm");
+    FeatureError err(msg, std::string("largest ") + (letter[0] == 'r' ? "radius" : "distance") +
+                              " that works on these edges is about " + fmt(shown) + " mm");
+    err.fix = {{"path", letter}, {"value", shown}};
+    throw err;
   }
   throw FeatureError(msg, std::string("it fails even when tiny: check which edges are selected (smooth or seam edges cannot be ") +
                               noun + "ed)");
@@ -443,6 +448,27 @@ std::string shell(Kernel& k, const Feature& f, const Params& p, State& st) {
   return "";
 }
 
+// A solid from a STEP file: the start of a design made elsewhere, edited further here.
+std::string importStep(Kernel& k, const Feature& f, const Params& p, State& st) {
+  std::string file = str(f.data, "file", "");
+  if (file.empty()) throw FeatureError("import needs \"file\" (a .step / .stp path)");
+  std::string ext = file.size() > 4 ? file.substr(file.find_last_of('.') + 1) : "";
+  std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+  if (ext != "step" && ext != "stp") {
+    throw FeatureError("import reads STEP files (.step / .stp), not ." + ext,
+                       "meshes (STL, OBJ) can be marked up but not edited: add them as a reference mesh");
+  }
+  Shape s;
+  try {
+    s = k.readStep(file);
+  } catch (const KernelError& e) {
+    throw FeatureError(e.what(), "check that the file exists and is a valid STEP file");
+  }
+  if (f.data.contains("at")) s = k.translate(s, vec3(f.data["at"], p, "import \"at\""));
+  if (k.solidCount(s) == 0) throw FeatureError("the STEP file has no solids (only surfaces or wires)");
+  return applyOp(k, st, s, str(f.data, "op", st.body ? "add" : "new"), f.id);
+}
+
 std::string hole(Kernel& k, const Feature& f, const Params& p, State& st) {
   if (!st.body) throw FeatureError("there is no body to drill into yet");
   Frame fr = resolvePlane(k, need(f.data, "plane", "hole"), f.data, p, st);
@@ -462,6 +488,224 @@ std::string hole(Kernel& k, const Feature& f, const Params& p, State& st) {
     drills.push_back(k.cylinder(base, fr.normal * -1, d / 2, depth));  // into the material
   }
   return applyOp(k, st, k.compound(drills), "cut", f.id);
+}
+
+// ---- patterns and mirror -----------------------------------------------------------
+// They repeat the solids earlier features added or cut (extrude, revolve, hole, import,
+// or another pattern / mirror), moved / rotated / mirrored, with the same op.
+
+// "x", "-y", "+z" or [dx, dy, dz] or {"edge": selector} (a straight edge's direction).
+Vec3 direction(Kernel& k, const json& v, const Params& p, const State& st, const std::string& what) {
+  if (v.is_string()) {
+    std::string s = v.get<std::string>();
+    double sign = 1;
+    if (!s.empty() && (s[0] == '+' || s[0] == '-')) {
+      sign = s[0] == '-' ? -1 : 1;
+      s = s.substr(1);
+    }
+    if (s == "x") return {sign, 0, 0};
+    if (s == "y") return {0, sign, 0};
+    if (s == "z") return {0, 0, sign};
+  } else if (v.is_array()) {
+    Vec3 d = vec3(v, p, what);
+    if (dot(d, d) < 1e-12) throw FeatureError(what + " must not be [0, 0, 0]");
+    return normalized(d);
+  } else if (v.is_object() && v.contains("edge")) {
+    if (!st.body) throw FeatureError(what + ": there is no body to pick an edge from yet");
+    std::vector<int> picked = selectEdges(k, st, v["edge"], p);
+    if (picked.empty()) throw FeatureError(what + ": the edge selector matched no edges", "test it with cad_select (kind: edges)");
+    const EdgeInfo& e = k.edges(st.body)[picked[0]];
+    if (e.kind != CurveKind::Line) throw FeatureError(what + ": the selected edge is not straight", "add \"type\": \"line\" to the selector");
+    return normalized(e.dir);
+  }
+  throw FeatureError(what + " must be \"x\", \"-y\", ..., [dx, dy, dz] or {\"edge\": selector} (got " + v.dump() + ")");
+}
+
+struct Axis {
+  Vec3 point, dir;
+};
+
+// "x" / "y" / "z" (through the origin), {"point": [x, y, z], "dir": ...},
+// {"edge": selector} (a circle edge's axis, or a straight edge) or {"face": selector} (a cylinder's axis).
+Axis axisOf(Kernel& k, const json& v, const Params& p, const State& st) {
+  if (v.is_string()) return {{0, 0, 0}, direction(k, v, p, st, "axis")};
+  if (v.is_object() && v.contains("dir")) {
+    Vec3 pt = v.contains("point") ? vec3(v["point"], p, "axis point") : Vec3{};
+    return {pt, direction(k, v["dir"], p, st, "axis dir")};
+  }
+  if (v.is_object() && (v.contains("edge") || v.contains("face"))) {
+    if (!st.body) throw FeatureError("axis: there is no body to pick from yet");
+    if (v.contains("edge")) {
+      std::vector<int> picked = selectEdges(k, st, v["edge"], p);
+      if (picked.empty()) throw FeatureError("the axis edge selector matched no edges", "test it with cad_select (kind: edges)");
+      const EdgeInfo& e = k.edges(st.body)[picked[0]];
+      if (e.kind == CurveKind::Circle) return {e.center, normalized(e.dir)};
+      if (e.kind == CurveKind::Line) return {e.mid, normalized(e.dir)};
+      throw FeatureError("the axis edge must be a circle or a straight line");
+    }
+    std::vector<int> picked = selectFaces(k, st, v["face"], p);
+    if (picked.empty()) throw FeatureError("the axis face selector matched no faces", "test it with cad_select (kind: faces)");
+    const FaceInfo& fc = k.faces(st.body)[picked[0]];
+    if (fc.kind != SurfaceKind::Cylinder && fc.kind != SurfaceKind::Cone) {
+      throw FeatureError("the axis face must be a cylinder or cone", "add \"type\": \"cylinder\" to the selector");
+    }
+    return {fc.center, normalized(fc.axis)};
+  }
+  throw FeatureError("\"axis\" must be \"x\", \"y\", \"z\", {\"point\": [x, y, z], \"dir\": \"z\"}, {\"edge\": selector} or {\"face\": selector} (got " +
+                     v.dump() + ")");
+}
+
+// The features a pattern or mirror repeats: "features": ["id", ...] (or one id), or
+// "faces": selector (the features that made those faces).
+std::vector<std::string> sources(Kernel& k, const Feature& f, const Params& p, const State& st, const std::string& noun) {
+  std::vector<std::string> ids;
+  if (f.data.contains("features")) {
+    const json& v = f.data["features"];
+    if (v.is_string()) ids.push_back(v.get<std::string>());
+    else if (v.is_array())
+      for (const auto& e : v) {
+        if (!e.is_string()) throw FeatureError(noun + " \"features\" must be a list of feature ids");
+        ids.push_back(e.get<std::string>());
+      }
+    else throw FeatureError(noun + " \"features\" must be a list of feature ids");
+  } else if (f.data.contains("faces")) {
+    if (!st.body) throw FeatureError("there is no body to pick faces from yet");
+    for (int i : selectFaces(k, st, f.data["faces"], p)) {
+      const std::string& o = st.faceOwner[i];
+      if (std::find(ids.begin(), ids.end(), o) == ids.end()) ids.push_back(o);
+    }
+    if (ids.empty()) throw FeatureError(noun + ": the faces selector matched no faces", "test it with cad_select (kind: faces)");
+  } else {
+    throw FeatureError(noun + " needs \"features\": [ids of the features to repeat] (or \"faces\": selector)");
+  }
+  if (ids.empty()) throw FeatureError(noun + " \"features\" is empty");
+  std::string usable;
+  for (const auto& [id, tools] : st.tools) usable += (usable.empty() ? "" : ", ") + id;
+  for (const auto& id : ids) {
+    if (st.tools.count(id)) continue;
+    if (st.sketches.count(id)) {
+      throw FeatureError(noun + " repeats solids, and \"" + id + "\" is a sketch", "repeat the extrude or revolve that uses the sketch");
+    }
+    if (id == f.id) throw FeatureError(noun + " cannot repeat itself");
+    throw FeatureError(noun + ": \"" + id + "\" does not add or cut a solid before this feature (fillets, chamfers and shells cannot be repeated)",
+                       usable.empty() ? "add an extrude, revolve or hole first"
+                                      : "repeat one of: " + usable + "; to round the copies, add a fillet after the " + noun +
+                                            " with {\"feature\": \"" + f.id + "\"} in its edge selector");
+  }
+  return ids;
+}
+
+// Adds / cuts every copy (one boolean per op), and records all instances (originals
+// included) as this feature's tools, so a mirror of a pattern repeats the whole set.
+std::string applyCopies(Kernel& k, State& st, const std::vector<std::string>& ids, const std::string& self,
+                        const std::vector<std::function<Shape(const Shape&)>>& moves) {
+  std::vector<Shape> adds, cuts;
+  std::vector<State::Tool> all;
+  for (const auto& id : ids)
+    for (const State::Tool& t : st.tools.at(id)) {
+      all.push_back(t);
+      for (const auto& mv : moves) {
+        Shape s = mv(t.shape);
+        (t.op == "cut" ? cuts : adds).push_back(s);
+        all.push_back({s, t.op});
+      }
+    }
+  std::string warning;
+  if (!adds.empty()) warning = applyOp(k, st, k.compound(adds), "add", self);
+  if (!cuts.empty()) {
+    std::string w = applyOp(k, st, k.compound(cuts), "cut", self);
+    if (warning.empty()) warning = w;
+  }
+  st.tools[self] = all;
+  return warning;
+}
+
+int countOf(const json& data, const std::string& key, const Params& p, const std::string& noun) {
+  double c = num(data, key, p, noun);
+  if (c < 2 || std::fabs(c - std::round(c)) > 1e-9) {
+    throw FeatureError(noun + " " + key + " must be a whole number >= 2 (it counts the original too; got " + fmt(c) + ")");
+  }
+  if (c > 500) throw FeatureError(noun + " " + key + " is " + fmt(c) + "; at most 500 copies", "use fewer copies");
+  return int(std::round(c));
+}
+
+// {"type": "linear_pattern", "features": ["h1"], "direction": "x", "count": 4, "spacing": 10,
+//  "direction2": "y", "count2": 3, "spacing2": 8}   ("extent" instead of "spacing": first to last)
+std::string linearPattern(Kernel& k, const Feature& f, const Params& p, State& st) {
+  const std::string noun = "linear_pattern";
+  std::vector<std::string> ids = sources(k, f, p, st, noun);
+  struct Dir {
+    Vec3 step;
+    int count;
+  };
+  std::vector<Dir> dirs;
+  for (std::string sfx : {"", "2"}) {
+    if (!sfx.empty() && !f.data.contains("direction2")) break;
+    Vec3 d = direction(k, need(f.data, "direction" + sfx, noun), p, st, noun + " direction" + sfx);
+    int count = countOf(f.data, "count" + sfx, p, noun);
+    double spacing;
+    if (f.data.contains("spacing" + sfx)) spacing = num(f.data, "spacing" + sfx, p, noun);
+    else if (f.data.contains("extent" + sfx)) spacing = num(f.data, "extent" + sfx, p, noun) / (count - 1);
+    else throw FeatureError(noun + " needs \"spacing" + sfx + "\" (between neighbours) or \"extent" + sfx + "\" (first to last), in mm");
+    if (std::fabs(spacing) < 1e-6) throw FeatureError(noun + " spacing" + sfx + " must not be 0");
+    dirs.push_back({d * spacing, count});
+  }
+  std::vector<std::function<Shape(const Shape&)>> moves;
+  int c2 = dirs.size() > 1 ? dirs[1].count : 1;
+  for (int i = 0; i < dirs[0].count; ++i)
+    for (int j = 0; j < c2; ++j) {
+      if (i == 0 && j == 0) continue;
+      Vec3 by = dirs[0].step * i + (dirs.size() > 1 ? dirs[1].step * j : Vec3{});
+      moves.push_back([&k, by](const Shape& s) { return k.translate(s, by); });
+    }
+  return applyCopies(k, st, ids, f.id, moves);
+}
+
+// {"type": "circular_pattern", "features": ["boss"], "axis": "z", "count": 6, "angle": 360}
+// angle = total sweep; 360 spreads the copies evenly around, less puts the last one at "angle".
+std::string circularPattern(Kernel& k, const Feature& f, const Params& p, State& st) {
+  const std::string noun = "circular_pattern";
+  std::vector<std::string> ids = sources(k, f, p, st, noun);
+  Axis ax = axisOf(k, need(f.data, "axis", noun), p, st);
+  int count = countOf(f.data, "count", p, noun);
+  double angle = numOr(f.data, "angle", 360, p, noun);
+  if (angle == 0 || std::fabs(angle) > 360) throw FeatureError(noun + " angle must be between 0 and 360 degrees (got " + fmt(angle) + ")");
+  double step = std::fabs(std::fabs(angle) - 360) < 1e-9 ? angle / count : angle / (count - 1);
+  std::vector<std::function<Shape(const Shape&)>> moves;
+  for (int i = 1; i < count; ++i) {
+    double a = step * i;
+    moves.push_back([&k, ax, a](const Shape& s) { return k.rotate(s, ax.point, ax.dir, a); });
+  }
+  return applyCopies(k, st, ids, f.id, moves);
+}
+
+// {"type": "mirror", "features": ["boss"], "plane": "YZ"}  (keeps the originals)
+// plane: "XY" / "XZ" / "YZ" (through the origin), {"face": selector} (a flat face),
+// {"origin": [x, y, z], "normal": [nx, ny, nz]}; "offset" moves it along its normal.
+std::string mirror(Kernel& k, const Feature& f, const Params& p, State& st) {
+  const std::string noun = "mirror";
+  std::vector<std::string> ids = sources(k, f, p, st, noun);
+  const json& spec = need(f.data, "plane", noun);
+  Vec3 point, n;
+  if (spec.is_object() && spec.contains("face")) {
+    if (!st.body) throw FeatureError("there is no body to pick a mirror face from yet");
+    std::vector<int> picked = selectFaces(k, st, spec["face"], p);
+    if (picked.size() != 1) {
+      throw FeatureError("the mirror plane's face selector matched " + std::to_string(picked.size()) + " faces; it must match exactly one",
+                         "add \"at\" or \"normal\" to the selector to narrow it down");
+    }
+    const FaceInfo& fc = k.faces(st.body)[picked[0]];
+    if (fc.kind != SurfaceKind::Plane) throw FeatureError("the mirror face is not flat", "pick a planar face");
+    point = fc.centroid;
+    n = fc.normal;
+    point = point + n * numOr(f.data, "offset", 0, p, noun) + n * numOr(spec, "offset", 0, p, noun);
+  } else {
+    Frame fr = resolvePlane(k, spec, f.data, p, st);
+    point = fr.origin;
+    n = fr.normal;
+  }
+  std::vector<std::function<Shape(const Shape&)>> moves = {[&k, point, n](const Shape& s) { return k.mirror(s, point, n); }};
+  return applyCopies(k, st, ids, f.id, moves);
 }
 
 }  // namespace
@@ -513,6 +757,10 @@ std::string runFeature(Kernel& k, const Feature& f, const Params& p, State& st) 
   }
   if (f.type == "shell") return shell(k, f, p, st);
   if (f.type == "hole") return hole(k, f, p, st);
+  if (f.type == "import") return importStep(k, f, p, st);
+  if (f.type == "linear_pattern") return linearPattern(k, f, p, st);
+  if (f.type == "circular_pattern") return circularPattern(k, f, p, st);
+  if (f.type == "mirror") return mirror(k, f, p, st);
   throw FeatureError("unknown feature type \"" + f.type + "\"");
 }
 

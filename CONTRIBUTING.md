@@ -1,53 +1,58 @@
 # Contributing
 
-Thanks for helping. CAD Markup is small, so the rules are few, and they apply to everyone,
-maintainers and AI agents included.
+Thanks for helping. The rules are few, and they apply to everyone, maintainers and AI agents
+included.
 
 ## The rules
 
-1. **`main` always works.** Anything merged into `main` must start, load a model and deliver
-   markup. Run `npm test` before you ask for a review.
+1. **`main` always works.** Anything merged into `main` must build, pass the tests, open a model
+   and talk to Claude.
 2. **Work on a branch, open a pull request.** Never commit straight to `main`. Name branches
-   after what they do (`section-view-fill`, `fix-hub-takeover`).
+   after what they do (`linear-pattern`, `fix-black-view`).
 3. **The project lead reviews and merges.** The lead (`charlieliu333`) reviews and merges every
    PR and may merge their own without review.
 4. **No force-push to `main`.** Rewriting your own branch before review is fine.
-5. **Never commit `data/`** (or anything from `~/.cad-markup/`). It holds people's CAD models,
-   screenshots and the hub token. It is git-ignored; keep it that way, and don't add test models
-   from real projects.
-6. **Small commits.** One idea per commit, with a message that says why. Easier to review, easier
-   to revert.
+5. **Never commit `data/`** or anything from `~/.cad-markup/` (models, screenshots, the token).
+   Don't add models from real projects as test data; the examples in `engine/examples/` are
+   made for this.
+6. **Small commits.** One idea per commit, with a message that says why.
 
 ## Making a change
+
+Toolchain: MSYS2 UCRT64 (see [README.md](README.md#build-from-source-windows-msys2)).
 
 ```sh
 git switch main && git pull
 git switch -c my-change
-npm install
-# ...edit...
-npm test          # automated end-to-end check (own port and temp folder; safe while a hub runs)
-npm run demo      # try the app by hand with a sample model
+export PATH=/c/msys64/ucrt64/bin:$PATH
+cmake --build engine/build && ctest --test-dir engine/build --output-on-failure
+cmake --build app/build
+npm install && npm test        # the MCP bridge
+app/build/cadmarkup.exe engine/examples/bracket.cad.json --shot out.png --demo
 git push -u origin my-change
-gh pr create      # or open it on GitHub
+gh pr create
 ```
 
-In the PR description, say what changed, why, and how you tested it (what you clicked in the
-app, not only `npm test`, if the change touches the UI).
+`--shot` saves `out.png` (offscreen render) and `out-screen.png` (the real window) and quits; look
+at both, in `--light` and `--dark`, when you change the UI. Set `CAD_MARKUP_PROFILE` to a temp
+folder so it doesn't touch your own settings.
+
+In the PR description, say what changed, why, how you tested it, and what you checked by hand.
 
 ## Where things are
 
-| File | What it does |
+| Path | What it does |
 | --- | --- |
-| `server.mjs` | MCP server (stdio) and the local hub (HTTP on 127.0.0.1) in one file |
-| `public/app.js` | The app: loading, tools, marks, sending |
-| `public/features.js` | Reference planes, sketches, section view |
-| `public/cadcontrols.js` | SolidWorks-style mouse and keyboard view controls |
-| `test/smoke.mjs` | End-to-end test (`npm test`) |
-| `test/demo.mjs` | Acts as an agent session with a sample model (`npm run demo`) |
+| `app/src/` | the desktop app; its code map is in [app/README.md](app/README.md#code-map) |
+| `app/ai/modeling-playbook.md` | rules Claude follows when it edits a model |
+| `engine/src/` | the parametric engine; see [engine/README.md](engine/README.md) |
+| `engine/tests/` | engine tests (doctest, run by `ctest`) |
+| `server.mjs` | MCP bridge: forwards `cad_*` tools from Claude Code sessions to the app |
+| `test/smoke.mjs` | bridge test (`npm test`) |
+| `test/fake-claude.mjs` | stands in for Claude Code (`CAD_MARKUP_CLAUDE`) |
 
 ## Security
 
-The hub is reachable by any page in the user's browser, so every `/api/*`, `/events` and
-`/models/*` request needs the per-start token and a same-origin (or absent) `Origin` header.
-Keep it that way for any endpoint you add, and add a case to `test/smoke.mjs`. If you find a
-security problem, please report it privately (see [SECURITY.md](SECURITY.md)) rather than in a public issue.
+The app's tool endpoint (`app/src/relay.cpp`) needs the token from `~/.cad-markup/desktop.json`
+and refuses foreign `Origin`s. Keep both for anything you add. Report security problems
+privately (see [SECURITY.md](SECURITY.md)).

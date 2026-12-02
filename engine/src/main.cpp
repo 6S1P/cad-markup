@@ -98,6 +98,15 @@ int main(int argc, char** argv) {
     }
     report["features"] = feats;
     report["parameters"] = res.parameters;
+    if (!res.parts.empty()) {
+      json parts = json::array();
+      for (const auto& p : res.parts) {
+        json j = {{"id", p.id}, {"name", p.name}, {"volume", round3(p.volume)}, {"faces", p.faceCount}};
+        if (!p.error.empty()) j["error"] = p.error;
+        parts.push_back(j);
+      }
+      report["parts"] = parts;
+    }
     if (res.body) {
       auto b = kernel->bounds(res.body);
       report["volume"] = round3(kernel->volume(res.body));

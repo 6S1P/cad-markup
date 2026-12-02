@@ -67,16 +67,23 @@ RebuildResult Engine::rebuild(const Document& doc) {
   RebuildResult res;
   res.parameters = resolveParameters(doc.parameters);
 
-  State st;
-  std::string key = hashKey("cadengine v1");
+  // Each part builds its own solid from its own features, with its own cache chain.
+  const std::string firstPart = doc.parts.empty() ? "" : doc.parts[0].id;
+  std::map<std::string, State> states;
+  std::map<std::string, std::string> keys;
   std::map<std::string, Step> next;
   bool pastRollback = false;
 
   for (const Feature& f : doc.features) {
+    const std::string partId = f.part.empty() ? firstPart : f.part;
+    State& st = states[partId];
+    std::string& key = keys[partId];
+    if (key.empty()) key = hashKey("cadengine v1 part " + partId);
     FeatureStatus fs;
     fs.id = f.id;
     fs.type = f.type;
     fs.name = f.name;
+    fs.part = partId;
     if (pastRollback || f.suppressed) {
       fs.status = "skipped";
       fs.message = pastRollback ? "after the rollback point" : "suppressed";
@@ -94,6 +101,7 @@ RebuildResult Engine::rebuild(const Document& doc) {
       fs = hit->second.status;
       fs.name = f.name;  // the name is not part of the key
       fs.cached = true;
+      fs.part = partId;
       fs.ms = 0;
       ++res.reused;
       next[key] = hit->second;
@@ -114,6 +122,7 @@ RebuildResult Engine::rebuild(const Document& doc) {
         fs.status = "error";
         fs.message = e.what();
         fs.suggestion = e.suggestion;
+        fs.fix = e.fix;
       } catch (const KernelError& e) {
         fs.status = "error";
         fs.message = e.what();
@@ -131,8 +140,56 @@ RebuildResult Engine::rebuild(const Document& doc) {
   }
 
   cache_ = std::move(next);  // keep only what the latest rebuild used
-  res.body = st.body;
-  res.faceOwner = st.faceOwner;
+  if (doc.parts.empty()) {
+    res.body = states[""].body;
+    res.faceOwner = states[""].faceOwner;
+  } else {
+    // Place each part (rotate about its own origin, then move) and put them side by side.
+    std::vector<Shape> bodies;
+    for (const Part& p : doc.parts) {
+      PartResult pr;
+      pr.id = p.id;
+      pr.name = p.name;
+      pr.faceStart = int(res.faceOwner.size());
+      const State& st = states[p.id];
+      if (st.body) {
+        Shape s = st.body;
+        try {
+          if (p.placement.contains("rotate")) {
+            const json& r = p.placement["rotate"];
+            if (!r.is_object()) throw FeatureError("\"rotate\" must be {\"axis\": \"z\", \"angle\": degrees}");
+            Vec3 axis{0, 0, 1};
+            if (r.contains("axis")) {
+              const json& a = r["axis"];
+              if (a == "x") axis = {1, 0, 0};
+              else if (a == "y") axis = {0, 1, 0};
+              else if (a == "z") axis = {0, 0, 1};
+              else if (a.is_array() && a.size() == 3)
+                axis = {evalValue(a[0], res.parameters, "axis"), evalValue(a[1], res.parameters, "axis"), evalValue(a[2], res.parameters, "axis")};
+              else throw FeatureError("rotate \"axis\" must be \"x\", \"y\", \"z\" or [x, y, z]");
+            }
+            double angle = r.contains("angle") ? evalValue(r["angle"], res.parameters, "rotate angle") : 0;
+            if (angle != 0) s = kernel_.rotate(s, {0, 0, 0}, axis, angle);
+          }
+          if (p.placement.contains("at")) {
+            const json& a = p.placement["at"];
+            if (!a.is_array() || a.size() != 3) throw FeatureError("\"at\" must be [x, y, z]");
+            Vec3 at{evalValue(a[0], res.parameters, "at"), evalValue(a[1], res.parameters, "at"), evalValue(a[2], res.parameters, "at")};
+            if (dot(at, at) > 0) s = kernel_.translate(s, at);
+          }
+        } catch (const std::exception& e) {
+          pr.error = std::string("part ") + p.id + ": " + e.what();
+        }
+        bodies.push_back(s);
+        res.faceOwner.insert(res.faceOwner.end(), st.faceOwner.begin(), st.faceOwner.end());
+        pr.volume = kernel_.volume(s);
+      }
+      pr.faceCount = int(res.faceOwner.size()) - pr.faceStart;
+      res.parts.push_back(pr);
+    }
+    if (bodies.size() == 1) res.body = bodies[0];
+    else if (!bodies.empty()) res.body = kernel_.compound(bodies);
+  }
   res.ms = msSince(t0);
   return res;
 }

@@ -12,20 +12,33 @@ namespace cad {
 
 const std::vector<std::string>& knownFeatureTypes() {
   static const std::vector<std::string> types = {"sketch", "extrude", "revolve", "fillet",
-                                                 "chamfer", "shell", "hole"};
+                                                 "chamfer", "shell", "hole", "import",
+                                                 "linear_pattern", "circular_pattern", "mirror"};
   return types;
 }
 
 namespace {
 
+// "sketch": "s1", "feature": "base" (in selectors) and "features": ["h1", "boss"] (patterns).
+bool addRef(const std::string& key, const json& v, std::vector<std::string>& out) {
+  if ((key == "sketch" || key == "feature") && v.is_string()) {
+    out.push_back(v.get<std::string>());
+    return true;
+  }
+  if (key == "features" && (v.is_string() || (v.is_array() && !v.empty() && v[0].is_string()))) {
+    if (v.is_string()) out.push_back(v.get<std::string>());
+    else
+      for (const auto& e : v)
+        if (e.is_string()) out.push_back(e.get<std::string>());
+    return true;
+  }
+  return false;
+}
+
 void collectRefs(const json& v, const std::string& key, std::vector<std::string>& out) {
   if (v.is_object()) {
     for (auto it = v.begin(); it != v.end(); ++it) {
-      if ((it.key() == "sketch" || it.key() == "feature") && it.value().is_string()) {
-        out.push_back(it.value().get<std::string>());
-      } else {
-        collectRefs(it.value(), it.key(), out);
-      }
+      if (!addRef(it.key(), it.value(), out)) collectRefs(it.value(), it.key(), out);
     }
   } else if (v.is_array()) {
     for (const auto& e : v) collectRefs(e, key, out);
@@ -38,11 +51,7 @@ std::vector<std::string> featureRefs(const json& data) {
   std::vector<std::string> out;
   for (auto it = data.begin(); it != data.end(); ++it) {
     if (it.key() == "id" || it.key() == "type" || it.key() == "name") continue;
-    if ((it.key() == "sketch" || it.key() == "feature") && it.value().is_string()) {
-      out.push_back(it.value().get<std::string>());
-    } else {
-      collectRefs(it.value(), it.key(), out);
-    }
+    if (!addRef(it.key(), it.value(), out)) collectRefs(it.value(), it.key(), out);
   }
   return out;
 }
@@ -73,8 +82,24 @@ Document parseDocument(const std::string& text) {
   if (!root.contains("features") || !root["features"].is_array()) {
     throw ParseError("\"features\" must be an array");
   }
+  std::set<std::string> partIds;
+  if (root.contains("parts")) {
+    if (!root["parts"].is_array()) throw ParseError("\"parts\" must be a list");
+    for (const auto& p : root["parts"]) {
+      if (!p.is_object() || p.value("id", std::string()).empty()) throw ParseError("every part needs an \"id\"");
+      Part part;
+      part.id = p["id"].get<std::string>();
+      if (partIds.count(part.id)) throw ParseError("part id \"" + part.id + "\" is used twice");
+      partIds.insert(part.id);
+      part.name = p.value("name", part.id);
+      for (const char* k : {"at", "rotate"})
+        if (p.contains(k)) part.placement[k] = p[k];
+      doc.parts.push_back(std::move(part));
+    }
+  }
   const auto& types = knownFeatureTypes();
   std::set<std::string> seen;
+  std::map<std::string, std::string> partOf;  // feature id -> its part
   size_t index = 0;
   for (const auto& f : root["features"]) {
     std::string where = "features[" + std::to_string(index++) + "]";
@@ -90,14 +115,25 @@ Document parseDocument(const std::string& text) {
     }
     feat.name = f.value("name", feat.id);
     feat.suppressed = f.value("suppressed", false);
+    feat.part = f.value("part", std::string());
+    if (!feat.part.empty() && !partIds.count(feat.part)) {
+      throw ParseError(where + ": part \"" + feat.part + "\" is not in \"parts\"" +
+                       (doc.parts.empty() ? " (add {\"id\": \"" + feat.part + "\", \"name\": ...} to \"parts\")" : ""));
+    }
+    const std::string myPart = feat.part.empty() && !doc.parts.empty() ? doc.parts[0].id : feat.part;
     for (const auto& ref : featureRefs(f)) {
       if (!seen.count(ref)) {
         throw ParseError(where + " refers to \"" + ref +
                          "\", which is not an earlier feature");
       }
+      if (partOf[ref] != myPart) {
+        throw ParseError(where + " (part \"" + myPart + "\") refers to \"" + ref + "\" in part \"" + partOf[ref] +
+                         "\"; features only build on features of their own part");
+      }
     }
     feat.data = f;
     seen.insert(feat.id);
+    partOf[feat.id] = myPart;
     doc.features.push_back(std::move(feat));
   }
   if (!doc.rollback.empty() && !seen.count(doc.rollback)) {
