@@ -27,6 +27,7 @@
 #include <cmath>
 #include <QPainter>
 #include <QPushButton>
+#include <QStyle>
 #include <QRegularExpression>
 #include <QScreen>
 #include <QSettings>
@@ -47,6 +48,7 @@
 #include "sheet.h"
 #include "sketchbook.h"
 #include "theme.h"
+#include "updater.h"
 #include "viewer.h"
 
 using cad::json;
@@ -131,6 +133,15 @@ void MainWindow::buildUi() {
   chat_ = new ChatPanel(this, relay_, markup_);
   chat_->setObjectName("sidePanel");
   chat_->setAttribute(Qt::WA_StyledBackground);
+  updater_ = new Updater(this);
+  connect(updater_, &Updater::changed, this, &MainWindow::refreshUpdatePill);
+  if (qEnvironmentVariableIsSet("CAD_MARKUP_TEST_AUTORESTART"))  // update tests: restart as soon as an update is ready
+    connect(updater_, &Updater::changed, this, [this]() { if (updater_->state() == Updater::State::Ready && !updating_) restartForUpdate(); });
+  connect(updater_, &Updater::message, this, [this](const QString& t) { QMessageBox::information(this, "Updates", t); });
+  connect(updater_, &Updater::rollbackReady, this, &MainWindow::quitForUpdate);
+  connect(chat_, &ChatPanel::busyChanged, this, [this]() {
+    if (restartWhenIdle_ && !chat_->anyBusy()) { restartWhenIdle_ = false; restartForUpdate(); }
+  });
 
   auto* central = new QWidget(this);
   auto* v = new QVBoxLayout(central);
@@ -262,6 +273,13 @@ QWidget* MainWindow::buildTopBar() {
   h->addWidget(undoBtn);
   h->addWidget(redoBtn);
   h->addStretch(1);
+  // "Update ready · Restart" (or the download progress); hidden otherwise.
+  updatePill_ = new QPushButton(bar);
+  updatePill_->setCursor(Qt::PointingHandCursor);
+  connect(updatePill_, &QPushButton::clicked, this, &MainWindow::restartForUpdate);
+  h->addWidget(updatePill_);
+  h->addSpacing(10);
+  refreshUpdatePill();
 
   // Views as a segmented control, then display toggles.
   auto* seg = new QFrame(bar);
@@ -377,8 +395,18 @@ void MainWindow::buildMenu(QMenu* m) {
 
   QMenu* help = m->addMenu("Help");
   help->addAction("Connect a Claude session…", this, [this]() { chat_->showConnectHelp(); });
+  help->addSeparator();
+  help->addAction("Check for updates", this, [this]() { updater_->checkNow(true); });
+  help->addAction("Go back to the previous version…", this, [this]() {
+    if (QMessageBox::question(this, "Go back to the previous version",
+                              "Download the version before this one and restart into it? Your file, unsaved changes and chat "
+                              "come back. Updates to this version are skipped; the next newer one installs as usual.") == QMessageBox::Yes)
+      updater_->rollBack();
+  });
+  help->addSeparator();
   help->addAction("About CAD Markup", this, [this]() {
-    QMessageBox::about(this, "CAD Markup", "<b>CAD Markup</b> " CADMARKUP_VERSION "<br>Mark up a part, and Claude builds it.<br>Engine: OpenCascade.");
+    QMessageBox::about(this, "CAD Markup", QString("<b>CAD Markup</b> %1 (%2 channel)<br>Mark up a part, and Claude builds it.<br>Engine: OpenCascade.")
+                                               .arg(updater_->currentVersion(), Updater::channel()));
   });
 }
 
@@ -1009,6 +1037,7 @@ bool MainWindow::openFile(const QString& path) {
   json doc;
   try {
     doc = json::parse(f.readAll().toStdString());
+    cad::migrateDocument(doc);  // a file from an older version opens in the current format
     cad::parseDocument(doc.dump());  // reject broken files with a clear message
   } catch (const std::exception& e) {
     QMessageBox::warning(this, "Open", QString("%1 is not a valid model:\n%2").arg(path, e.what()));
@@ -1217,15 +1246,26 @@ void MainWindow::autosave() {
 }
 
 void MainWindow::checkRecovery() {
+  // Back from an update restart: reopen what was open, unsaved changes included, without asking.
+  QSettings st;
+  const bool resumed = st.value("resume/pending").toBool();
+  const QString resumeFile = st.value("resume/file").toString();
+  st.remove("resume");
+  if (resumed) Updater::log("resumed after update: " + (resumeFile.isEmpty() ? QString("(no file)") : resumeFile));
   QFile f(autosavePath());
-  if (!f.exists() || !f.open(QIODevice::ReadOnly)) return;
+  if (!f.exists() || !f.open(QIODevice::ReadOnly)) {
+    if (resumed && !resumeFile.isEmpty() && QFileInfo::exists(resumeFile)) openFile(resumeFile);
+    return;
+  }
   json wrap;
   try { wrap = json::parse(f.readAll().toStdString()); } catch (...) { f.close(); QFile::remove(autosavePath()); return; }
   f.close();
   QString path = QString::fromStdString(wrap.value("path", ""));
-  auto r = QMessageBox::question(this, "Recover unsaved work?",
-                                 QString("CAD Markup closed before %1 was saved. Recover the unsaved changes?").arg(path.isEmpty() ? "a new part" : QFileInfo(path).fileName()));
+  auto r = resumed ? QMessageBox::Yes
+                   : QMessageBox::question(this, "Recover unsaved work?",
+                                           QString("CAD Markup closed before %1 was saved. Recover the unsaved changes?").arg(path.isEmpty() ? "a new part" : QFileInfo(path).fileName()));
   if (r == QMessageBox::Yes) {
+    try { cad::migrateDocument(wrap["document"]); } catch (const std::exception&) {}
     guardImports(wrap["document"]);  // the crash may have been one of its STEP imports
     model_->load(wrap["document"], path);
     model_->apply({}, "Recovered");  // marks it unsaved
@@ -1235,13 +1275,78 @@ void MainWindow::checkRecovery() {
 }
 
 void MainWindow::closeEvent(QCloseEvent* e) {
-  if (!maybeSave()) { e->ignore(); return; }
-  QFile::remove(autosavePath());
+  if (!updating_) {  // an update restart keeps unsaved work in the autosave instead of asking
+    if (!maybeSave()) { e->ignore(); return; }
+    QFile::remove(autosavePath());
+  }
   QSettings st;
   st.setValue("geometry", saveGeometry());
   st.setValue("split", split_->saveState());
   chat_->shutdown();
   e->accept();
+}
+
+// ── Updates ───────────────────────────────────────────────────────────────────────
+
+void MainWindow::refreshUpdatePill() {
+  if (!updatePill_) return;
+  using S = Updater::State;
+  S s = updater_->state();
+  updatePill_->setVisible(s == S::Downloading || s == S::Ready);
+  updatePill_->setEnabled(s == S::Ready && !restartWhenIdle_);
+  updatePill_->setProperty("primary", s == S::Ready);
+  updatePill_->setText(s == S::Downloading ? QString("Downloading update… %1%").arg(updater_->progress())
+                       : restartWhenIdle_  ? QString("Restarting when Claude is done…")
+                                           : QString("Update ready · Restart"));
+  updatePill_->setToolTip(s == S::Ready ? QString("Version %1 is downloaded. Restart to use it: your file, unsaved changes and chat come back.").arg(updater_->readyVersion())
+                                        : QString("Downloading the next version in the background"));
+  updatePill_->style()->unpolish(updatePill_);
+  updatePill_->style()->polish(updatePill_);
+}
+
+void MainWindow::restartForUpdate() {
+  if (chat_->anyBusy()) {  // never cut Claude off mid-turn: restart once it is done
+    restartWhenIdle_ = true;
+    refreshUpdatePill();
+    return;
+  }
+  if (!updater_->applyAndRestart()) { restartWhenIdle_ = false; refreshUpdatePill(); return; }
+  quitForUpdate();
+}
+
+void MainWindow::quitForUpdate() {
+  // What to reopen after the restart: unsaved changes go to the autosave, the chat list and
+  // the open chat are in the settings already (chats resume their Claude Code session).
+  autosave();
+  QSettings st;
+  st.setValue("resume/pending", true);
+  st.setValue("resume/file", model_->path());
+  updating_ = true;
+  close();
+}
+
+void MainWindow::showWhatsNew() {
+  QSettings st;
+  const QString now = updater_->currentVersion(), last = st.value("lastRunVersion").toString();
+  st.setValue("lastRunVersion", now);
+  if (last.isEmpty() || last == now) return;
+  QString notes = st.value("update/version").toString() == now ? st.value("update/notes").toString() : QString();
+  st.remove("update");
+  // A plain dialog: QMessageBox sizes markdown text too small and clips it.
+  QDialog d(this);
+  d.setWindowTitle("What's new");
+  auto* lay = new QVBoxLayout(&d);
+  lay->setContentsMargins(20, 16, 20, 14);
+  auto* text = new QLabel(&d);
+  text->setTextFormat(Qt::MarkdownText);
+  text->setWordWrap(true);
+  text->setFixedWidth(460);
+  text->setText(QString("**CAD Markup is updated to %1**\n\n%2").arg(now, notes.trimmed().isEmpty() ? QString("(no notes for this version)") : notes));
+  lay->addWidget(text);
+  auto* ok = new QDialogButtonBox(QDialogButtonBox::Ok, &d);
+  connect(ok, &QDialogButtonBox::accepted, &d, &QDialog::accept);
+  lay->addWidget(ok);
+  d.exec();
 }
 
 // ── Sketchbook ────────────────────────────────────────────────────────────────────

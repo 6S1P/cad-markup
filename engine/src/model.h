@@ -41,6 +41,15 @@ struct Document {
   std::string rollback;              // rebuild stops after this feature id ("" = all)
 };
 
+// The .cad.json format version this engine writes. The app updates often, so files from
+// older versions must keep opening: when the format changes, bump this and add a step to
+// migrateDocument() that upgrades the previous version.
+constexpr int kDocumentVersion = 1;
+
+// Upgrades an older document in place to kDocumentVersion (true if it changed). Throws
+// ParseError for a file from a newer app, with a hint to update.
+bool migrateDocument(json& root);
+
 // Feature types this engine version can rebuild.
 const std::vector<std::string>& knownFeatureTypes();
 

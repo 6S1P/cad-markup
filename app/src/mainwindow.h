@@ -23,6 +23,8 @@ class QStackedWidget;
 class QToolButton;
 class QTabWidget;
 class QSplitter;
+class QPushButton;
+class Updater;
 
 class MainWindow : public QMainWindow {
   Q_OBJECT
@@ -35,6 +37,8 @@ public:
   // Where models saved by name live (Documents/CAD Markup; CAD_MARKUP_LIBRARY overrides).
   static QString libraryDir();
   void checkRecovery();
+  // After start-up: "What's new" if this version is new since the last run.
+  void showWhatsNew();
 
   // Applies an edit from any source. Returns the error (empty = done) instead of throwing.
   QString edit(const std::vector<cad::json>& ops, const QString& label, const QString& group = {});
@@ -101,6 +105,10 @@ private:
   void setTool(const QString& tool);
   void autosave();
   QString autosavePath() const;
+  // Updates: the top-bar pill, and quitting for an update (state kept for the restart).
+  void refreshUpdatePill();
+  void restartForUpdate();
+  void quitForUpdate();
 
   AppModel* model_;
   Markup* markup_;
@@ -142,4 +150,8 @@ private:
   QSet<QString> aiChanged_;
   struct Flash { QStringList added, modified; BuildPtr before; bool pending = false; } flash_;
   bool dark_ = false;
+  Updater* updater_ = nullptr;
+  QPushButton* updatePill_ = nullptr;
+  bool restartWhenIdle_ = false;  // the user clicked Restart while Claude was working
+  bool updating_ = false;         // quitting for an update: no save prompt, keep the autosave
 };
