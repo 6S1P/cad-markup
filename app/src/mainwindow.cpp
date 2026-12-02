@@ -16,6 +16,7 @@
 #include <QCloseEvent>
 #include <QDir>
 #include <QDragEnterEvent>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -872,7 +873,20 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
     QTimer::singleShot(1500, this, [this]() { if (stageStack_->currentWidget() == welcome_) startPlate(); });
     start = 3500;
   }
-  QTimer::singleShot(start, this, [this, path, demoMarks]() {
+  // Big imports (a PCB with hundreds of parts) take longer than the usual pause: wait until the
+  // STEP check and the rebuild are done (at most 10 minutes), then the usual pause.
+  auto waited = std::make_shared<QElapsedTimer>();
+  waited->start();
+  auto whenLoaded = std::make_shared<std::function<void(std::function<void()>)>>();
+  *whenLoaded = [this, waited, whenLoaded](std::function<void()> then) {
+    if ((checkingSteps_ || model_->busy()) && waited->elapsed() < 10 * 60 * 1000)
+      QTimer::singleShot(250, this, [whenLoaded, then]() { (*whenLoaded)(then); });
+    else
+      then();
+  };
+  QTimer::singleShot(start, this, [this, whenLoaded, path, demoMarks, start]() {
+   (*whenLoaded)([this, path, demoMarks, start]() {
+   QTimer::singleShot(model_->last() && model_->last()->ms > 2000 ? start : 0, this, [this, path, demoMarks]() {
     auto mouse = [this](QEvent::Type t, QPointF at, Qt::MouseButton b, Qt::MouseButtons held) {
       QMouseEvent e(t, at, viewer_->mapToGlobal(at), b, held, Qt::NoModifier);
       QApplication::sendEvent(viewer_, &e);
@@ -1063,6 +1077,8 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       model_->markSaved();  // a screenshot run never asks to save
       close();
     });
+   });
+   });
   });
 }
 
@@ -1144,7 +1160,9 @@ bool MainWindow::importPath(const QString& path) {
     if (!edit({{{"op", "meshes"}, {"value", meshes}}}, "Import " + fi.fileName()).isEmpty()) return false;
   } else {
     // A STEP file that crashes the kernel would close the app: test it in a helper first.
+    checkingSteps_ = true;
     QString bad = stepcheck::check(file);
+    checkingSteps_ = false;
     importWarnings_ = bad.isEmpty() ? QStringList() : QStringList{bad};
     if (!bad.isEmpty()) { warnLater("Import", bad); return false; }
     json feature = {{"type", "import"}, {"name", name.toStdString()}, {"file", file.toStdString()}};
@@ -1170,7 +1188,9 @@ bool MainWindow::saveAs() {
 QStringList MainWindow::guardImports(json& doc) {
   status_->setText("Checking imported STEP files…");
   QApplication::setOverrideCursor(Qt::BusyCursor);
+  checkingSteps_ = true;
   QStringList w = stepcheck::guardDocument(doc);
+  checkingSteps_ = false;
   QApplication::restoreOverrideCursor();
   status_->setText({});
   if (!w.isEmpty()) warnLater("Import", w.join("\n\n"));
