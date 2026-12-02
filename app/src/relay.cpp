@@ -16,6 +16,7 @@
 
 #include "mainwindow.h"
 #include "selectors.h"
+#include "stepcheck.h"
 #include "viewer.h"
 
 using cad::json;
@@ -547,6 +548,27 @@ QFuture<json> Relay::callTool(const QString& sid, const QString& name, const jso
     if (name == "cad_edit") {
       if (!args.contains("ops") || !args["ops"].is_array()) return ready(done("cad_edit needs \"ops\": an array of operations.", true));
       std::vector<json> ops(args["ops"].begin(), args["ops"].end());
+      // STEP files this edit would load (a new import, a new file, or an import turned back on):
+      // test them in a helper process first, since one that crashes the kernel closes the app.
+      QStringList files;
+      auto importFile = [&](const std::string& id) -> std::string {
+        for (const auto& f : model->doc()["features"]) if (f.value("id", "") == id && f.value("type", "") == "import") return f.value("file", "");
+        return "";
+      };
+      for (const json& op : ops) {
+        std::string kind = op.value("op", "");
+        if (kind == "insert" && op.contains("feature") && op["feature"].value("type", "") == "import") files << s(op["feature"].value("file", ""));
+        if (kind == "set" && op.value("path", "") == "file" && op.contains("value") && op["value"].is_string() && !importFile(op.value("id", "")).empty())
+          files << s(op["value"].get<std::string>());
+        if (kind == "set" && op.value("path", "") == "suppressed" && !(op.contains("value") && op["value"] == true)) files << s(importFile(op.value("id", "")));
+      }
+      for (const QString& f : files) {
+        QString bad = stepcheck::check(f);
+        if (!bad.isEmpty()) {
+          emit step(sid, "Import refused: " + QFileInfo(f).fileName(), true);
+          return ready(done("Not applied (nothing changed): " + bad, true));
+        }
+      }
       QString label = "AI: " + s(args.value("summary", "edit"));
       QString group = "ai-" + (turn_.isEmpty() ? newTurn() : turn_) + "-" + sid;
       BuildPtr before = model->last();
@@ -656,9 +678,14 @@ QFuture<json> Relay::callTool(const QString& sid, const QString& name, const jso
       if (replaces && model->dirty() && !args.value("discard", false))
         return ready(done("The model open now has unsaved changes. cad_save it first (if the user wants to keep it), "
                           "or call cad_open again with discard=true.", true));
-      if (!win_->openFile(path)) return ready(done("Could not open " + QDir::toNativeSeparators(path) + " (not a valid model?)", true));
+      if (!win_->openFile(path)) {
+        QStringList w = win_->importWarnings();
+        return ready(done(w.isEmpty() ? "Could not open " + QDir::toNativeSeparators(path) + " (not a valid model?)" : w.join("\n"), true));
+      }
       emit step(sid, "Opened " + QFileInfo(path).fileName(), false);
-      return ready(done("Opened " + QDir::toNativeSeparators(path) + ".\n\n" + summary()));
+      QString head = "Opened " + QDir::toNativeSeparators(path) + ".\n";
+      if (QStringList w = win_->importWarnings(); !w.isEmpty()) head += "Warning: " + w.join("\n") + "\n";
+      return model->built().then(this, [this, head](BuildPtr) { return done(head + "\n" + summary()); });  // after the rebuild
     }
     if (name == "cad_export_step") {
       QString path = s(args.value("path", ""));

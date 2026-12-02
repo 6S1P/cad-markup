@@ -40,6 +40,7 @@
 
 #include "chatpanel.h"
 #include "docops.h"
+#include "stepcheck.h"
 #include "markup.h"
 #include "panels.h"
 #include "relay.h"
@@ -1013,6 +1014,7 @@ bool MainWindow::openFile(const QString& path) {
     QMessageBox::warning(this, "Open", QString("%1 is not a valid model:\n%2").arg(path, e.what()));
     return false;
   }
+  importWarnings_ = guardImports(doc);
   aiChanged_.clear();
   markup_->clear();
   model_->load(doc, path);
@@ -1047,6 +1049,10 @@ bool MainWindow::importPath(const QString& path) {
     meshes.push_back({{"id", "mesh" + std::to_string(n)}, {"name", fi.fileName().toStdString()}, {"file", file.toStdString()}});
     if (!edit({{{"op", "meshes"}, {"value", meshes}}}, "Import " + fi.fileName()).isEmpty()) return false;
   } else {
+    // A STEP file that crashes the kernel would close the app: test it in a helper first.
+    QString bad = stepcheck::check(file);
+    importWarnings_ = bad.isEmpty() ? QStringList() : QStringList{bad};
+    if (!bad.isEmpty()) { warnLater("Import", bad); return false; }
     json feature = {{"type", "import"}, {"name", name.toStdString()}, {"file", file.toStdString()}};
     if (!edit({{{"op", "insert"}, {"feature", feature}}}, "Import " + fi.fileName()).isEmpty()) return false;
   }
@@ -1064,6 +1070,22 @@ bool MainWindow::saveAs() {
   if (path.isEmpty()) return false;
   if (!path.endsWith(".json")) path += ".cad.json";
   return saveTo(path);
+}
+
+// Suppresses import features whose STEP file would crash the kernel, and says so.
+QStringList MainWindow::guardImports(json& doc) {
+  status_->setText("Checking imported STEP files…");
+  QApplication::setOverrideCursor(Qt::BusyCursor);
+  QStringList w = stepcheck::guardDocument(doc);
+  QApplication::restoreOverrideCursor();
+  status_->setText({});
+  if (!w.isEmpty()) warnLater("Import", w.join("\n\n"));
+  return w;
+}
+
+// A warning box after the current call returns (a tool call from Claude must not wait on it).
+void MainWindow::warnLater(const QString& title, const QString& text) {
+  QTimer::singleShot(0, this, [this, title, text]() { QMessageBox::warning(this, title, text); });
 }
 
 QString MainWindow::libraryDir() {
@@ -1204,6 +1226,7 @@ void MainWindow::checkRecovery() {
   auto r = QMessageBox::question(this, "Recover unsaved work?",
                                  QString("CAD Markup closed before %1 was saved. Recover the unsaved changes?").arg(path.isEmpty() ? "a new part" : QFileInfo(path).fileName()));
   if (r == QMessageBox::Yes) {
+    guardImports(wrap["document"]);  // the crash may have been one of its STEP imports
     model_->load(wrap["document"], path);
     model_->apply({}, "Recovered");  // marks it unsaved
     updateTitle();

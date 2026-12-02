@@ -30,6 +30,8 @@ public:
   MainWindow();
   bool openFile(const QString& path);
   bool saveTo(const QString& path);
+  // Why STEP imports were refused or suppressed by the last open / import (empty: none).
+  QStringList importWarnings() const { return importWarnings_; }
   // Where models saved by name live (Documents/CAD Markup; CAD_MARKUP_LIBRARY overrides).
   static QString libraryDir();
   void checkRecovery();
@@ -85,6 +87,8 @@ private:
   bool save();
   bool saveAs();
   bool maybeSave();
+  QStringList guardImports(cad::json& doc);
+  void warnLater(const QString& title, const QString& text);
   void exportStep();
   void addRecent(const QString& path);
   void refreshRecent();
@@ -134,6 +138,7 @@ private:
   QMap<QString, QToolButton*> intentButtons_;
   QList<QPair<QPointer<QAbstractButton>, QString>> icons_;  // buttons to re-color on a theme change
   QTimer autosaveTimer_;
+  QStringList importWarnings_;
   QSet<QString> aiChanged_;
   struct Flash { QStringList added, modified; BuildPtr before; bool pending = false; } flash_;
   bool dark_ = false;

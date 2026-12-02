@@ -9,7 +9,10 @@ parametric engine (`engine/`, OpenCascade) does the building in the background.
 Two ways in:
 - **Import** a model (Import button, Ctrl+I, or drop a file on the window). A STEP file
   becomes an `import` feature: the start of the solid, which Claude can build on. An STL
-  is a reference mesh: you can mark it up, but it isn't edited.
+  is a reference mesh: you can mark it up, but it isn't edited. A STEP file is first loaded
+  by `cadengine.exe` in a separate process: one that crashes OpenCascade (or takes over 5
+  minutes) is refused with a message instead of closing the app, and an import in a saved
+  file or recovered work that would crash is suppressed.
 - **Describe** a new part to Claude in the chat, or start from a simple plate.
 
 ## The AI: the app is a relay (no API key)

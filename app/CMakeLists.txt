@@ -28,6 +28,7 @@ add_executable(cadmarkup WIN32
   src/chatpanel.cpp
   src/claudeprocess.cpp
   src/sheet.cpp
+  src/stepcheck.cpp
   src/sketchbook.cpp
   src/featurelinks.cpp
   app.qrc
@@ -37,6 +38,8 @@ target_include_directories(cadmarkup SYSTEM PRIVATE ${OpenCASCADE_INCLUDE_DIR})
 target_link_libraries(cadmarkup PRIVATE cadengine Qt6::Widgets Qt6::Concurrent Qt6::Network Qt6::HttpServer Qt6::Svg
   TKernel TKMath TKG3d TKBRep TKTopAlgo TKService TKV3d TKOpenGl TKDESTL)
 target_compile_definitions(cadmarkup PRIVATE _USE_MATH_DEFINES CADMARKUP_VERSION="${PROJECT_VERSION}")
+# The app runs cadengine.exe to test STEP files in a separate process before importing them.
+add_dependencies(cadmarkup cadengine_cli)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(cadmarkup PRIVATE -Wall -Wno-deprecated-declarations)
 endif()

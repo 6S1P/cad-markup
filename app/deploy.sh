@@ -27,6 +27,7 @@ cmake --build build
 rm -rf "$OUT" "$DIST/CADMarkup-Setup.exe"
 mkdir -p "$OUT"
 cp build/cadmarkup.exe "$OUT/CADMarkup.exe"
+cp build/engine/cadengine.exe "$OUT/"  # tests STEP files in a separate process before import
 cp icon.ico "$OUT/"
 
 # Qt libraries and plugins (platform, styles, image formats).
@@ -37,7 +38,7 @@ collect() {
   /c/msys64/usr/bin/ldd "$@" 2>/dev/null | awk '{print $3}' | grep -i '/ucrt64/' | sed 's|^/ucrt64|/c/msys64/ucrt64|' | sort -u
 }
 for pass in 1 2 3; do  # DLLs of DLLs
-  for dll in $(collect "$OUT/CADMarkup.exe" "$OUT"/*.dll "$OUT"/*/*.dll); do
+  for dll in $(collect "$OUT/CADMarkup.exe" "$OUT/cadengine.exe" "$OUT"/*.dll "$OUT"/*/*.dll); do
     [ -f "$OUT/$(basename "$dll")" ] || cp "$dll" "$OUT/"
   done
 done
