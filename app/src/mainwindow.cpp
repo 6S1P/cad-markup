@@ -225,6 +225,28 @@ void MainWindow::buildUi() {
     for (const auto& f : doc["features"]) if (!hasParts || partOf(f) == part) ids << QString::fromStdString(f.value("id", ""));
     viewer_->selectBody(QString::fromStdString(part), ids);
   });
+  // Assemblies: hovering a part lights up its tree row; right-click it to hide it or see through it.
+  connect(viewer_, &Viewer::hoverPartChanged, tree_, &FeatureTree::setHoverPart);
+  connect(viewer_, &Viewer::partMenuRequested, this, [this](const QString& id, const QPoint& at) {
+    const bool anyChanged = !viewer_->hiddenParts().isEmpty() || !viewer_->transparentParts().isEmpty();
+    if (id.isEmpty() && !anyChanged) return;  // not on a part, nothing to show again
+    QMenu m(this);
+    if (!id.isEmpty()) {
+      QString name = id;
+      for (const auto& p : model_->doc().value("parts", json::array()))
+        if (QString::fromStdString(p.value("id", "")) == id) name = QString::fromStdString(p.value("name", p.value("id", "")));
+      m.addSection(name);
+      m.addAction("Hide", this, [this, id]() { partAction(id, "hide"); });
+      const bool clear = viewer_->transparentParts().contains(id);
+      m.addAction(clear ? "Make opaque" : "Make transparent", this, [this, id, clear]() { partAction(id, clear ? "opaque" : "transparent"); });
+      m.addAction("Select this part", this, [this, id]() { partAction(id, "select"); });
+    }
+    if (anyChanged) {
+      if (!id.isEmpty()) m.addSeparator();
+      m.addAction("Show all parts", this, [this]() { partAction({}, "showall"); });
+    }
+    m.exec(at);
+  });
   connect(viewer_, &Viewer::markClicked, chat_, &ChatPanel::focusMarkNote);
   connect(viewer_, &Viewer::hintChanged, hint_, &QLabel::setText);
   hint_->setText(viewer_->hint());
@@ -733,6 +755,15 @@ void MainWindow::onRebuilt(BuildPtr r) {
   BuildPtr previous = viewer_ ? flash_.before : nullptr;
   bool wasWelcome = stageStack_->currentWidget() == welcome_;
   updateStage();
+  {  // which part each feature builds: for hovering, hiding and see-through parts
+    QHash<QString, QString> partOf;
+    const json& doc = model_->doc();
+    if (doc.contains("parts") && doc["parts"].is_array() && !doc["parts"].empty()) {
+      const std::string first = doc["parts"][0].value("id", "");
+      for (const auto& f : doc["features"]) partOf[QString::fromStdString(f.value("id", ""))] = QString::fromStdString(f.value("part", first));
+    }
+    viewer_->setPartMap(partOf);
+  }
   viewer_->showResult(r);
   syncMeshes();
   if (wasWelcome && stageStack_->currentWidget() == viewArea_) QTimer::singleShot(150, viewer_, &Viewer::fit);
@@ -965,6 +996,17 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
         for (QLabel* l : chat_->findChildren<QLabel*>())
           if (l->text().contains("(" + url + ")")) { emit l->linkActivated(url); break; }
       }
+      // CAD_MARKUP_DEMO_PARTS="hide=bezel;transparent=acrylic_window;hover": part view states, and
+      // a mouse move over the middle of the view (hovering lights up that part's tree row).
+      for (const QString& item : qEnvironmentVariable("CAD_MARKUP_DEMO_PARTS").split(';', Qt::SkipEmptyParts)) {
+        if (item == "hover") {
+          QPointF mid(viewer_->width() / 2.0, viewer_->height() / 2.0);
+          QMouseEvent move(QEvent::MouseMove, mid, viewer_->mapToGlobal(mid), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+          QApplication::sendEvent(viewer_, &move);
+        } else {
+          partAction(item.section('=', 1), item.section('=', 0, 0));
+        }
+      }
       QApplication::processEvents();
       // What the window really shows (the 3D view as drawn, not re-rendered offscreen),
       // captured even when other windows cover it.
@@ -1065,6 +1107,8 @@ bool MainWindow::openFile(const QString& path) {
     return false;
   }
   importWarnings_ = guardImports(doc);
+  viewer_->showAllParts();  // hidden / see-through parts belong to the file that was open
+  tree_->setPartStates({}, {});
   aiChanged_.clear();
   markup_->clear();
   model_->load(doc, path);
@@ -1509,6 +1553,14 @@ void MainWindow::partAction(const QString& id, const QString& action) {
     return p.empty() && !parts.empty() ? parts[0].value("id", "") : p;
   };
   auto report = [this](const QString& err) { if (!err.isEmpty()) QMessageBox::warning(this, "Parts", err); };
+  // View only (not saved): hide a part, or make it see-through.
+  if (action == "hide" || action == "show" || action == "transparent" || action == "opaque" || action == "showall") {
+    if (action == "showall") viewer_->showAllParts();
+    else if (action == "hide" || action == "show") viewer_->setPartHidden(id, action == "hide");
+    else viewer_->setPartTransparent(id, action == "transparent");
+    tree_->setPartStates(viewer_->hiddenParts(), viewer_->transparentParts());
+    return;
+  }
   if (action == "select") {
     QStringList ids;
     for (const auto& f : doc["features"]) if (partOf(f) == id.toStdString()) ids << QString::fromStdString(f.value("id", ""));
