@@ -48,6 +48,37 @@ in other ways. The helper-process check (`stepcheck.cpp`) still refuses any file
 normal case, and what step 3 does) keeps them. STEP files with layers or visibility flags are
 read as fully visible.
 
+## 3. Import a .kicad_pcb: done
+
+- Drop a `.kicad_pcb` on the window, File > Import (or Open), `cadmarkup board.kicad_pcb`, or
+  Claude's `cad_open` with its path: KiCad exports it to STEP in the background (`kicad-cli pcb
+  export step --force --subst-models --include-tracks --include-pads --include-silkscreen`, only
+  the options that kicad-cli has, so KiCad 8 works too), the STEP is checked in the helper
+  process (now also without blocking: `stepcheck::checkLater`), then the board becomes a new
+  assembly part named after the file, placed 10 mm to the right of what is there. What was in
+  the model before becomes part "Part 1". The import feature keeps `"source"`: the board path.
+- `cad_edit`: an import feature whose `file` is a `.kicad_pcb` (insert, or `set file`) is
+  exported first and gets the STEP as `file` and the board as `source`.
+- kicad-cli is found via `KICAD_CLI`, `PATH`, then `Program Files\KiCad\<version>\bin` and
+  `%LOCALAPPDATA%\Programs\KiCad\<version>\bin` (newest version first). Without KiCad: a message
+  that says what to install and where it looked.
+- Cache: `<cache>/kicad/<board>-<path hash>-<size+date hash>.step` (`CAD_MARKUP_PROFILE/cache`
+  for test instances); a board that didn't change opens without KiCad; a new export deletes
+  that board's older ones.
+- Fixed on the way: Qt's HTTP server dropped any tool call that ran longer than 15 s (its
+  keep-alive timeout), so long `cad_open` / `cad_edit` replies came back empty. The bridge
+  (`server.mjs`) also waits up to 15 min for `cad_open` / `cad_edit` instead of 60 s.
+- Tests: `test/tiny.kicad_pcb` (a made-up 30 × 20 mm board with a track and silkscreen) and
+  `app/tests/test_kicad.cpp`: finding kicad-cli, cache names, a real export when KiCad is installed.
+- Checked by hand: ChargeBoard from the command line (screenshot); MainBoard, ChargeBoard and
+  DepthBoard one after the other through `cad_open` on a test instance (three parts, colored,
+  side by side: screenshot); `cad_edit` set file → board; a missing board; KiCad hidden.
+  First MainBoard export ~30 s, then ~45 s to check and build; cached, ~15–25 s.
+- PR: (link below once open)
+
+**Not verified:** KiCad 8 or 9 (only 10.0.6 is installed; options are picked from `--help`);
+the "not installed" message box seen on screen (its text is unit-tested); macOS/Linux paths.
+
 ## Open questions
 
 - None yet.
