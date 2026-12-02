@@ -114,6 +114,38 @@ The script refuses to run while CAD Markup runs from `app/dist` (its files are l
 deleting half of them would break that copy). `DIST=<folder>` writes somewhere else,
 `--no-check` skips the start check.
 
+## Releases and updates (Velopack)
+
+Installed copies update themselves. Every merge to `main` that touches `app/` or `engine/`
+runs `.github/workflows/release.yml`: it builds the app, packs it with
+[Velopack](https://velopack.io) and publishes a GitHub pre-release `v<version>-dev.<n>` for
+the **dev** channel. Running the workflow by hand with `channel=stable` makes a **stable**
+release `v<version>` (bump `project(... VERSION ...)` in `app/CMakeLists.txt` first).
+
+- **Install:** download `CADMarkup-<channel>-Setup.exe` from the GitHub release and run it:
+  per user in `%LocalAppData%\CADMarkup`, no admin prompt, Desktop and Start menu shortcuts.
+  Not signed yet, so Windows SmartScreen asks once (More info → Run anyway); updates don't.
+- **In the app:** it checks at start and every hour, downloads in the background (a delta of a
+  few KB to MB when it can) and shows **Update ready · Restart** in the top bar. It never
+  restarts by itself; clicked while Claude is working, it restarts when the turn ends. The
+  same file, unsaved changes (via the autosave) and the open chat come back. A downloaded
+  update is also applied the next time the app starts. After an update, **What's new** lists
+  the pull requests in it.
+- **Help → Check for updates**, **Help → Go back to the previous version…** (downloads the
+  release before this one, and skips the version you left until a newer one comes out).
+- `updates.log` (in `%LocalAppData%\CAD Markup\CAD Markup`) records checks, downloads and restarts.
+- **Old files keep opening:** `.cad.json` files carry a `version`; when the format changes, bump
+  `kDocumentVersion` in `engine/src/model.h` and add a step to `migrateDocument()`. A file
+  from a newer app is refused with a hint to update.
+
+`bash app/release.sh <version> <channel> [--publish]` does the same locally (needs the .NET
+SDK and `dotnet tool install -g vpk --version 1.2.161`). To try an update end to end without
+GitHub: pack two versions into one folder with `PACK_ID=CADMarkupTest SHORTCUTS= NO_DOWNLOAD=1
+OUT=<folder>`, install the first with `<folder>/CADMarkupTest-dev-Setup.exe -s -t <dir>`, and
+start it with `CAD_MARKUP_UPDATE_URL=<folder>` (and `CAD_MARKUP_PROFILE` for separate settings;
+`CAD_MARKUP_TEST_AUTORESTART=1` restarts as soon as the update is ready). A build run from
+`app/build` has no `velopack.dll`, so it never updates.
+
 **Files:** Windows chooses programs by the last extension, so `model.cad.json` is a `.json`
 file to Windows. The installer adds CAD Markup to *Open with* for `.json` rather than
 taking over all JSON files; the app also opens a file passed on the command line.

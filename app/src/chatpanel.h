@@ -43,6 +43,12 @@ public:
   void focusInput();
   void focusMarkNote(int uid);
   void sendText(const QString& text);  // as if typed and sent (screenshot runs)
+  bool anyBusy() const;                // some chat's Claude is mid-turn
+
+signals:
+  void busyChanged();
+
+public:
   QString statusText() const;          // the line under the header (checks)
 
 protected:

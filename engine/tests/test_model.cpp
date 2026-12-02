@@ -100,3 +100,15 @@ TEST_CASE("parser errors") {
   CHECK(parseError("{not json").find("not valid JSON") != std::string::npos);
   CHECK(parseError(R"({"version": 1, "features": []})").empty());
 }
+
+TEST_CASE("old files keep opening: migrateDocument") {
+  json noVersion = json::parse(R"({"features": []})");
+  CHECK(migrateDocument(noVersion) == false);  // a file without a version is version 1
+  CHECK(noVersion["version"] == kDocumentVersion);
+  json current = json::parse(R"({"version": 1, "features": []})");
+  CHECK(migrateDocument(current) == false);
+  json newer = json{{"version", kDocumentVersion + 1}, {"features", json::array()}};
+  CHECK_THROWS_WITH_AS(migrateDocument(newer), doctest::Contains("update the app"), ParseError);
+  json bad = json::parse(R"({"version": 0})");
+  CHECK_THROWS_AS(migrateDocument(bad), ParseError);
+}

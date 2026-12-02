@@ -820,6 +820,7 @@ void ChatPanel::wire(ClaudeProcess* p) {
       if (!any) progressTimer_->stop();
     }
     refreshSessions();
+    emit busyChanged();
     updateProgress();
   });
   connect(p, &ClaudeProcess::startedChanged, this, [this]() { saveAppSessions(); });
@@ -1184,3 +1185,8 @@ void ChatPanel::showMoreMenu() {
 }
 
 QString ChatPanel::statusText() const { return status_->text(); }
+
+bool ChatPanel::anyBusy() const {
+  for (ClaudeProcess* p : apps_) if (p->busy()) return true;
+  return false;
+}

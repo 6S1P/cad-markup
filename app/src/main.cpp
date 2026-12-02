@@ -4,12 +4,15 @@
 #include <QTimer>
 
 #include "mainwindow.h"
+#include "updater.h"
 
 // cadmarkup [file] [--shot out.png] [--demo] [--dark | --light]
 //   file     a .cad.json part, or a STEP / STL model to import
 //   --shot   save a screenshot of the window to out.png once it has loaded, then quit
 //   --demo   draw a few marks first (pin, stroke, arrow, measure), as a user would
 int main(int argc, char** argv) {
+  Updater::startup();  // first: Velopack's install / update hooks run here and exit
+
   QApplication app(argc, argv);
   QApplication::setOrganizationName("CAD Markup");
   QApplication::setApplicationName("CAD Markup");
@@ -38,6 +41,7 @@ int main(int argc, char** argv) {
   // A file passed on the command line (double-click / "Open with") wins over recovery.
   if (!file.isEmpty()) QTimer::singleShot(0, &w, [&w, file]() { w.openFile(file); });
   else if (shot.isEmpty()) QTimer::singleShot(0, &w, &MainWindow::checkRecovery);
+  if (shot.isEmpty()) QTimer::singleShot(300, &w, &MainWindow::showWhatsNew);
   if (!shot.isEmpty()) w.runShot(shot, demo);
   return app.exec();
 }

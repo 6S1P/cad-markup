@@ -21,7 +21,7 @@ if [ -f "$OUT/CADMarkup.exe" ]; then
   fi
 fi
 
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release >/dev/null
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release >/dev/null  # keeps version/channel set by release.sh
 cmake --build build
 
 rm -rf "$OUT" "$DIST/CADMarkup-Setup.exe"
@@ -29,6 +29,8 @@ mkdir -p "$OUT"
 cp build/cadmarkup.exe "$OUT/CADMarkup.exe"
 cp build/engine/cadengine.exe "$OUT/"  # tests STEP files in a separate process before import
 cp icon.ico "$OUT/"
+# Velopack's updater library (release.sh fetches it); without it the app has no updates.
+[ -n "${VELOPACK_DLL:-}" ] && cp "$VELOPACK_DLL" "$OUT/velopack.dll"
 
 # Qt libraries and plugins (platform, styles, image formats).
 windeployqt6 --release --no-translations --no-system-d3d-compiler --no-opengl-sw "$OUT/CADMarkup.exe" >/dev/null
@@ -62,7 +64,9 @@ fi
 
 ISCC="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
 [ -x "$ISCC" ] || ISCC="${LOCALAPPDATA:-}/Programs/Inno Setup 6/ISCC.exe"
-if [ -x "$ISCC" ]; then
+if [ -n "${NO_INNO:-}" ]; then
+  :  # release.sh packs with Velopack instead
+elif [ -x "$ISCC" ]; then
   "$ISCC" //Qp "//DDist=$(cygpath -w "$DIST")" installer.iss
   echo "Installer: app/$DIST/CADMarkup-Setup.exe"
 else

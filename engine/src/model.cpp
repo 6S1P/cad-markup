@@ -56,6 +56,21 @@ std::vector<std::string> featureRefs(const json& data) {
   return out;
 }
 
+bool migrateDocument(json& root) {
+  if (!root.is_object()) return false;
+  int v = root.value("version", 1);
+  if (v > kDocumentVersion) {
+    throw ParseError("this file was made by a newer CAD Markup (file version " + std::to_string(v) +
+                     ", this app reads up to " + std::to_string(kDocumentVersion) + "); update the app (Help > Check for updates)");
+  }
+  if (v < 1) throw ParseError("file version " + std::to_string(v) + " is not valid");
+  // One step per format change, oldest first, so any old file is brought up to date:
+  //   if (v == 1) { ...rename / restructure keys... ; v = 2; }
+  bool changed = v != kDocumentVersion;
+  root["version"] = v;
+  return changed;
+}
+
 Document parseDocument(const std::string& text) {
   json root;
   try {
@@ -65,12 +80,9 @@ Document parseDocument(const std::string& text) {
   }
   if (!root.is_object()) throw ParseError("the file must be a JSON object");
 
+  migrateDocument(root);
   Document doc;
-  doc.version = root.value("version", 1);
-  if (doc.version != 1) {
-    throw ParseError("file version " + std::to_string(doc.version) +
-                     " is newer than this engine supports (1); update the app");
-  }
+  doc.version = root.value("version", kDocumentVersion);
   doc.units = root.value("units", std::string("mm"));
   if (doc.units != "mm") throw ParseError("units must be \"mm\" (got \"" + doc.units + "\")");
   if (root.contains("parameters")) {
