@@ -9,6 +9,7 @@
 #include <sstream>
 
 #include "engine.h"
+#include "selectors.h"
 #include "kernel.h"
 #include "model.h"
 
@@ -444,6 +445,24 @@ TEST_CASE("import: colors and names stay on the faces through later features") {
   }
   CHECK(u1 == 6);
   CHECK(bare >= 1);
+
+  // Selecting a component's faces, and where it is.
+  State st;
+  st.body = r.body;
+  st.faceOwner = r.faceOwner;
+  st.faceLook = r.faceLook;
+  auto j1 = selectFaces(kernel(), st, json::parse(R"({"component": "J1"})"), {});
+  CHECK(j1.size() == 6);
+  auto box = kernel().faceBounds(r.body, j1);
+  CHECK(box[0].x == doctest::Approx(30).epsilon(1e-6));  // J1 was placed at x = 30, a 2 x 2 x 4 box
+  CHECK(box[1].z == doctest::Approx(4).epsilon(1e-6));
+  CHECK(selectFaces(kernel(), st, json::parse(R"({"component": "U2", "normal": "+z"})"), {}).size() == 1);
+  try {
+    selectFaces(kernel(), st, json::parse(R"({"component": "Q9"})"), {});
+    FAIL("no error");
+  } catch (const FeatureError& e) {
+    CHECK(std::string(e.suggestion).find("J1") != std::string::npos);
+  }
 }
 
 TEST_CASE("STEP import: a solid with a void (BREP_WITH_VOIDS) loads as its outer shell") {

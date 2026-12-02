@@ -101,6 +101,35 @@ the "not installed" message box seen on screen (its text is unit-tested); macOS/
 through a temp file + rename, which the re-watch handles, but I didn't click Save in KiCad);
 the menu entry on screen (it's in the code paths I ran, but menus don't show in `--shot`).
 
-## Open questions
+## 5. Docs and the playbook for Claude: done
 
-- None yet.
+- `app/README.md`: a "KiCad boards" section (how to bring one in, kicad-cli lookup, cache,
+  live link, timings) and the new files in the code map. `engine/README.md`: the `import`
+  feature (colors, components, voids, `source`) and the `component` selector.
+- `app/ai/modeling-playbook.md`: "KiCad boards (PCB assemblies)": boards are references, find
+  things with `cad_select`, numbers into parameters, enclosure at the origin, clearances,
+  connector openings (incl. plug overmolds), standoffs (inserts / self-tapping holes), ledges.
+- To make that work: selector `{"component": "J1"}` (engine), and `cad_select` now gives each
+  face's component and the matched faces' bounding box. Checked on ChargeBoard: J1's front
+  face, the PCB top (z 1.51), and the list of references when one doesn't exist.
+- PR: https://github.com/6S1P/cad-markup/pull/33
+
+## Status: all five steps are done
+
+Everything asked for is merged into `main`. The app you run from `CADSketch-update` is not
+updated (I didn't touch it); a release build will pick it up.
+
+## Open questions (for you)
+
+1. **Where should a new board go?** Now: 10 mm to the right of what is there, bottoms
+   aligned. For the dive computer you may want boards stacked at their real positions (e.g.
+   from the Fusion/`build_case.py` layout) or an option to keep KiCad's own origin. Tell me
+   which and I'll change it.
+2. **Imports added onto a body** (`op: add`) lose their colors. Only matters if someone fuses a
+   board into a solid, which the playbook says not to do. Worth fixing?
+3. **Big boards are slow the first time** (MainBoard: ~30 s export + ~45 s check and load,
+   mostly the crash check in the helper process loading it a second time). The check could be
+   skipped for STEP files KiCad just wrote with this same kernel version, saving ~20 s. Your
+   call: it's a safety net.
+4. Not tested: KiCad 8/9, saving from the KiCad GUI (I wrote the file from a script), macOS /
+   Linux kicad-cli paths, Ubuntu CI (OCCT 7.6) with the new XCAF libraries.

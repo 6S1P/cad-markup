@@ -141,6 +141,8 @@ public:
   virtual int solidCount(const Shape& s) = 0;
   virtual double volume(const Shape& s) = 0;
   virtual std::array<Vec3, 2> bounds(const Shape& s) = 0;
+  // Bounding box of some faces of a shape (indices as in faces()).
+  virtual std::array<Vec3, 2> faceBounds(const Shape& s, const std::vector<int>& faces) = 0;
   virtual bool isValid(const Shape& s) = 0;
 
   virtual Mesh mesh(const Shape& s, double tolerance) = 0;

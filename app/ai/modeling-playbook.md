@@ -76,4 +76,43 @@ An object (all keys must match) or an array (union):
 feature: "id" · type: plane|cylinder|cone (faces), line|circle (edges) · normal: "+z" (planar faces)
 · parallel: "z" (straight edges) · axis: "z" · radius: 3 · at: "+z" (the extreme ones, applied last)
 · all: true. Example: top edges of the base = {"feature": "base", "at": "+z"}.
+· component: "J1" (faces of an imported component: a KiCad footprint by its reference, or a STEP
+assembly's first-level part by name).
 Use cad_select to check a selector before using it in a fillet or chamfer.
+
+## KiCad boards (PCB assemblies)
+A KiCad board comes in with cad_open and the board's path (.kicad_pcb): it becomes its own part
+named after the file, in KiCad's colors, with tracks, pads and silkscreen. It stays linked:
+when the user saves the board in KiCad, the part updates in place (same placement). Treat a
+board as a **reference** for designing around it (an enclosure, a bracket, a front panel):
+- **Don't edit board parts.** No cuts, fillets or features in a board's part, and don't rebuild
+  it as features. Build the enclosure in its own part.
+- **Find things with cad_select**, not by guessing from the picture:
+  {"component": "J1"} gives a connector's faces and their bounding box in mm (world
+  coordinates, the board's placement included). The board body is "<board>_PCB" (e.g.
+  {"component": "MainBoard_PCB", "normal": "+z"} is its top face); "<board>_copper" and
+  "<board>_silkscreen" are tracks/pads and silkscreen. Mounting holes are usually footprints
+  H1, H2... (or MH*); a "no component" error lists every reference on the model.
+- **Put the numbers in parameters** (board_w, usb_x, usb_z...), named and commented in feature
+  names, so a board change in KiCad needs one cad_select and a few param edits, not a rebuild.
+  After "Updated <board> from KiCad", check the parameters against cad_select again.
+- **Keep the enclosure part at the origin, not rotated**, and place boards with their part's
+  "at": then the enclosure's sketch coordinates are the world coordinates cad_select reports.
+- **Clearances** (FDM printing; halve for resin/SLA, use 0.1–0.2 for machined parts):
+  board edge to inner wall 0.3–0.5 mm per side; tallest component to lid 0.5–1 mm; nothing
+  closer than 0.5 mm to a component except where it is meant to touch (standoffs, light pipes).
+  Read heights from the bounding boxes (the board top is the PCB body's max z).
+- **Connector openings**: take the connector's bounding box on the wall it faces, add the
+  plug's overmold, not only the receptacle: USB-C cable plugs need about 12.5 × 6.5 mm (round
+  the corners r = 1–2), micro-USB 11 × 7, JST/Molex headers the housing + 0.5 mm per side.
+  Center the opening on the connector's mating face and keep 0.2–0.5 mm extra around it.
+  Buttons, LEDs, displays and sensors: openings (or thinner windows / light pipes) aligned with
+  their bounding box, + 0.3–0.5 mm.
+- **Standoffs** at the mounting holes, from below: outer diameter 2–2.5 × the screw, height =
+  the gap under the board (tallest bottom-side part + 0.5 mm, at least 1.5 mm). Hole: heat-set
+  insert (M2 3.2 mm, M2.5 3.6 mm, M3 4.0 mm, depth = insert length + 0.5) or a self-tapping
+  hole (M2 1.7 mm, M2.5 2.2 mm, M3 2.6 mm). Add a small fillet at the standoff root.
+- Boards that sit on ledges or ribs instead: 0.8–1.2 mm ledge under the board edge, away from
+  parts on the bottom side.
+- Say which board features you measured ("USB-C J3 at x 12.1–21.1, z 1.6–4.8") in your reply,
+  so the user can check them.

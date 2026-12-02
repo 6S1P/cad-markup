@@ -169,7 +169,7 @@ std::vector<int> selectFaces(Kernel& k, const State& st, const json& sel, const 
   if (!st.body) throw FeatureError("there is no body yet to pick faces from");
   if (sel.is_array()) return unionOf(sel, [&](const json& s) { return selectFaces(k, st, s, params); });
   if (!sel.is_object()) throw FeatureError("a face selector must be an object like {\"normal\": \"+z\"}");
-  checkKeys(sel, {"feature", "type", "normal", "axis", "radius", "at", "all", "ids"}, "face");
+  checkKeys(sel, {"feature", "component", "type", "normal", "axis", "radius", "at", "all", "ids"}, "face");
 
   const auto& faces = k.faces(st.body);
   std::vector<int> picked;
@@ -184,6 +184,26 @@ std::vector<int> selectFaces(Kernel& k, const State& st, const json& sel, const 
   if (sel.contains("feature")) {
     std::string id = featureId(sel);
     filter([&](const FaceInfo&, int i) { return size_t(i) < st.faceOwner.size() && st.faceOwner[i] == id; });
+  }
+  // An imported component (a STEP assembly's, e.g. a KiCad footprint): "J1" matches "J1 · <part>".
+  if (sel.contains("component")) {
+    if (!sel["component"].is_string()) throw FeatureError("\"component\" must be a name like \"J1\"");
+    const std::string c = sel["component"].get<std::string>();
+    filter([&](const FaceInfo&, int i) {
+      if (size_t(i) >= st.faceLook.size() || !st.faceLook[i]) return false;
+      const std::string& n = st.faceLook[i]->component;
+      return n == c || n.rfind(c + " \xC2\xB7 ", 0) == 0;
+    });
+    if (picked.empty()) {
+      std::set<std::string> names;
+      for (const auto& l : st.faceLook)
+        if (l && !l->component.empty()) names.insert(l->component.substr(0, l->component.find(" \xC2\xB7 ")));
+      std::vector<std::string> list(names.begin(), names.end());
+      if (list.size() > 60) { list.resize(60); list.push_back("..."); }
+      throw FeatureError("no component \"" + c + "\"",
+                         list.empty() ? "this model has no imported components (only STEP assemblies have them)"
+                                      : "components: " + join(list, ", "));
+    }
   }
   if (sel.contains("type")) {
     std::string t = sel["type"].is_string() ? sel["type"].get<std::string>() : "";

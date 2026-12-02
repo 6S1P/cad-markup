@@ -712,6 +712,20 @@ public:
     });
   }
 
+  std::array<Vec3, 2> faceBounds(const Shape& s, const std::vector<int>& faces) override {
+    return guarded("bounding box", [&] {
+      const ShapeData& d = data(s);
+      d.index();
+      Bnd_Box box;
+      for (int i : faces)
+        if (i >= 0 && i < d.faceMap.Extent()) BRepBndLib::AddOptimal(d.faceMap(i + 1), box, false, false);
+      if (box.IsVoid()) return std::array<Vec3, 2>{};
+      double x0, y0, z0, x1, y1, z1;
+      box.Get(x0, y0, z0, x1, y1, z1);
+      return std::array<Vec3, 2>{Vec3{x0, y0, z0}, Vec3{x1, y1, z1}};
+    });
+  }
+
   bool isValid(const Shape& s) override {
     try {
       return BRepCheck_Analyzer(occ(s)).IsValid();
