@@ -17,7 +17,7 @@ a live link to KiCad. One PR per step. Tested on this machine with the dive comp
 - `--shot` now waits for the STEP check and the rebuild (big boards take longer than 2.5 s).
 - Result: `MainBoard_routed.step` loads in the app: 1216 solids, 15,844 faces, ~11 s rebuild
   (plus ~20 s for the crash check in the helper process).
-- PR: (link below once open)
+- PR: https://github.com/6S1P/cad-markup/pull/29
 
 **Not verified:** other OCCT versions (Ubuntu CI uses 7.6); whether other vendor models crash
 in other ways. The helper-process check (`stepcheck.cpp`) still refuses any file that crashes.
