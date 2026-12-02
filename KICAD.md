@@ -112,7 +112,7 @@ the menu entry on screen (it's in the code paths I ran, but menus don't show in 
 - To make that work: selector `{"component": "J1"}` (engine), and `cad_select` now gives each
   face's component and the matched faces' bounding box. Checked on ChargeBoard: J1's front
   face, the PCB top (z 1.51), and the list of references when one doesn't exist.
-- PR: (link below once open)
+- PR: https://github.com/6S1P/cad-markup/pull/33
 
 ## Status: all five steps are done
 
