@@ -41,7 +41,7 @@ in other ways. The helper-process check (`stepcheck.cpp`) still refuses any file
   colors (incl. one face override), names, and looks kept through a cut.
 - Checked by hand (screenshots): ChargeBoard, DepthBoard (light + dark), MainBoard (hover →
   `J2 · ZJY240IT010_display`), and an assembly with the board see-through.
-- PR: (link below once open)
+- PR: https://github.com/6S1P/cad-markup/pull/30
 
 **Not verified / limits:** an import *added onto* an existing body (op `add`) loses its colors
 (the boolean only reports where the body's faces went); an import that starts its part (the
