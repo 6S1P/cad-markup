@@ -28,6 +28,14 @@ rl.on('line', (line) => {
       out({ type: 'assistant', message: { id: 'm3', role: 'assistant', content: [{ type: 'tool_use', id: 'tu2', name: 'mcp__cad__cad_edit',
         input: { ops: [{ op: 'set', id: 'wall', path: 'depth', value: 5 }], summary: 'thicker wall' } }] } });
       setTimeout(() => { say('Done.'); result(); }, text.includes('slow') ? 9000 : 300);
+    } else if (text.includes('background please')) {
+      // Ends the turn, then starts one by itself later (a background job finished).
+      say('Started it in the background.');
+      result();
+      setTimeout(() => {
+        out({ type: 'assistant', message: { id: 'm4', role: 'assistant', content: [{ type: 'tool_use', id: 'tu3', name: 'Read', input: { file_path: 'C:/build/output.log' } }] } });
+        setTimeout(() => { say('The build finished.'); result(); }, 9000);
+      }, 2000);
     } else if (text.includes('tool please')) {
       out({ type: 'control_request', request_id: 'perm-1', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'echo hi' } } });
     } else {
