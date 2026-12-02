@@ -12,8 +12,41 @@ Two ways in:
   is a reference mesh: you can mark it up, but it isn't edited. A STEP file is first loaded
   by `cadengine.exe` in a separate process: one that crashes OpenCascade (or takes over 5
   minutes) is refused with a message instead of closing the app, and an import in a saved
-  file or recovered work that would crash is suppressed.
+  file or recovered work that would crash is suppressed. STEP colors and assembly names come
+  along: faces show in the file's colors, and hovering a component shows its name
+  ("U3 · ESP32-S3-MINI-1") as a tooltip and in the line under the view.
+- **KiCad boards** (`.kicad_pcb`): drop one on the window or import it (see below).
 - **Describe** a new part to Claude in the chat, or start from a simple plate.
+
+## KiCad boards
+
+Drop a `.kicad_pcb` on the window, use Import / Open, start the app with one
+(`cadmarkup board.kicad_pcb`), or ask Claude ("bring in the main board", `cad_open` with the
+path). Each board becomes its **own part**, named after the file and placed beside what is
+there, in KiCad's colors with tracks, pads and silkscreen, so you (and Claude) can design an
+enclosure, bracket or panel around it. Several boards make an assembly; move them with
+right-click → *Move or turn…*.
+
+- **How:** KiCad's own `kicad-cli pcb export step` runs in the background (`--subst-models
+  --include-tracks --include-pads --include-silkscreen`, whichever of those your KiCad has),
+  then the STEP is checked in the helper process and imported. The import feature keeps the
+  board as `"source"`.
+- **KiCad 8 or newer** is needed. kicad-cli is found via the `KICAD_CLI` environment variable,
+  `PATH`, then `Program Files\KiCad\<version>in` and `%LOCALAPPDATA%\Programs\KiCad\<version>in`
+  (newest first). Without it the app says what to install and where it looked.
+- **Cache:** exports are kept per board and modification date in the app's cache folder
+  (`<CAD_MARKUP_PROFILE>/cache/kicad` for test instances), so an unchanged board opens
+  without KiCad. A model saved with boards keeps working on another PC (the board path is
+  only used where it exists).
+- **Live link:** the app watches each board. Save it in KiCad and the part updates in place a
+  few seconds later (same placement, one undoable edit, "Updated MainBoard from KiCad" in the
+  status line). Opening a model re-exports boards that changed since. Right-click a part →
+  **Refresh from KiCad** does it by hand.
+- **For Claude:** `cad_select {"component": "J1"}` lists a footprint's faces with their bounding
+  box, so openings, standoffs and clearances come from real positions; the playbook
+  (`ai/modeling-playbook.md`, "KiCad boards") has the rules.
+- Big boards take a while the first time (a 1,200-part board: ~30 s in KiCad, ~45 s to check
+  and load); after that ~15–25 s from the cache.
 
 ## The AI: the app is a relay (no API key)
 The app doesn't call a model API. It serves its engine as MCP tools on
@@ -174,6 +207,8 @@ taking over all JSON files; the app also opens a file passed on the command line
 | `src/sketchbook.*` | the Sketchbook editor (2D canvas, tools, snapping) and the image sent to Claude |
 | `src/markup.*` | the marks (pin / stroke / arrow / measure) and their text for Claude |
 | `src/theme.*` | colors (light / dark), the style sheet, line icons |
+| `src/kicad.*` | KiCad boards: finding kicad-cli, the STEP export in the background, its cache |
+| `src/stepcheck.*` | loads a STEP file in a helper process first (a crash there doesn't close the app) |
 | `ai/modeling-playbook.md` | rules for the AI |
 
 ## Checking the UI without clicking

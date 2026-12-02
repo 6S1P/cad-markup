@@ -187,6 +187,15 @@ Walls grow inward, so the outside stays where it was.
 | clearance (ISO 273 normal) | 2.4 | 2.9 | 3.4 | 4.5 | 5.5 | 6.6 | 9 | 11 | 13.5 |
 | tap drill | 1.6 | 2.05 | 2.5 | 3.3 | 4.2 | 5.0 | 6.8 | 8.5 | 10.2 |
 
+**`import`**: `file` (a `.step` / `.stp`), optional `at` (a move), `op`. Reads every solid of
+the file through XCAF: faces keep the file's colors and, for an assembly, the component they
+belong to (the first level under the root: `"<instance> · <part>"`, e.g. `"U3 · ESP32-S3"`).
+Colors and components follow the faces through later features (`--mesh` lists them per face;
+the `component` selector picks them). An import that starts its part keeps them; one added
+onto an existing body (`op: add`) doesn't. Solids with voids (`BREP_WITH_VOIDS`) load as their
+outer shell: OpenCascade 7.9 crashes on some of them. `source` is free for the app (the KiCad
+board a STEP came from); the engine ignores it.
+
 **`linear_pattern`**, **`circular_pattern`**, **`mirror`** repeat the solids that earlier
 features added or cut (`extrude`, `revolve`, `hole`, `import`, or another pattern / mirror),
 with the same op: a pattern of a hole drills more holes, a pattern of a boss adds more
@@ -256,6 +265,7 @@ A selector is an object; all its keys must match. An array of selectors is a uni
 | `radius: 3` | cylinders with that radius | circles with that radius |
 | `at: "+z"` | the extreme ones along that direction (by centroid) | the extreme ones (by midpoint) |
 | `all: true` | everything | everything |
+| `component: "J1"` | of that imported component (a STEP assembly's first-level part, e.g. a KiCad footprint by reference: `"J1"` matches `"J1 · USB_C"`) | – |
 | `ids: [0, 3]` | raw indices (discouraged: they change when the model does) | same |
 
 `at` is applied last, among what the other keys left: `{"feature": "boss", "type":
