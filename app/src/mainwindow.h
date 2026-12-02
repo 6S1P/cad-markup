@@ -1,5 +1,8 @@
 #pragma once
 
+#include <QFileSystemWatcher>
+#include <QSet>
+
 #include <QLabel>
 #include <QMainWindow>
 #include <QPointer>
@@ -38,6 +41,11 @@ public:
   // it to STEP (cached), the STEP is checked, then the part is added. `done` gets "" or why not
   // (without `done`, a problem is shown in a message box).
   void importBoard(const QString& board, std::function<void(QString)> done = {});
+  // Live link: exports a KiCad board again and points every import of it at the new STEP
+  // (their parts stay where they are). `why` is "changed" (the file changed), "open" (stale
+  // after opening) or "menu". `done` gets "" or why not.
+  void refreshBoard(const QString& board, const QString& why, std::function<void(QString)> done = {});
+  QStringList boardSources(const QString& partId = {}) const;  // .kicad_pcb files imports came from
   // Where models saved by name live (Documents/CAD Markup; CAD_MARKUP_LIBRARY overrides).
   static QString libraryDir();
   void checkRecovery();
@@ -157,6 +165,13 @@ private:
   Updater* updater_ = nullptr;
   QPushButton* updatePill_ = nullptr;
   bool restartWhenIdle_ = false;  // the user clicked Restart while Claude was working
+  QFileSystemWatcher* boardWatch_ = nullptr;  // the boards imports came from (live link)
+  QTimer* boardTimer_ = nullptr;             // waits until KiCad has finished saving
+  QSet<QString> boardsChanged_, boardsRefreshing_, boardsAgain_;
+  void watchBoards();
+  void syncStaleBoards();  // after opening: boards that changed since their STEP was made
+  QString statusNote_;  // shown before the rebuild's status for a few seconds ("Updated X from KiCad")
+  void noteStatus(const QString& note);
   int boardImports_ = 0;          // KiCad boards being exported / checked (screenshot runs wait)
   bool checkingSteps_ = false;   // a STEP file is being tested in the helper (screenshot runs wait)
   bool updating_ = false;         // quitting for an update: no save prompt, keep the autosave

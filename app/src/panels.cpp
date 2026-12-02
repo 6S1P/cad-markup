@@ -524,6 +524,18 @@ void FeatureTree::dropEvent(QDropEvent* e) {
   emit editOps(OpList(std::vector<json>{op}), "Reorder");  // the engine checks the order; the tree refreshes either way
 }
 
+// A part with an import that came from a KiCad board (it can be refreshed from KiCad).
+bool FeatureTree::partHasBoard(const QString& id) const {
+  const json parts = lastDoc_.value("parts", json::array());
+  for (const auto& f : lastDoc_.value("features", json::array())) {
+    if (f.value("type", "") != "import" || !QString::fromStdString(f.value("source", "")).endsWith(".kicad_pcb", Qt::CaseInsensitive)) continue;
+    std::string p = f.value("part", std::string());
+    if (p.empty() && !parts.empty()) p = parts[0].value("id", "");
+    if (p == id.toStdString()) return true;
+  }
+  return false;
+}
+
 void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
   auto* it = itemAt(e->pos());
   QString id = it ? it->data(0, Qt::UserRole).toString() : QString();
@@ -539,6 +551,7 @@ void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
     m.addAction(clear ? "Make opaque" : "Make transparent", [this, id, clear]() { emit partAction(id, clear ? "opaque" : "transparent"); });
     if (!hiddenParts_.isEmpty() || !transparentParts_.isEmpty()) m.addAction("Show all parts", [this]() { emit partAction({}, "showall"); });
     m.addSeparator();
+    if (partHasBoard(id)) m.addAction("Refresh from KiCad", [this, id]() { emit partAction(id, "kicad"); });
     m.addAction("Move or turn…", [this, id]() { emit partAction(id, "move"); });
     m.addAction("Rename", [this, it]() { editItem(it, 0); });
     m.addAction("New part", [this]() { emit partAction({}, "new"); });
