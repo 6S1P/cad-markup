@@ -8,7 +8,9 @@
 // file is checked once.
 #pragma once
 
+#include <QObject>
 #include <QString>
+#include <functional>
 #include <nlohmann/json.hpp>
 
 namespace stepcheck {
@@ -16,6 +18,10 @@ namespace stepcheck {
 // "" if the file is safe to load (or it could not be checked); otherwise why not. Runs the
 // helper and waits for it while the app keeps painting (a nested event loop).
 QString check(const QString& file);
+
+// The same check without waiting: `done` runs later (in ctx's thread) with "" or why not, and
+// the helper's report (bbox, faces...; empty if it has none). Use it for big files (a PCB).
+void checkLater(const QString& file, QObject* ctx, std::function<void(QString error, nlohmann::json report)> done);
 
 // Every import feature in a document (not suppressed): checks its file, and suppresses the
 // ones that would crash. Returns a message per suppressed feature (empty: all fine).
