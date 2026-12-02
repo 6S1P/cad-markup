@@ -1,6 +1,8 @@
 #include "chatpanel.h"
 
 #include <QAbstractTextDocumentLayout>
+#include <QElapsedTimer>
+#include <QPainter>
 #include <QApplication>
 #include <QDateTime>
 #include <QJsonArray>
@@ -59,6 +61,46 @@ void repolish(QWidget* w) {
 }
 }  // namespace
 
+// A thin bar under the chat header with a segment sliding across while Claude works, so
+// it is visible at a glance that something is happening (the line under it says what).
+class BusyBar : public QWidget {
+public:
+  explicit BusyBar(QWidget* parent) : QWidget(parent) {
+    setFixedHeight(3);
+    setAttribute(Qt::WA_TransparentForMouseEvents);
+    tick_.setInterval(16);
+    connect(&tick_, &QTimer::timeout, this, [this]() { update(); });
+  }
+  void setActive(bool on) {
+    if (on == tick_.isActive()) return;
+    if (on) { clock_.start(); tick_.start(); } else tick_.stop();
+    update();
+  }
+
+protected:
+  void paintEvent(QPaintEvent*) override {
+    if (!tick_.isActive()) return;  // idle: keeps its 3 px so the chat doesn't jump
+    QPainter g(this);
+    g.setRenderHint(QPainter::Antialiasing);
+    g.setPen(Qt::NoPen);
+    QColor track = theme::t().accent;
+    track.setAlphaF(0.18);
+    g.setBrush(track);
+    g.drawRoundedRect(rect(), 1.5, 1.5);
+    // One sweep every 1.4 s: a segment a third of the width, eased in and out.
+    const double t = (clock_.elapsed() % 1400) / 1400.0;
+    const double e = t < 0.5 ? 2 * t * t : 1 - 2 * (1 - t) * (1 - t);
+    const double w = width() / 3.0;
+    QRectF seg(-w + e * (width() + w), 0, w, height());
+    g.setBrush(theme::t().accent);
+    g.drawRoundedRect(seg.intersected(QRectF(rect())), 1.5, 1.5);
+  }
+
+private:
+  QTimer tick_;
+  QElapsedTimer clock_;
+};
+
 ChatPanel::ChatPanel(MainWindow* win, Relay* relay, Markup* markup)
     : QWidget(win), win_(win), relay_(relay), markup_(markup), signIn_(new ClaudeSignIn(this)) {
   setObjectName("sidePanel");
@@ -90,6 +132,8 @@ ChatPanel::ChatPanel(MainWindow* win, Relay* relay, Markup* markup)
   head->addWidget(newBtn_);
   head->addWidget(more);
   lay->addLayout(head);
+  busyBar_ = new BusyBar(this);
+  lay->addWidget(busyBar_);
   status_ = new QLabel(this);
   status_->setObjectName("panelHint");
   status_->setWordWrap(true);
@@ -329,6 +373,7 @@ void ChatPanel::refreshSessions() {
   status_->setText(st);
   QColor dot = busy ? theme::t().accent : live ? theme::t().ok : theme::t().line;
   statusDot_->setStyleSheet(QString("background: %1; border-radius: 4px;").arg(dot.name()));
+  busyBar_->setActive(busy);
   stopBtn_->setVisible(busy && app(id));
   updateComposer();
 }
