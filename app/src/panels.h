@@ -27,6 +27,9 @@ public:
   explicit FeatureTree(QWidget* parent = nullptr);
   void refresh(const cad::json& doc, BuildPtr build, const QSet<QString>& aiChanged);
   void selectIds(const QStringList& ids);
+  // Assembly parts: the one under the mouse in the 3D view, and which are hidden / see-through.
+  void setHoverPart(const QString& id);
+  void setPartStates(const QSet<QString>& hidden, const QSet<QString>& transparent);
   QStringList selectedIds() const;
   int numberOf(const QString& featureId) const;  // the #number shown in the tree (0 = none)
   QString idOfNumber(int number) const;          // the feature shown as #number (empty = none)
@@ -53,6 +56,7 @@ private:
   void toggleCollapsed(const QString& key);
   QSet<QString> collapsed_;  // part / folder rows that are closed (kept across refreshes)
   cad::json lastDoc_;        // the document shown (folder menus need every feature's folder)
+  QSet<QString> hiddenParts_, transparentParts_;  // shown on the part rows (the viewer owns them)
 };
 
 class PropertyPanel : public QWidget {

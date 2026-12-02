@@ -78,7 +78,9 @@ as a skill and in the MCP server later).
 - **Assemblies:** a file can hold several parts (box and lid). Each part is a row (P1, P2)
   in the tree with its own features under it; click a part row to highlight it. Right-click:
   *New part*, *Move or turn…* (X/Y/Z and a rotation), rename, delete (when empty); on a
-  feature, *Move to part…* moves it with the features tied to it. Claude can build and place
+  feature, *Move to part…* moves it with the features tied to it. Hovering a part in the 3D
+  view lights up its row; right-click a part (in the view or the tree) to *Hide* it, *Make
+  transparent* or *Show all parts* (view only, not saved in the file). Claude can build and place
   parts too (see engine/README.md, "Assemblies").
 - **Feature links:** "#3" or "feature #3" in Claude's replies is a link: click it to select
   that feature in the tree and on the model ("pin #1", "mark #2" stay plain: those are marks).

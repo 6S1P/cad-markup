@@ -12,6 +12,8 @@
 #include <Prs3d_LineAspect.hxx>
 #include <Prs3d_ShadingAspect.hxx>
 #include <StdSelect_BRepOwner.hxx>
+#include <SelectMgr_Filter.hxx>
+#include <AIS_ColoredDrawer.hxx>
 #include <TopExp.hxx>
 #include <TopoDS.hxx>
 #include <V3d_Viewer.hxx>
@@ -27,6 +29,38 @@ const Quantity_Color kHighlight(0.85, 0.47, 0.29, Quantity_TOC_sRGB);  // the ap
 const Quantity_Color kAdded(0.30, 0.69, 0.45, Quantity_TOC_sRGB);
 const Quantity_Color kModified(0.25, 0.52, 0.95, Quantity_TOC_sRGB);
 const Quantity_Color kRemoved(0.88, 0.25, 0.22, Quantity_TOC_sRGB);
+
+// Faces of hidden parts can't be hovered, clicked or picked (they are only not drawn, so
+// without this they would still catch the mouse). An edge counts as hidden when all its
+// faces are.
+class HiddenFaceFilter : public SelectMgr_Filter {
+public:
+  HiddenFaceFilter(const Handle(AIS_ColoredShape)* shape, const QSet<int>* hidden, const TopTools_IndexedMapOfShape* faces,
+                   const TopTools_IndexedDataMapOfShapeListOfShape* edges)
+      : shape_(shape), hidden_(hidden), faces_(faces), edges_(edges) {}
+  Standard_Boolean IsOk(const Handle(SelectMgr_EntityOwner)& owner) const override {
+    if (hidden_->isEmpty()) return true;
+    Handle(StdSelect_BRepOwner) bo = Handle(StdSelect_BRepOwner)::DownCast(owner);
+    if (bo.IsNull() || !bo->HasShape() || shape_->IsNull() || bo->Selectable() != *shape_) return true;
+    const TopoDS_Shape& s = bo->Shape();
+    if (s.ShapeType() == TopAbs_FACE) return !hidden_->contains(faces_->FindIndex(s) - 1);
+    if (s.ShapeType() == TopAbs_EDGE) {
+      int ei = edges_->FindIndex(s);
+      if (ei <= 0) return true;
+      for (const TopoDS_Shape& f : edges_->FindFromIndex(ei))
+        if (!hidden_->contains(faces_->FindIndex(f) - 1)) return true;
+      return false;
+    }
+    return true;
+  }
+  DEFINE_STANDARD_RTTI_INLINE(HiddenFaceFilter, SelectMgr_Filter)
+
+private:
+  const Handle(AIS_ColoredShape)* shape_;
+  const QSet<int>* hidden_;
+  const TopTools_IndexedMapOfShape* faces_;
+  const TopTools_IndexedDataMapOfShapeListOfShape* edges_;
+};
 }  // namespace
 
 Viewer::Viewer(QWidget* parent) : QWidget(parent) {
@@ -66,6 +100,7 @@ void Viewer::init() {
   ctx_ = new AIS_InteractiveContext(viewer_);
   ctx_->HighlightStyle(Prs3d_TypeOfHighlight_LocalSelected)->SetColor(kHighlight);
   ctx_->HighlightStyle(Prs3d_TypeOfHighlight_LocalDynamic)->SetColor(Quantity_Color(0.95, 0.75, 0.45, Quantity_TOC_sRGB));
+  ctx_->AddFilter(new HiddenFaceFilter(&shape_, &hiddenFaces_, &faceMap_, &edgeMap_));
   view_ = viewer_->CreateView();
   Handle(WNT_Window) wnd = new WNT_Window((Aspect_Handle)winId());
   view_->SetWindow(wnd);
@@ -163,6 +198,7 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
   // Like SolidWorks: the left button only selects (on release, if the mouse hardly moved);
   // it never turns the view. Middle = rotate, right = pan, wheel = zoom.
   if (e->button() == Qt::LeftButton) { leftFrom_ = e->position(); leftDown_ = true; return; }
+  if (e->button() == Qt::RightButton) { rightFrom_ = e->position(); rightDown_ = true; }  // a click (no drag) opens the part menu
   if (PressMouseButton(pos(e->position()), buttons(e->button()), flags(e->modifiers()), false)) update();
 }
 
@@ -220,6 +256,10 @@ void Viewer::mouseReleaseEvent(QMouseEvent* e) {
     return;
   }
   if (ReleaseMouseButton(pos(e->position()), buttons(e->button()), flags(e->modifiers()), false)) update();
+  if (e->button() == Qt::RightButton && rightDown_) {
+    rightDown_ = false;
+    if (QLineF(rightFrom_, e->position()).length() < 5) emit partMenuRequested(partAt(e->position()), e->globalPosition().toPoint());
+  }
 }
 
 void Viewer::mouseMoveEvent(QMouseEvent* e) {
@@ -244,6 +284,16 @@ void Viewer::mouseMoveEvent(QMouseEvent* e) {
   }
   // The left button is ours (selection), so OCCT never treats it as a view gesture.
   if (UpdateMousePosition(pos(e->position()), buttons(e->buttons() & ~Qt::LeftButton), flags(e->modifiers()), false)) update();
+  // Hovering a part of an assembly lights up its row in the tree.
+  if (e->buttons() == Qt::NoButton && !partMap_.isEmpty()) {
+    QString part = partAt(e->position());
+    if (part != hoverPart_) { hoverPart_ = part; emit hoverPartChanged(part); }
+  }
+}
+
+void Viewer::leaveEvent(QEvent* e) {
+  if (!hoverPart_.isEmpty()) { hoverPart_.clear(); emit hoverPartChanged({}); }
+  QWidget::leaveEvent(e);
 }
 
 void Viewer::keyPressEvent(QKeyEvent* e) {
@@ -299,6 +349,19 @@ void Viewer::restyle() {
   shape_->Attributes()->SetFaceBoundaryDraw(edges_);
   shape_->Attributes()->SetFaceBoundaryAspect(new Prs3d_LineAspect(dark_ ? Quantity_Color(0.05, 0.05, 0.06, Quantity_TOC_sRGB) : Quantity_Color(0.15, 0.15, 0.16, Quantity_TOC_sRGB), Aspect_TOL_SOLID, 1.0));
   shape_->SetTransparency(xray_ ? 0.65 : 0.0);
+  // Assembly parts the user hid or made see-through (view only, not saved in the file).
+  hiddenFaces_.clear();
+  if (result_ && (!hiddenParts_.isEmpty() || !transparentParts_.isEmpty())) {
+    for (size_t i = 0; i < result_->faceOwner.size() && int(i) < faceMap_.Extent(); ++i) {
+      const QString part = partMap_.value(QString::fromStdString(result_->faceOwner[i]));
+      if (hiddenParts_.contains(part)) {
+        shape_->CustomAspects(faceMap_(int(i) + 1))->SetHidden(true);
+        hiddenFaces_.insert(int(i));
+      } else if (transparentParts_.contains(part)) {
+        shape_->SetCustomTransparency(faceMap_(int(i) + 1), 0.75);
+      }
+    }
+  }
   ctx_->Redisplay(shape_, false);
   view_->Invalidate();
   update();
@@ -336,6 +399,45 @@ void Viewer::fit() {
 }
 
 void Viewer::setXray(bool on) { xray_ = on; restyle(); }
+
+// ── Assembly parts: hover, hide, see-through ──────────────────────────────────────
+
+void Viewer::setPartMap(const QHash<QString, QString>& featureToPart) { partMap_ = featureToPart; }
+
+QString Viewer::partAt(const QPointF& at) {
+  if (ctx_.IsNull() || view_.IsNull() || !result_) return {};
+  Graphic3d_Vec2i p = pos(at);
+  ctx_->MoveTo(p.x(), p.y(), view_, false);
+  if (!ctx_->HasDetected() || !ctx_->HasDetectedShape() || ctx_->DetectedInteractive() != shape_) return {};
+  const TopoDS_Shape& s = ctx_->DetectedShape();
+  int f = -1;
+  if (s.ShapeType() == TopAbs_FACE) f = faceMap_.FindIndex(s) - 1;
+  else if (s.ShapeType() == TopAbs_EDGE) {
+    int ei = edgeMap_.FindIndex(s);
+    if (ei > 0 && !edgeMap_(ei).IsEmpty()) f = faceMap_.FindIndex(edgeMap_(ei).First()) - 1;
+  }
+  if (f < 0 || size_t(f) >= result_->faceOwner.size()) return {};
+  return partMap_.value(QString::fromStdString(result_->faceOwner[f]));
+}
+
+void Viewer::setPartHidden(const QString& id, bool on) {
+  if (on) { hiddenParts_.insert(id); transparentParts_.remove(id); }
+  else hiddenParts_.remove(id);
+  if (on && !ctx_.IsNull()) ctx_->ClearSelected(false);  // nothing hidden stays selected
+  restyle();
+}
+
+void Viewer::setPartTransparent(const QString& id, bool on) {
+  if (on) { transparentParts_.insert(id); hiddenParts_.remove(id); }
+  else transparentParts_.remove(id);
+  restyle();
+}
+
+void Viewer::showAllParts() {
+  hiddenParts_.clear();
+  transparentParts_.clear();
+  restyle();
+}
 void Viewer::setEdges(bool on) { edges_ = on; restyle(); }
 
 void Viewer::setSection(bool on) {

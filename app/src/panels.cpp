@@ -67,7 +67,8 @@ enum Role {
   AncestorsRole,  // every row: the header keys above it (hidden when one of them is collapsed)
   FolderRole,     // folder rows: the folder path; PartRole: the part it belongs to
   PartRole,
-  CollapsedRole   // part and folder rows: collapsed
+  CollapsedRole,  // part and folder rows: collapsed
+  HoverPartRole   // part rows: the mouse is over this part in the 3D view
 };
 constexpr int kIndent = 16;
 
@@ -100,6 +101,14 @@ public:
     }
     const bool selected = opt.state & QStyle::State_Selected;
     const bool hover = opt.state & QStyle::State_MouseOver;
+    if (idx.data(HoverPartRole).toBool()) {  // hovered in the 3D view: accent tint and a bar
+      p->setPen(Qt::NoPen);
+      p->setBrush(t.accent);
+      p->setOpacity(0.18);
+      p->drawRoundedRect(r, 8, 8);
+      p->setOpacity(1);
+      p->drawRoundedRect(QRectF(r.left(), r.top() + 6, 3, r.height() - 12), 1.5, 1.5);
+    }
     if (selected || hover) {
       p->setPen(Qt::NoPen);
       p->setBrush(selected ? theme::t().accent : t.text);
@@ -243,6 +252,11 @@ FeatureTree::FeatureTree(QWidget* parent) : QTreeWidget(parent) {
     if (id.isEmpty()) return;
     QString name = it->text(0).trimmed();
     if (name.isEmpty()) return;
+    // Only a real rename: other row data changing must not become an edit.
+    const QString kind = it->data(0, KindRole).toString();
+    const json list = kind == "part" ? lastDoc_.value("parts", json::array()) : kind == "feature" ? lastDoc_.value("features", json::array()) : json::array();
+    for (const auto& x : list)
+      if (QString::fromStdString(x.value("id", "")) == id && QString::fromStdString(x.value("name", x.value("id", ""))) == name) return;
     if (it->data(0, KindRole).toString() == "sheet") { emit renameSheet(id, name); return; }
     if (it->data(0, KindRole).toString() == "part") { emit partAction(id, "rename:" + name); return; }
     emit editOps({{{"op", "set"}, {"id", id.toStdString()}, {"path", "name"}, {"value", name.toStdString()}}}, "Rename");
@@ -305,7 +319,8 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
       it->setText(0, QString::fromStdString(p.value("name", p.value("id", ""))));
       it->setData(0, IdRole, pid);
       it->setData(0, NumRole, ++partNo);
-      it->setData(0, TypeRole, "part");
+      it->setData(0, TypeRole, hiddenParts_.contains(pid) ? "hidden" : transparentParts_.contains(pid) ? "see-through" : "part");
+      if (hiddenParts_.contains(pid)) it->setForeground(0, palette().color(QPalette::Disabled, QPalette::Text));
       it->setData(0, KindRole, "part");
       it->setData(0, HeaderKeyRole, key);
       it->setData(0, CollapsedRole, collapsed_.contains(key));
@@ -422,6 +437,9 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
 // Hides the rows under collapsed parts and folders (the rows stay in the list, so numbering,
 // selection and reordering work as before).
 void FeatureTree::applyCollapse() {
+  // Changing row data fires itemChanged, which would otherwise look like a rename.
+  const bool was = refreshing_;
+  refreshing_ = true;
   for (int i = 0; i < topLevelItemCount(); ++i) {
     QTreeWidgetItem* it = topLevelItem(i);
     QString key = it->data(0, HeaderKeyRole).toString();
@@ -430,6 +448,7 @@ void FeatureTree::applyCollapse() {
     for (const QString& a : it->data(0, AncestorsRole).toStringList()) hide |= collapsed_.contains(a);
     it->setHidden(hide);
   }
+  refreshing_ = was;
 }
 
 void FeatureTree::toggleCollapsed(const QString& key) {
@@ -515,6 +534,11 @@ void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
     return;
   }
   if (it && it->data(0, KindRole).toString() == "part") {
+    const bool hidden = hiddenParts_.contains(id), clear = transparentParts_.contains(id);
+    m.addAction(hidden ? "Show" : "Hide", [this, id, hidden]() { emit partAction(id, hidden ? "show" : "hide"); });
+    m.addAction(clear ? "Make opaque" : "Make transparent", [this, id, clear]() { emit partAction(id, clear ? "opaque" : "transparent"); });
+    if (!hiddenParts_.isEmpty() || !transparentParts_.isEmpty()) m.addAction("Show all parts", [this]() { emit partAction({}, "showall"); });
+    m.addSeparator();
     m.addAction("Move or turn…", [this, id]() { emit partAction(id, "move"); });
     m.addAction("Rename", [this, it]() { editItem(it, 0); });
     m.addAction("New part", [this]() { emit partAction({}, "new"); });
@@ -733,4 +757,36 @@ void ParamsPanel::refresh(const json& doc, BuildPtr build) {
     }
   }
   refreshing_ = false;
+}
+
+// ── Assembly parts: hover from the 3D view, hidden / see-through ──────────────────
+
+
+void FeatureTree::setHoverPart(const QString& id) {
+  // Changing row data fires itemChanged, which would otherwise look like a rename.
+  const bool was = refreshing_;
+  refreshing_ = true;
+  for (int i = 0; i < topLevelItemCount(); ++i) {
+    QTreeWidgetItem* it = topLevelItem(i);
+    if (it->data(0, KindRole).toString() != "part") continue;
+    const bool on = !id.isEmpty() && it->data(0, IdRole).toString() == id;
+    if (it->data(0, HoverPartRole).toBool() != on) it->setData(0, HoverPartRole, on);
+  }
+  refreshing_ = was;
+}
+
+void FeatureTree::setPartStates(const QSet<QString>& hidden, const QSet<QString>& transparent) {
+  // Changing row data fires itemChanged, which would otherwise look like a rename.
+  const bool was = refreshing_;
+  refreshing_ = true;
+  hiddenParts_ = hidden;
+  transparentParts_ = transparent;
+  for (int i = 0; i < topLevelItemCount(); ++i) {
+    QTreeWidgetItem* it = topLevelItem(i);
+    if (it->data(0, KindRole).toString() != "part") continue;
+    const QString pid = it->data(0, IdRole).toString();
+    it->setData(0, TypeRole, hidden.contains(pid) ? "hidden" : transparent.contains(pid) ? "see-through" : "part");
+    it->setForeground(0, hidden.contains(pid) ? palette().color(QPalette::Disabled, QPalette::Text) : QBrush());
+  }
+  refreshing_ = was;
 }

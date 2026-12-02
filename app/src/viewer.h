@@ -7,7 +7,9 @@
 
 #include <QWidget>
 #include <QImage>
+#include <QHash>
 #include <QMap>
+#include <QSet>
 #include <QTimer>
 
 #include <AIS_ColoredShape.hxx>
@@ -59,6 +61,15 @@ public:
   // Briefly color faces: added (green) / modified (blue); `removedFrom` shows the old body in red.
   void flashChanges(const QStringList& added, const QStringList& modified, BuildPtr removedFrom);
   void setDark(bool dark);
+  // Assembly parts: which part each feature builds (set on every rebuild), the part under a
+  // point, and hiding / see-through per part (view only, not saved).
+  void setPartMap(const QHash<QString, QString>& featureToPart);
+  QString partAt(const QPointF& p);
+  void setPartHidden(const QString& id, bool on);
+  void setPartTransparent(const QString& id, bool on);
+  void showAllParts();
+  const QSet<QString>& hiddenParts() const { return hiddenParts_; }
+  const QSet<QString>& transparentParts() const { return transparentParts_; }
   // Renders the 3D view offscreen (works even when the window is covered).
   QImage grabView(int width, int height);
 
@@ -82,6 +93,8 @@ public:
 signals:
   void picked(const QList<Pick>& picks);
   void bodyRequested(const QString& featureId);  // double-click on a face of this feature
+  void hoverPartChanged(const QString& partId);  // the part under the mouse ("" = none)
+  void partMenuRequested(const QString& partId, const QPoint& globalPos);  // right-click without dragging
   void markClicked(int uid);
   void hintChanged(const QString& hint);
 
@@ -93,6 +106,7 @@ protected:
   void mouseReleaseEvent(QMouseEvent*) override;
   void mouseMoveEvent(QMouseEvent*) override;
   void mouseDoubleClickEvent(QMouseEvent*) override;
+  void leaveEvent(QEvent*) override;
   void wheelEvent(QWheelEvent*) override;
   void keyPressEvent(QKeyEvent*) override;
   void handleViewRedraw(const Handle(AIS_InteractiveContext)& ctx, const Handle(V3d_View)& view) override;
@@ -159,6 +173,12 @@ private:
   QPointF dragFrom_;
   QPointF leftFrom_;      // where the left button went down (select tool: a click selects)
   bool leftDown_ = false;
+  QPointF rightFrom_;     // right button: a click (no drag) opens the part menu
+  bool rightDown_ = false;
+  QHash<QString, QString> partMap_;               // feature id -> part id
+  QSet<QString> hiddenParts_, transparentParts_;
+  QSet<int> hiddenFaces_;                         // faces of hidden parts (not pickable)
+  QString hoverPart_;
   QVector<Mark> recalled_;
   QTimer pulseTimer_;
 };
