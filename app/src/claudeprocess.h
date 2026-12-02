@@ -1,12 +1,17 @@
 // A Claude Code session started by the app.
 //
 // Runs `claude -p` with stream-json in and out, using the user's own Claude login (no API
-// key). Its only tools are the app's CAD tools (the relay's MCP endpoint); Claude Code's
-// own tools (shell, files, web) are switched off. It is an ordinary saved Claude Code
+// key). It has everything a terminal session has (shell, files, git, web, the user's MCP
+// servers and CLAUDE.md) plus the app's CAD tools (the relay's MCP endpoint). Tools that
+// need permission ask in the chat (Allow / Deny cards) unless auto-approve is on, and
+// whatever the user already allows in their Claude Code settings runs without asking.
+// It is an ordinary saved Claude Code
 // session, so `claude --resume <id>` opens the same conversation in a terminal.
 #pragma once
 
 #include <QJsonObject>
+#include <QMap>
+#include <QSet>
 #include <QObject>
 #include <QImage>
 #include <QProcess>
@@ -40,6 +45,12 @@ public:
   void interrupt();
   void close();
 
+  // Permission: auto-approve answers every request with allow (no cards). always: also
+  // allow this tool without asking for the rest of the chat.
+  bool autoApprove() const { return autoApprove_; }
+  void setAutoApprove(bool on) { autoApprove_ = on; }
+  void answerPermission(const QString& requestId, bool allow, bool always = false);
+
   static QString findClaude();
   // The environment for Claude Code, minus any host session's private wiring.
   static QProcessEnvironment cleanEnvironment();
@@ -53,6 +64,9 @@ signals:
   void busyChanged(bool busy);
   void error(const QString& message);
   void startedChanged();
+  // Claude wants to use a tool that needs the user's OK; answer with answerPermission().
+  void permissionRequest(const QString& requestId, const QString& tool, const QJsonObject& input);
+  void permissionsDropped();  // the turn ended: open requests are moot
 
 private:
   bool start();
@@ -67,6 +81,9 @@ private:
   QByteArray buf_;
   QString stderr_;
   bool busy_ = false, closing_ = false;
+  bool autoApprove_ = false;
+  QSet<QString> alwaysAllow_;                 // tools allowed for the rest of this chat
+  QMap<QString, QPair<QString, QJsonObject>> pending_;  // request id -> tool, input
 };
 
 // Signs in to Claude Code without a terminal: runs `claude auth login`, which opens the
