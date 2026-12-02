@@ -153,5 +153,6 @@ private:
   Updater* updater_ = nullptr;
   QPushButton* updatePill_ = nullptr;
   bool restartWhenIdle_ = false;  // the user clicked Restart while Claude was working
+  bool checkingSteps_ = false;   // a STEP file is being tested in the helper (screenshot runs wait)
   bool updating_ = false;         // quitting for an update: no save prompt, keep the autosave
 };
