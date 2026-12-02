@@ -1,0 +1,102 @@
+# Builds CAD Markup and publishes it with Velopack, so installed apps update themselves.
+#   dev:    every merge to main -> pre-release v<version>-dev.<run>, for the app's dev channel
+#   stable: run this workflow by hand with channel=stable -> release v<version> (bump the
+#           version in app/CMakeLists.txt first)
+# The app checks GitHub Releases for its channel (app/src/updater.cpp) and downloads deltas.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths: ['app/**', 'engine/**', '.github/workflows/release.yml']
+  pull_request:   # a dry run (build and pack, no upload) when a PR changes the release setup
+    paths: ['.github/workflows/release.yml', 'app/release.sh', 'app/deploy.sh']
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: dev or stable
+        default: dev
+        type: choice
+        options: [dev, stable]
+      publish:
+        description: Upload to GitHub Releases (off = build and pack only, to test the workflow)
+        default: true
+        type: boolean
+
+permissions:
+  contents: write   # create releases
+
+concurrency:
+  group: release-${{ github.event.inputs.channel || 'dev' }}
+  cancel-in-progress: false   # every release builds on the previous one (deltas)
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      CHANNEL: ${{ github.event.inputs.channel || 'dev' }}
+      PUBLISH: ${{ github.event_name == 'push' || github.event.inputs.publish == 'true' }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # tags and merge history for the release notes
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          release: false  # the runner's own MSYS2 in C:\msys64, where the scripts expect it
+          update: false
+          path-type: inherit   # dotnet and git from Windows
+          install: >-
+            unzip
+            mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-opencascade mingw-w64-ucrt-x86_64-nlohmann-json mingw-w64-ucrt-x86_64-doctest
+            mingw-w64-ucrt-x86_64-qt6-base mingw-w64-ucrt-x86_64-qt6-httpserver mingw-w64-ucrt-x86_64-qt6-tools
+            mingw-w64-ucrt-x86_64-qt6-svg
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Install vpk
+        shell: pwsh
+        run: dotnet tool install -g vpk --version 1.2.161
+
+      - name: Version and release notes
+        shell: msys2 {0}
+        run: |
+          base=$(sed -n 's/^project(cadmarkup_app VERSION \([0-9.]*\).*/\1/p' app/CMakeLists.txt)
+          # Notes: the titles of the pull requests merged since the last release on this channel.
+          if [ "$CHANNEL" = dev ]; then
+            version="$base-dev.${{ github.run_number }}"
+            prev=$(git tag --list 'v*-dev.*' --sort=-creatordate | head -1)
+          else
+            version="$base"
+            prev=$(git tag --list 'v*' --sort=-creatordate | grep -v -- - | head -1 || true)
+          fi
+          range=${prev:+$prev..}HEAD
+          git log $range --merges --first-parent --format='- %b' | grep -v '^- $' | head -40 > notes.md || true
+          [ -s notes.md ] || git log -1 --format='- %s' > notes.md
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "Release $version ($CHANNEL), since ${prev:-the start}:"; cat notes.md
+
+      - name: Build, pack and publish
+        shell: msys2 {0}
+        env:
+          DEPLOY_ARGS: --no-check
+        run: |
+          export VPK="$(cygpath -u "$USERPROFILE")/.dotnet/tools/vpk.exe"
+          export NOTES="$PWD/notes.md" GITHUB_SHA="${{ github.sha }}"
+          if [ "$PUBLISH" = true ]; then bash app/release.sh "$VERSION" "$CHANNEL" --publish
+          else bash app/release.sh "$VERSION" "$CHANNEL"; fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cadmarkup-${{ env.VERSION }}
+          path: |
+            app/releases/${{ env.CHANNEL }}/*Setup.exe
+            app/releases/${{ env.CHANNEL }}/releases.*.json
+          if-no-files-found: ignore
