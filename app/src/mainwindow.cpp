@@ -43,6 +43,7 @@
 
 #include "chatpanel.h"
 #include "docops.h"
+#include "kicad.h"
 #include "stepcheck.h"
 #include "markup.h"
 #include "panels.h"
@@ -74,7 +75,21 @@ QFrame* vline(QWidget* parent) {
 
 bool isModelFile(const QString& path) {
   QString p = path.toLower();
-  return p.endsWith(".step") || p.endsWith(".stp") || p.endsWith(".stl");
+  return p.endsWith(".step") || p.endsWith(".stp") || p.endsWith(".stl") || p.endsWith(".kicad_pcb");
+}
+
+// "MainBoard" -> "mainboard": a part id from a name, unique among `parts`.
+std::string partIdFor(const QString& name, const json& parts) {
+  std::string base;
+  for (QChar c : name.toLower()) base += (c.isLetterOrNumber() && c.unicode() < 128) ? char(c.unicode()) : '_';
+  if (base.empty() || !std::isalpha((unsigned char)base[0])) base = "board_" + base;
+  auto used = [&](const std::string& id) {
+    for (const auto& p : parts) if (p.value("id", "") == id) return true;
+    return false;
+  };
+  std::string id = base;
+  for (int i = 2; used(id); ++i) id = base + "_" + std::to_string(i);
+  return id;
 }
 }  // namespace
 
@@ -880,7 +895,7 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
   waited->start();
   auto whenLoaded = std::make_shared<std::function<void(std::function<void()>)>>();
   *whenLoaded = [this, waited, whenLoaded](std::function<void()> then) {
-    if ((checkingSteps_ || model_->busy()) && waited->elapsed() < 10 * 60 * 1000)
+    if ((checkingSteps_ || boardImports_ > 0 || model_->busy()) && waited->elapsed() < 10 * 60 * 1000)
       QTimer::singleShot(250, this, [whenLoaded, then]() { (*whenLoaded)(then); });
     else
       then();
@@ -1105,7 +1120,7 @@ void MainWindow::startPlate() {
 void MainWindow::open() {
   if (!maybeSave()) return;
   QString path = QFileDialog::getOpenFileName(this, "Open", QSettings().value("lastDir").toString(),
-                                              "CAD Markup parts (*.cad.json *.json);;Models to import (*.step *.stp *.stl)");
+                                              "CAD Markup parts (*.cad.json *.json);;Models to import (*.step *.stp *.stl *.kicad_pcb)");
   if (path.isEmpty()) return;
   if (isModelFile(path)) importPath(path);
   else openFile(path);
@@ -1139,13 +1154,18 @@ bool MainWindow::openFile(const QString& path) {
 
 void MainWindow::importModel() {
   QString path = QFileDialog::getOpenFileName(this, "Import a model", QSettings().value("lastDir").toString(),
-                                              "Models (*.step *.stp *.stl);;STEP, to build on (*.step *.stp);;STL mesh, to mark up (*.stl)");
+                                              "Models (*.step *.stp *.stl *.kicad_pcb);;STEP, to build on (*.step *.stp);;KiCad board, as a new part (*.kicad_pcb);;"
+                                              "STL mesh, to mark up (*.stl)");
   if (!path.isEmpty()) importPath(path);
 }
 
 // STEP becomes an "import" feature (the start of the solid, editable further); STL is a
 // reference mesh (shown for markup only).
 bool MainWindow::importPath(const QString& path) {
+  if (kicad::isBoard(path)) {
+    importBoard(path);
+    return true;  // goes on in the background
+  }
   QFileInfo fi(path);
   QSettings().setValue("lastDir", fi.absolutePath());
   const json& doc = model_->doc();
@@ -1174,6 +1194,54 @@ bool MainWindow::importPath(const QString& path) {
   updateTitle();
   QTimer::singleShot(400, viewer_, &Viewer::fit);
   return true;
+}
+
+void MainWindow::importBoard(const QString& board, std::function<void(QString)> done) {
+  const QFileInfo fi(board);
+  const QString name = fi.completeBaseName();
+  QSettings().setValue("lastDir", fi.absolutePath());
+  auto fail = [this, done](const QString& err) {
+    --boardImports_;
+    status_->setText({});
+    if (done) done(err);
+    else warnLater("KiCad board", err);
+  };
+  ++boardImports_;
+  status_->setText("Exporting " + name + " from KiCad…");
+  kicad::exportStep(board, this, [=](kicad::Export ex) {
+    if (!ex.error.isEmpty()) return fail(ex.error);
+    status_->setText("Loading " + name + "…");
+    // Loaded in the helper first (a crash there doesn't take the app down); its report gives
+    // the board's size, to place it beside what is there.
+    stepcheck::checkLater(ex.step, this, [=](QString bad, json report) {
+      if (!bad.isEmpty()) return fail(bad);
+      const json& doc = model_->doc();
+      json parts = doc.contains("parts") && doc["parts"].is_array() ? doc["parts"] : json::array();
+      if (parts.empty() && !doc.value("features", json::array()).empty())
+        parts.push_back({{"id", "part1"}, {"name", "Part 1"}});  // what was there becomes the first part
+      json part = {{"id", partIdFor(name, parts)}, {"name", name.toStdString()}};
+      BuildPtr last = model_->last();
+      if (last && last->body && report.contains("bbox")) {
+        const json& bb = report["bbox"];
+        double gap = 10;
+        double x = last->bbox[1].x + gap - bb["min"][0].get<double>();
+        double y = last->bbox[0].y - bb["min"][1].get<double>();
+        part["at"] = {std::round(x * 10) / 10, std::round(y * 10) / 10, 0};
+      }
+      parts.push_back(part);
+      json feature = {{"type", "import"}, {"name", name.toStdString()}, {"part", part["id"]},
+                      {"file", QDir::fromNativeSeparators(ex.step).toStdString()},
+                      {"source", QDir::fromNativeSeparators(fi.absoluteFilePath()).toStdString()}};
+      QString err = edit({{{"op", "parts"}, {"value", parts}}, {{"op", "insert"}, {"feature", feature}}}, "Import " + fi.fileName());
+      if (!err.isEmpty()) return fail(err);
+      --boardImports_;
+      status_->setText("Imported " + name + (ex.reused ? " (unchanged since the last export)" : ""));
+      if (model_->path().isEmpty() && windowFilePath().isEmpty()) setWindowFilePath(board);
+      updateTitle();
+      QTimer::singleShot(400, viewer_, &Viewer::fit);
+      if (done) done({});
+    });
+  });
 }
 
 bool MainWindow::save() { return model_->path().isEmpty() ? saveAs() : saveTo(model_->path()); }

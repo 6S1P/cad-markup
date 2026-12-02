@@ -34,6 +34,10 @@ public:
   bool saveTo(const QString& path);
   // Why STEP imports were refused or suppressed by the last open / import (empty: none).
   QStringList importWarnings() const { return importWarnings_; }
+  // Imports a KiCad board (.kicad_pcb) as a new assembly part, in the background: KiCad exports
+  // it to STEP (cached), the STEP is checked, then the part is added. `done` gets "" or why not
+  // (without `done`, a problem is shown in a message box).
+  void importBoard(const QString& board, std::function<void(QString)> done = {});
   // Where models saved by name live (Documents/CAD Markup; CAD_MARKUP_LIBRARY overrides).
   static QString libraryDir();
   void checkRecovery();
@@ -153,6 +157,7 @@ private:
   Updater* updater_ = nullptr;
   QPushButton* updatePill_ = nullptr;
   bool restartWhenIdle_ = false;  // the user clicked Restart while Claude was working
+  int boardImports_ = 0;          // KiCad boards being exported / checked (screenshot runs wait)
   bool checkingSteps_ = false;   // a STEP file is being tested in the helper (screenshot runs wait)
   bool updating_ = false;         // quitting for an update: no save prompt, keep the autosave
 };

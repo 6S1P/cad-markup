@@ -6,3 +6,5 @@ data/
 # local agent settings and worktrees
 .claude/settings.local.json
 .claude/worktrees/
+# KiCad writes local view settings next to a board it opens (the test board)
+*.kicad_prl
