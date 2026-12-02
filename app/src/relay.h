@@ -55,6 +55,8 @@ public:
 
   // Runs a CAD tool for a session. Result: {"text": "...", "isError": bool}.
   QFuture<cad::json> callTool(const QString& sessionId, const QString& name, const cad::json& args);
+  // cad_edit whose imports name KiCad boards: exports them, then runs the edit with their STEPs.
+  QFuture<cad::json> exportBoards(const QString& sessionId, const QStringList& boards, const cad::json& args);
   static cad::json toolList();
   QString summary() const;   // compact model summary for the AI
   static QString playbook();

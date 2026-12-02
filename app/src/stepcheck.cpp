@@ -31,32 +31,110 @@ bool isStep(const QString& file) {
   return re.match(file).hasMatch();
 }
 
+QString cacheKey(const QFileInfo& fi) {
+  return fi.absoluteFilePath() + "|" + QString::number(fi.size()) + "|" + QString::number(fi.lastModified().toMSecsSinceEpoch());
+}
+
+struct Result {
+  QString error;
+  nlohmann::json report;
+};
+QHash<QString, Result>& cache() {
+  static QHash<QString, Result> c;
+  return c;
+}
+
+// Writes the one-import document the helper loads. Returns its path ("" if it can't).
+QString writeCheckDoc(const QTemporaryDir& tmp, const QFileInfo& fi) {
+  nlohmann::ordered_json doc = {{"version", 1}, {"units", "mm"}, {"parameters", nlohmann::ordered_json::object()},
+                                {"features", {{{"id", "check"}, {"type", "import"}, {"name", "check"},
+                                               {"file", QDir::fromNativeSeparators(fi.absoluteFilePath()).toStdString()}}}}};
+  QString docPath = tmp.filePath("check.cad.json");
+  QFile f(docPath);
+  if (!f.open(QIODevice::WriteOnly)) return {};
+  f.write(QByteArray::fromStdString(doc.dump()));
+  return docPath;
+}
+
+// What the finished (or timed-out) helper means.
+Result interpret(QProcess& proc, bool timedOut, const QString& name) {
+  Result r;
+  if (timedOut) {
+    r.error = QString("%1 was not imported: loading it took more than %2 minutes, so it would freeze the app. "
+                      "Import smaller files (e.g. one STEP per part) instead.").arg(name).arg(kTimeoutMs / 60000);
+  } else if (proc.exitStatus() == QProcess::CrashExit || proc.exitCode() > 2 || proc.exitCode() < 0) {
+    // 0 = fine, 1 = a feature failed, 2 = unusable file: the engine reports those normally.
+    r.error = QString("%1 was not imported: it crashes the CAD kernel (OpenCascade) while loading, which would close "
+                      "the app. Import smaller files instead (e.g. one STEP per part), or re-export it.").arg(name);
+  } else {
+    QByteArray out = proc.readAll();  // the JSON report (OpenCascade may print lines around it)
+    int a = out.indexOf('{'), b = out.lastIndexOf('}');
+    if (a >= 0 && b > a) r.report = nlohmann::json::parse(out.mid(a, b - a + 1).toStdString(), nullptr, false);
+    if (r.report.is_discarded()) r.report = nlohmann::json();
+  }
+  return r;
+}
+
 }  // namespace
+
+void checkLater(const QString& file, QObject* ctx, std::function<void(QString, nlohmann::json)> done) {
+  QFileInfo fi(file);
+  QString helper = helperPath();
+  if (!isStep(file) || !fi.exists() || helper.isEmpty()) {
+    QTimer::singleShot(0, ctx, [done]() { done({}, {}); });
+    return;
+  }
+  const QString key = cacheKey(fi);
+  if (cache().contains(key)) {
+    Result r = cache().value(key);
+    QTimer::singleShot(0, ctx, [done, r]() { done(r.error, r.report); });
+    return;
+  }
+  auto tmp = std::make_shared<QTemporaryDir>();
+  QString docPath = tmp->isValid() ? writeCheckDoc(*tmp, fi) : QString();
+  if (docPath.isEmpty()) {
+    QTimer::singleShot(0, ctx, [done]() { done({}, {}); });
+    return;
+  }
+  auto* proc = new QProcess(ctx);
+  auto* timer = new QTimer(proc);
+  timer->setSingleShot(true);
+  proc->setProcessChannelMode(QProcess::SeparateChannels);
+  auto finish = [proc, timer, tmp, done, key, name = fi.fileName()](bool timedOut) {
+    if (proc->property("handled").toBool()) return;
+    proc->setProperty("handled", true);
+    timer->stop();
+    if (timedOut) { proc->kill(); proc->waitForFinished(3000); }
+    Result r = interpret(*proc, timedOut, name);
+    cache().insert(key, r);
+    proc->deleteLater();
+    done(r.error, r.report);
+  };
+  QObject::connect(proc, &QProcess::finished, ctx, [finish]() { finish(false); });
+  QObject::connect(proc, &QProcess::errorOccurred, ctx, [finish, proc](QProcess::ProcessError e) {
+    if (e == QProcess::FailedToStart) { proc->setProperty("handled", true); proc->deleteLater(); }
+  });
+  QObject::connect(timer, &QTimer::timeout, ctx, [finish]() { finish(true); });
+  proc->start(helper, {docPath, "--mesh", tmp->filePath("mesh.json")});  // meshing can crash too
+  timer->start(kTimeoutMs);
+}
 
 QString check(const QString& file) {
   if (!isStep(file)) return {};
   QFileInfo fi(file);
   if (!fi.exists()) return {};  // the engine reports a missing file as a normal feature error
-  static QHash<QString, QString> cache;
-  const QString key = fi.absoluteFilePath() + "|" + QString::number(fi.size()) + "|" + QString::number(fi.lastModified().toMSecsSinceEpoch());
-  if (cache.contains(key)) return cache.value(key);
+  const QString key = cacheKey(fi);
+  if (cache().contains(key)) return cache().value(key).error;
 
   QString helper = helperPath();
   if (helper.isEmpty()) return {};  // can't check: load it as before
   QTemporaryDir tmp;
   if (!tmp.isValid()) return {};
-  nlohmann::ordered_json doc = {{"version", 1}, {"units", "mm"}, {"parameters", nlohmann::ordered_json::object()},
-                                {"features", {{{"id", "check"}, {"type", "import"}, {"name", "check"},
-                                               {"file", QDir::fromNativeSeparators(fi.absoluteFilePath()).toStdString()}}}}};
-  QString docPath = tmp.filePath("check.cad.json");
-  {
-    QFile f(docPath);
-    if (!f.open(QIODevice::WriteOnly)) return {};
-    f.write(QByteArray::fromStdString(doc.dump()));
-  }
+  QString docPath = writeCheckDoc(tmp, fi);
+  if (docPath.isEmpty()) return {};
 
   QProcess proc;
-  proc.setProcessChannelMode(QProcess::MergedChannels);
+  proc.setProcessChannelMode(QProcess::SeparateChannels);
   QEventLoop loop;
   QTimer timer;
   timer.setSingleShot(true);
@@ -68,20 +146,14 @@ QString check(const QString& file) {
   timer.start(kTimeoutMs);
   loop.exec(QEventLoop::ExcludeUserInputEvents);  // keep painting; no clicks meanwhile
 
-  QString name = fi.fileName();
-  QString result;
-  if (proc.state() != QProcess::NotRunning) {
+  const bool timedOut = proc.state() != QProcess::NotRunning;
+  if (timedOut) {
     proc.kill();
     proc.waitForFinished(3000);
-    result = QString("%1 was not imported: loading it took more than %2 minutes, so it would freeze the app. "
-                     "Import smaller files (e.g. one STEP per part) instead.").arg(name).arg(kTimeoutMs / 60000);
-  } else if (proc.exitStatus() == QProcess::CrashExit || proc.exitCode() > 2 || proc.exitCode() < 0) {
-    // 0 = fine, 1 = a feature failed, 2 = unusable file: the engine reports those normally.
-    result = QString("%1 was not imported: it crashes the CAD kernel (OpenCascade) while loading, which would close "
-                     "the app. Import smaller files instead (e.g. one STEP per part), or re-export it.").arg(name);
   }
-  cache.insert(key, result);
-  return result;
+  Result r = interpret(proc, timedOut, fi.fileName());
+  cache().insert(key, r);
+  return r.error;
 }
 
 QStringList guardDocument(nlohmann::ordered_json& doc) {

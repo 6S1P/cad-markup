@@ -102,8 +102,10 @@ Marks arrive with a number, an intent (change / add / remove / note), the user's
 `.trim();
 
 const mcp = new McpServer({ name: 'cad-markup', version: '0.2.0' }, { instructions: INSTRUCTIONS });
-const cadTool = (name, title, description, inputSchema) =>
-  mcp.registerTool(name, { title, description, inputSchema }, async (args) => toMcp(await desktop(name, args)));
+// timeoutMs: how long the app may take. Opening or editing in a KiCad board waits for KiCad's
+// export and a large rebuild, which can take minutes the first time.
+const cadTool = (name, title, description, inputSchema, timeoutMs) =>
+  mcp.registerTool(name, { title, description, inputSchema }, async (args) => toMcp(await desktop(name, args, timeoutMs)));
 
 mcp.registerTool('cad_listen', {
   title: 'Listen to the CAD Markup desktop app',
@@ -127,10 +129,10 @@ cadTool('cad_read', 'Read the CAD model', 'Read the model open in the desktop ap
   { what: z.enum(['summary', 'document', 'feature', 'playbook', 'saved']).optional(), id: z.string().optional() });
 cadTool('cad_save', 'Save the model by name', 'Save the model open in the app under a name when the user asks (saving again under the same name updates it). Any later chat finds it with cad_read what=saved and opens it with cad_open.',
   { name: z.string().min(1), note: z.string().optional().describe('what it is and where it came from (repo, script, version)') });
-cadTool('cad_open', 'Open a saved model', 'Open a saved model by name (a unique part of the name is enough), or a .cad.json / .step / .stl by path (STEP/STL are imported into the open model). Refuses if the open model has unsaved changes, unless discard=true.',
-  { name: z.string().optional(), path: z.string().optional(), discard: z.boolean().optional() });
-cadTool('cad_edit', 'Edit the CAD model', 'Change the model with document operations (all or nothing, on the app\'s undo stack, rebuilt right away; returns errors to fix). Ops: {op:"set",id,path,value} (path like "r" or "entities.0.width"; value null removes), {op:"insert",feature:{...},after}, {op:"delete",id}, {op:"move",id,after}, {op:"param",name,value}, {op:"rollback",id}.',
-  { ops: z.array(z.record(z.string(), z.any())).min(1), summary: z.string().optional().describe('Short label for the undo history') });
+cadTool('cad_open', 'Open a saved model', 'Open a saved model by name (a unique part of the name is enough), or a .cad.json / .step / .stl / .kicad_pcb by path (STEP/STL are imported into the open model; a KiCad board becomes a new part named after it, in KiCad colors with tracks, pads and silkscreen). Refuses if the open model has unsaved changes, unless discard=true.',
+  { name: z.string().optional(), path: z.string().optional(), discard: z.boolean().optional() }, 15 * 60_000);
+cadTool('cad_edit', 'Edit the CAD model', 'Change the model with document operations (all or nothing, on the app\'s undo stack, rebuilt right away; returns errors to fix). Ops: {op:"set",id,path,value} (path like "r" or "entities.0.width"; value null removes), {op:"insert",feature:{...},after}, {op:"delete",id}, {op:"move",id,after}, {op:"param",name,value}, {op:"rollback",id}. The file of an import feature may be a KiCad board (.kicad_pcb): KiCad exports it to STEP first.',
+  { ops: z.array(z.record(z.string(), z.any())).min(1), summary: z.string().optional().describe('Short label for the undo history') }, 15 * 60_000);
 cadTool('cad_select', 'Test a selector', 'List the faces or edges a selector matches on the current model and highlight them in the app.',
   { selector: z.any().describe('selector object or array of them'), kind: z.enum(['faces', 'edges']) });
 cadTool('cad_view', 'See the 3D view', 'An image of the 3D view (what the user sees, or a standard view).',

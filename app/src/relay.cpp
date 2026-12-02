@@ -16,6 +16,8 @@
 
 #include "mainwindow.h"
 #include "selectors.h"
+#include "kicad.h"
+#include <QHttpServerConfiguration>
 #include "stepcheck.h"
 #include "viewer.h"
 
@@ -129,6 +131,11 @@ bool Relay::start() {
   for (int p = 4330; p < 4340; ++p) {
     if (tcp_->listen(QHostAddress::LocalHost, quint16(p))) { port_ = p; break; }
   }
+  // A tool call can take minutes (a KiCad board exports and loads in the background); Qt closes
+  // a connection that sends nothing for 15 s by default, which dropped those replies.
+  QHttpServerConfiguration config;
+  config.setKeepAliveTimeout(std::chrono::hours(1));
+  http_.setConfiguration(config);
   if (!port_ || !http_.bind(tcp_)) return false;
 
   json info = {{"app", "cad-markup-desktop"}, {"port", port_}, {"token", token_.toStdString()}, {"pid", QCoreApplication::applicationPid()},
@@ -253,7 +260,7 @@ json Relay::toolList() {
  },
  {
   "name": "cad_edit",
-  "description": "Change the model with document operations; they are applied together (all or nothing), go on the app's undo stack as part of this turn, and the model is rebuilt. Returns the rebuild report: fix any error it shows before you reply. Ops:\n{\"op\":\"set\",\"id\":\"f3\",\"path\":\"r\",\"value\":3} (nested path like entities.0.width; value null removes; name and suppressed are paths too)\n{\"op\":\"insert\",\"feature\":{...},\"after\":\"f5\"} (after null = first, omitted = last)\n{\"op\":\"delete\",\"id\":\"f7\"}  {\"op\":\"move\",\"id\":\"f7\",\"after\":\"f2\"}\n{\"op\":\"param\",\"name\":\"w\",\"value\":60} (value null deletes)  {\"op\":\"rollback\",\"id\":null}",
+  "description": "Change the model with document operations; they are applied together (all or nothing), go on the app's undo stack as part of this turn, and the model is rebuilt. Returns the rebuild report: fix any error it shows before you reply. Ops:\n{\"op\":\"set\",\"id\":\"f3\",\"path\":\"r\",\"value\":3} (nested path like entities.0.width; value null removes; name and suppressed are paths too)\n{\"op\":\"insert\",\"feature\":{...},\"after\":\"f5\"} (after null = first, omitted = last)\n{\"op\":\"delete\",\"id\":\"f7\"}  {\"op\":\"move\",\"id\":\"f7\",\"after\":\"f2\"}\n{\"op\":\"param\",\"name\":\"w\",\"value\":60} (value null deletes)  {\"op\":\"rollback\",\"id\":null}\nAn import feature's file may be a KiCad board (.kicad_pcb): KiCad exports it to STEP (colors, tracks, pads, silkscreen) and the feature keeps the board as \"source\". To add a board as its own part, cad_open its path instead.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -312,7 +319,7 @@ json Relay::toolList() {
  },
  {
   "name": "cad_open",
-  "description": "Open a saved model in the app by name (from cad_read what=saved; a unique part of the name is enough), or any .cad.json / .step / .stl by path (a STEP or STL is imported into the model open now). Refuses if the open model has unsaved changes, unless discard=true.",
+  "description": "Open a saved model in the app by name (from cad_read what=saved; a unique part of the name is enough), or any .cad.json / .step / .stl / .kicad_pcb by path (a STEP or STL is imported into the model open now; a KiCad board becomes a new part named after it, in KiCad's colors, with tracks, pads and silkscreen). Refuses if the open model has unsaved changes, unless discard=true.",
   "inputSchema": {"type": "object", "properties": {
    "name": {"type": "string"}, "path": {"type": "string"}, "discard": {"type": "boolean"}}}
  },
@@ -500,6 +507,57 @@ void Relay::deliver(const QString& sessionId, const json& message) {
   }
 }
 
+// cad_edit with KiCad boards: exports them one after the other, then applies the edit with
+// each board's STEP as the import's file and the board as its "source".
+QFuture<json> Relay::exportBoards(const QString& sid, const QStringList& boards, const json& args) {
+  auto p = std::make_shared<QPromise<json>>();
+  p->start();
+  auto steps = std::make_shared<QHash<QString, QString>>();
+  auto next = std::make_shared<std::function<void(int)>>();
+  *next = [this, sid, boards, args, p, steps, next](int i) {
+    if (i == boards.size()) {
+      json a = args;
+      for (json& op : a["ops"]) {
+        std::string kind = op.value("op", "");
+        if (kind == "insert" && op.contains("feature") && steps->contains(s(op["feature"].value("file", "")))) {
+          QString board = s(op["feature"]["file"].get<std::string>());
+          op["feature"]["file"] = QDir::fromNativeSeparators(steps->value(board)).toStdString();
+          op["feature"]["source"] = QDir::fromNativeSeparators(QFileInfo(board).absoluteFilePath()).toStdString();
+        }
+      }
+      std::vector<json> extra;
+      for (json& op : a["ops"]) {
+        if (op.value("op", "") == "set" && op.value("path", "") == "file" && op["value"].is_string() &&
+            steps->contains(s(op["value"].get<std::string>()))) {
+          QString board = s(op["value"].get<std::string>());
+          op["value"] = QDir::fromNativeSeparators(steps->value(board)).toStdString();
+          extra.push_back({{"op", "set"}, {"id", op.value("id", "")}, {"path", "source"},
+                           {"value", QDir::fromNativeSeparators(QFileInfo(board).absoluteFilePath()).toStdString()}});
+        }
+      }
+      for (json& e : extra) a["ops"].push_back(e);
+      callTool(sid, "cad_edit", a).then(this, [p](const json& r) { p->addResult(r); p->finish(); });
+      QTimer::singleShot(0, this, [next]() { *next = nullptr; });  // ends the self-reference, after this call
+      return;
+    }
+    const QString board = boards[i];
+    emit step(sid, "Exporting " + QFileInfo(board).fileName() + " from KiCad…", false);
+    kicad::exportStep(board, this, [this, sid, board, i, p, steps, next](kicad::Export e) {
+      if (!e.error.isEmpty()) {
+        emit step(sid, "Board not exported", true);
+        p->addResult(done("Not applied (nothing changed): " + e.error, true));
+        p->finish();
+        QTimer::singleShot(0, this, [next]() { *next = nullptr; });  // ends the self-reference, after this call
+        return;
+      }
+      steps->insert(board, e.step);
+      (*next)(i + 1);
+    });
+  };
+  (*next)(0);
+  return p->future();
+}
+
 QFuture<json> Relay::callTool(const QString& sid, const QString& name, const json& args) {
   RelaySession& sess = touch(sid, {});
   AppModel* model = win_->model();
@@ -549,6 +607,20 @@ QFuture<json> Relay::callTool(const QString& sid, const QString& name, const jso
     if (name == "cad_edit") {
       if (!args.contains("ops") || !args["ops"].is_array()) return ready(done("cad_edit needs \"ops\": an array of operations.", true));
       std::vector<json> ops(args["ops"].begin(), args["ops"].end());
+      // KiCad boards in import features: export them first (in the background), then run the
+      // same edit with each board's STEP file and the board kept as "source".
+      QStringList boards;
+      for (const json& op : ops) {
+        std::string kind = op.value("op", "");
+        if (kind == "insert" && op.contains("feature") && op["feature"].value("type", "") == "import" &&
+            kicad::isBoard(s(op["feature"].value("file", ""))))
+          boards << s(op["feature"].value("file", ""));
+        if (kind == "set" && op.value("path", "") == "file" && op.contains("value") && op["value"].is_string() &&
+            kicad::isBoard(s(op["value"].get<std::string>())))
+          boards << s(op["value"].get<std::string>());
+      }
+      boards.removeDuplicates();
+      if (!boards.isEmpty()) return exportBoards(sid, boards, args);
       // STEP files this edit would load (a new import, a new file, or an import turned back on):
       // test them in a helper process first, since one that crashes the kernel closes the app.
       QStringList files;
@@ -676,6 +748,25 @@ QFuture<json> Relay::callTool(const QString& sid, const QString& name, const jso
       if (path.isEmpty()) path = findSaved(s(args.value("name", "")), &err);
       if (path.isEmpty()) return ready(done(err.isEmpty() ? "Give a name or a path." : err, true));
       if (!QFileInfo::exists(path)) return ready(done("No file " + path, true));
+      if (kicad::isBoard(path)) {
+        emit step(sid, "Exporting " + QFileInfo(path).fileName() + " from KiCad…", false);
+        auto p = std::make_shared<QPromise<json>>();
+        p->start();
+        win_->importBoard(path, [this, p, sid, path, model](const QString& err) {
+          if (!err.isEmpty()) {
+            emit step(sid, "Board not imported", true);
+            p->addResult(done(err, true));
+            p->finish();
+            return;
+          }
+          emit step(sid, "Imported " + QFileInfo(path).fileName(), false);
+          model->built().then(this, [this, p, path](BuildPtr) {
+            p->addResult(done("Imported the KiCad board " + QDir::toNativeSeparators(path) + " as a new part.\n\n" + summary()));
+            p->finish();
+          });
+        });
+        return p->future();
+      }
       const bool replaces = !QRegularExpression(R"(\.(step|stp|stl)$)", QRegularExpression::CaseInsensitiveOption).match(path).hasMatch();
       if (replaces && model->dirty() && !args.value("discard", false))
         return ready(done("The model open now has unsaved changes. cad_save it first (if the user wants to keep it), "
