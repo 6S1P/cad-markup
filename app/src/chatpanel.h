@@ -30,6 +30,7 @@
 class MainWindow;
 class Relay;
 class Markup;
+class BusyBar;
 
 class ChatPanel : public QWidget {
   Q_OBJECT
@@ -101,6 +102,7 @@ private:
   QToolButton* newBtn_;
   QToolButton* moreBtn_ = nullptr;
   QLabel* status_;
+  BusyBar* busyBar_ = nullptr;          // moving bar under the header while Claude works
   QTimer* progressTimer_ = nullptr;     // ticks while Claude works, for the elapsed time
   QMap<QString, QString> activity_;     // session -> what it is doing now
   QMap<QString, qint64> turnStart_;     // session -> when the current turn started (ms since epoch)

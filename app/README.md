@@ -23,7 +23,7 @@ Claude Code sessions use those tools; what you type in the sidebar goes to them.
   Claude Code starts as soon as a chat is opened (or you start typing into an empty one), so
   the first message doesn't wait for it. **⋯** changes the chat's model (it resumes the same
   conversation) and shows the `claude --resume <id>` command to continue it in a terminal.
-  While Claude works, the line under the header says what it is doing and to which feature
+  While Claude works, a bar slides along under the header, and the line under it says what it is doing and to which feature
   ("Editing #4 "Upright wall"… 6 s · Sonnet"), and each tool call leaves a step in the chat.
 - **A session you already have:** if it has the CAD Markup MCP server (`server.mjs`), it
   already has the `cad_*` tools while the app is open. Say *"listen to the CAD app"* in it,
