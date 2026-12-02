@@ -1,0 +1,545 @@
+#include "panels.h"
+
+#include <QContextMenuEvent>
+#include <QDropEvent>
+#include <QHeaderView>
+#include <QInputDialog>
+#include <QLineEdit>
+#include <QMenu>
+#include <QMessageBox>
+#include <QPainter>
+#include <QToolButton>
+#include <QStyledItemDelegate>
+#include <QMap>
+
+#include "sheet.h"
+#include "theme.h"
+
+using cad::json;
+
+QIcon statusIcon(const QString& status, bool badge) {
+  QPixmap pm(32, 32);
+  pm.fill(Qt::transparent);
+  QPainter p(&pm);
+  p.setRenderHint(QPainter::Antialiasing);
+  QColor c = status == "error" ? QColor("#d9534f") : status == "warning" ? QColor("#e0a800")
+           : status == "skipped" ? QColor("#9a9993") : QColor("#4caf7a");
+  p.setBrush(c);
+  p.setPen(Qt::NoPen);
+  p.drawEllipse(QRectF(8, 8, 14, 14));
+  if (badge) {  // changed by the AI
+    p.setBrush(QColor("#d9774b"));
+    p.drawEllipse(QRectF(20, 2, 10, 10));
+  }
+  return QIcon(pm);
+}
+
+cad::json parseTyped(const QString& text) {
+  QString t = text.trimmed();
+  if (t.isEmpty()) return nullptr;
+  try {
+    json v = json::parse(t.toStdString());
+    if (!v.is_string()) return v;
+  } catch (...) {
+  }
+  return t.toStdString();
+}
+
+QString showValue(const json& v) {
+  if (v.is_string()) return QString::fromStdString(v.get<std::string>());
+  if (v.is_number_float()) {
+    double d = v.get<double>();
+    return QString::number(d, 'g', 10);
+  }
+  return QString::fromStdString(v.dump());
+}
+
+// ── Feature tree ──────────────────────────────────────────────────────────────────
+
+namespace {
+enum Role { IdRole = Qt::UserRole, NumRole, StatusRole, TypeRole, AiRole, KindRole };
+
+// One row: [ 3 ]  Upright wall   extrude        ●
+class RowDelegate : public QStyledItemDelegate {
+public:
+  using QStyledItemDelegate::QStyledItemDelegate;
+  QSize sizeHint(const QStyleOptionViewItem& o, const QModelIndex& i) const override {
+    return QSize(QStyledItemDelegate::sizeHint(o, i).width(), i.data(KindRole).toString() == "rollback" ? 26 : 34);
+  }
+  void paint(QPainter* p, const QStyleOptionViewItem& opt, const QModelIndex& idx) const override {
+    const theme::Tokens& t = theme::t();
+    p->save();
+    p->setRenderHint(QPainter::Antialiasing);
+    QRectF r = QRectF(opt.rect).adjusted(6, 1, -6, -1);
+    const QString kind = idx.data(KindRole).toString();
+    if (kind == "rollback") {
+      p->setPen(QPen(t.accent, 1.5, Qt::DashLine));
+      p->drawLine(QPointF(r.left() + 4, r.center().y()), QPointF(r.right() - 4, r.center().y()));
+      QFont f = opt.font;
+      f.setPointSizeF(f.pointSizeF() - 1);
+      p->setFont(f);
+      QString label = "  rolled back here  ";
+      QRectF lr(r.center().x() - QFontMetricsF(f).horizontalAdvance(label) / 2, r.top(), QFontMetricsF(f).horizontalAdvance(label), r.height());
+      p->fillRect(lr, t.panel);
+      p->setPen(t.accent);
+      p->drawText(lr, Qt::AlignCenter, label);
+      p->restore();
+      return;
+    }
+    const bool selected = opt.state & QStyle::State_Selected;
+    const bool hover = opt.state & QStyle::State_MouseOver;
+    if (selected || hover) {
+      p->setPen(Qt::NoPen);
+      p->setBrush(selected ? theme::t().accent : t.text);
+      p->setOpacity(selected ? 0.14 : 0.05);
+      p->drawRoundedRect(r, 8, 8);
+      p->setOpacity(1);
+    }
+    const QString status = idx.data(StatusRole).toString();
+    const bool dim = status == "skipped" || idx.data(Qt::ForegroundRole).isValid();
+    // Number pill.
+    QString num = kind == "mesh" ? "M" + idx.data(NumRole).toString()
+                  : kind == "sheet" ? "S" + idx.data(NumRole).toString()
+                  : kind == "part" ? "P" + idx.data(NumRole).toString() : idx.data(NumRole).toString();
+    QFont nf = opt.font;
+    nf.setPointSizeF(nf.pointSizeF() - 1);
+    nf.setWeight(QFont::DemiBold);
+    QRectF pill(r.left() + 6, r.center().y() - 10, std::max(22.0, QFontMetricsF(nf).horizontalAdvance(num) + 12), 20);
+    p->setPen(Qt::NoPen);
+    p->setBrush(selected ? t.accent : t.panel2);
+    p->drawRoundedRect(pill, 10, 10);
+    if (!selected) { p->setPen(QPen(t.line, 1)); p->setBrush(Qt::NoBrush); p->drawRoundedRect(pill.adjusted(0.5, 0.5, -0.5, -0.5), 10, 10); }
+    p->setFont(nf);
+    p->setPen(selected ? t.accentInk : t.muted);
+    p->drawText(pill, Qt::AlignCenter, num);
+    // Status dot (only when something needs attention) and the AI badge.
+    double right = r.right() - 8;
+    auto dot = [&](const QColor& c) {
+      p->setPen(Qt::NoPen);
+      p->setBrush(c);
+      p->drawEllipse(QPointF(right - 4, r.center().y()), 4, 4);
+      right -= 14;
+    };
+    if (status == "error") dot(t.danger);
+    else if (status == "warning") dot(QColor("#e0a800"));
+    if (idx.data(AiRole).toBool()) {
+      QIcon ai = theme::icon("sparkle", t.accent);
+      ai.paint(p, QRect(int(right - 14), int(r.center().y() - 7), 14, 14));
+      right -= 18;
+    }
+    // Type, right aligned and muted.
+    QFont tf = opt.font;
+    tf.setPointSizeF(tf.pointSizeF() - 1);
+    QString type = idx.data(TypeRole).toString();
+    double tw = QFontMetricsF(tf).horizontalAdvance(type);
+    p->setFont(tf);
+    p->setPen(t.muted);
+    p->drawText(QRectF(right - tw, r.top(), tw, r.height()), Qt::AlignVCenter | Qt::AlignRight, type);
+    right -= tw + 10;
+    // Name.
+    QFont f = opt.font;
+    if (idx.data(AiRole).toBool()) f.setWeight(QFont::DemiBold);
+    p->setFont(f);
+    p->setPen(dim ? t.muted : t.text);
+    QRectF nr(pill.right() + 10, r.top(), right - pill.right() - 10, r.height());
+    p->drawText(nr, Qt::AlignVCenter | Qt::AlignLeft, QFontMetricsF(f).elidedText(idx.data(Qt::DisplayRole).toString(), Qt::ElideRight, nr.width()));
+    p->restore();
+  }
+};
+
+QString typeLabel(const QString& type) {
+  static const QMap<QString, QString> m = {{"sketch", "sketch"}, {"extrude", "extrude"}, {"revolve", "revolve"}, {"fillet", "fillet"},
+                                            {"chamfer", "chamfer"}, {"shell", "shell"}, {"hole", "hole"}, {"import", "imported"},
+                                            {"linear_pattern", "pattern"}, {"circular_pattern", "pattern"}, {"mirror", "mirror"}};
+  return m.value(type, type);
+}
+}  // namespace
+
+FeatureTree::FeatureTree(QWidget* parent) : QTreeWidget(parent) {
+  setHeaderHidden(true);
+  setRootIsDecorated(false);
+  setItemDelegate(new RowDelegate(this));
+  setMouseTracking(true);
+  setIndentation(0);
+  setUniformRowHeights(false);
+  setFocusPolicy(Qt::NoFocus);
+  setSelectionMode(QAbstractItemView::ExtendedSelection);
+  setDragDropMode(QAbstractItemView::InternalMove);
+  setDefaultDropAction(Qt::MoveAction);
+  setEditTriggers(QAbstractItemView::EditKeyPressed | QAbstractItemView::SelectedClicked);
+  setIconSize(QSize(16, 16));
+  connect(this, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* it) {
+    if (it && it->data(0, KindRole).toString() == "sheet") emit openSheet(it->data(0, IdRole).toString());
+    if (it && it->data(0, KindRole).toString() == "part") emit partAction(it->data(0, IdRole).toString(), "select");
+  });
+  connect(this, &QTreeWidget::itemSelectionChanged, this, [this]() {
+    if (!refreshing_) emit selectionIds(selectedIds());
+  });
+  connect(this, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem* it, int) {
+    if (refreshing_) return;
+    QString id = it->data(0, Qt::UserRole).toString();
+    if (id.isEmpty()) return;
+    QString name = it->text(0).trimmed();
+    if (name.isEmpty()) return;
+    if (it->data(0, KindRole).toString() == "sheet") { emit renameSheet(id, name); return; }
+    if (it->data(0, KindRole).toString() == "part") { emit partAction(id, "rename:" + name); return; }
+    emit editOps({{{"op", "set"}, {"id", id.toStdString()}, {"path", "name"}, {"value", name.toStdString()}}}, "Rename");
+  });
+}
+
+void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& aiChanged) {
+  refreshing_ = true;
+  QStringList keep = selectedIds();
+  clear();
+  std::string rollback = doc.value("rollback", "");
+  const json& features = doc["features"];
+  int rollbackAt = -1;
+  for (size_t i = 0; i < features.size(); ++i)
+    if (!rollback.empty() && features[i].value("id", "") == rollback) rollbackAt = int(i);
+  // Assemblies: a header row per part, then its features. Numbers stay the document order
+  // (what Claude's summary uses), so they can skip inside a part.
+  std::vector<std::pair<int, int>> rows;  // (part index or -1, feature index or -1 for the header)
+  const bool hasParts = doc.contains("parts") && doc["parts"].is_array() && !doc["parts"].empty();
+  if (!hasParts) {
+    for (size_t i = 0; i < features.size(); ++i) rows.push_back({-1, int(i)});
+  } else {
+    const json& parts = doc["parts"];
+    for (size_t p = 0; p < parts.size(); ++p) {
+      rows.push_back({int(p), -1});
+      for (size_t i = 0; i < features.size(); ++i) {
+        std::string part = features[i].value("part", std::string());
+        if (part.empty()) part = parts[0].value("id", "");
+        if (part == parts[p].value("id", "")) rows.push_back({int(p), int(i)});
+      }
+    }
+  }
+  int number = 0, partNo = 0;
+  for (auto [pIndex, fIndex] : rows) {
+    if (fIndex < 0) {
+      const json& p = doc["parts"][pIndex];
+      QString pid = QString::fromStdString(p.value("id", ""));
+      auto* it = new QTreeWidgetItem(this);
+      it->setText(0, QString::fromStdString(p.value("name", p.value("id", ""))));
+      it->setData(0, IdRole, pid);
+      it->setData(0, NumRole, ++partNo);
+      it->setData(0, TypeRole, "part");
+      it->setData(0, KindRole, "part");
+      QString tip = QString("Part P%1 · %2").arg(partNo).arg(pid);
+      if (p.contains("at")) tip += "\nat " + QString::fromStdString(p["at"].dump());
+      if (p.contains("rotate")) tip += "\nrotate " + QString::fromStdString(p["rotate"].dump());
+      if (build)
+        for (const auto& pr : build->parts)
+          if (pr.id == pid.toStdString()) {
+            tip += QString("\n%1 mm³").arg(pr.volume, 0, 'f', 1);
+            if (!pr.error.empty()) { tip += "\n" + QString::fromStdString(pr.error); it->setData(0, StatusRole, "error"); }
+          }
+      it->setToolTip(0, tip + "\nRight-click to move it.");
+      it->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsEditable);
+      continue;
+    }
+    const json& f = features[fIndex];
+    number = fIndex + 1;
+    const bool past = rollbackAt >= 0 && fIndex > rollbackAt;
+    QString id = QString::fromStdString(f.value("id", ""));
+    QString name = QString::fromStdString(f.value("name", f.value("id", "")));
+    QString type = QString::fromStdString(f.value("type", ""));
+    auto* it = new QTreeWidgetItem(this);
+    it->setText(0, name);
+    it->setData(0, Qt::UserRole, id);
+    it->setData(0, NumRole, number);
+    it->setData(0, TypeRole, typeLabel(type));
+    it->setData(0, AiRole, aiChanged.contains(id));
+    it->setData(0, KindRole, "feature");
+    it->setFlags(it->flags() | Qt::ItemIsEditable | Qt::ItemIsDragEnabled);
+    it->setFlags(it->flags() & ~Qt::ItemIsDropEnabled);
+    QString status = "ok";
+    QString tip = type + " · " + id;
+    if (const cad::FeatureStatus* s = build ? build->status(id.toStdString()) : nullptr) {
+      status = QString::fromStdString(s->status);
+      if (status == "ok" && !s->warning.empty()) status = "warning";
+      if (!s->message.empty()) tip += "\n" + QString::fromStdString(s->message);
+      if (!s->warning.empty()) tip += "\n⚠ " + QString::fromStdString(s->warning);
+      if (!s->suggestion.empty()) tip += "\n→ " + QString::fromStdString(s->suggestion);
+    }
+    if (f.value("suppressed", false)) status = "skipped";
+    it->setData(0, StatusRole, status);
+    it->setToolTip(0, QString("#%1 · ").arg(number) + tip);
+    if (past || status == "skipped") it->setForeground(0, palette().color(QPalette::Disabled, QPalette::Text));
+    if (keep.contains(id)) it->setSelected(true);
+    if (fIndex == rollbackAt) {
+      auto* bar = new QTreeWidgetItem(this);
+      bar->setData(0, KindRole, "rollback");
+      bar->setToolTip(0, "Features below the line are rolled back. Right-click a feature → Roll to end.");
+      bar->setFlags(Qt::ItemIsEnabled);
+    }
+  }
+  number = int(features.size());
+  int meshNo = 0;
+  if (doc.contains("meshes") && doc["meshes"].is_array()) {
+    for (const auto& m : doc["meshes"]) {
+      auto* it = new QTreeWidgetItem(this);
+      it->setText(0, QString::fromStdString(m.value("name", m.value("id", ""))));
+      it->setData(0, IdRole, QString::fromStdString(m.value("id", "")));
+      it->setData(0, NumRole, ++meshNo);
+      it->setData(0, TypeRole, "mesh");
+      it->setData(0, KindRole, "mesh");
+      it->setToolTip(0, QString::fromStdString(m.value("file", "")) + "\nA reference mesh: you can mark it up, but it can't be edited.");
+      it->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+    }
+  }
+  int sheetNo = 0;
+  if (doc.contains("sheets") && doc["sheets"].is_array()) {
+    for (const auto& s : doc["sheets"]) {
+      auto* it = new QTreeWidgetItem(this);
+      it->setText(0, QString::fromStdString(s.value("name", s.value("id", ""))));
+      it->setData(0, IdRole, QString::fromStdString(s.value("id", "")));
+      it->setData(0, NumRole, ++sheetNo);
+      it->setData(0, TypeRole, "sheet");
+      it->setData(0, KindRole, "sheet");
+      it->setToolTip(0, QString("Sketchbook sheet S%1: a 2D sketch in mm (%2). Click to open it; it goes to Claude with your next message when it changed.")
+                            .arg(sheetNo).arg(sheet::summary(s)));
+      it->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsEditable);
+    }
+  }
+  refreshing_ = false;
+  emit countChanged(number, meshNo, sheetNo);
+}
+
+int FeatureTree::numberOf(const QString& id) const {
+  for (int i = 0; i < topLevelItemCount(); ++i)
+    if (topLevelItem(i)->data(0, IdRole).toString() == id && topLevelItem(i)->data(0, KindRole).toString() == "feature")
+      return topLevelItem(i)->data(0, NumRole).toInt();
+  return 0;
+}
+
+QString FeatureTree::idOfNumber(int n) const {
+  for (int i = 0; i < topLevelItemCount(); ++i)
+    if (topLevelItem(i)->data(0, KindRole).toString() == "feature" && topLevelItem(i)->data(0, NumRole).toInt() == n)
+      return topLevelItem(i)->data(0, IdRole).toString();
+  return {};
+}
+
+void FeatureTree::selectIds(const QStringList& ids) {
+  refreshing_ = true;
+  clearSelection();
+  for (int i = 0; i < topLevelItemCount(); ++i) {
+    auto* it = topLevelItem(i);
+    if (ids.contains(it->data(0, Qt::UserRole).toString())) { it->setSelected(true); scrollToItem(it); }
+  }
+  refreshing_ = false;
+}
+
+QStringList FeatureTree::selectedIds() const {
+  QStringList out;
+  for (auto* it : selectedItems()) {
+    QString id = it->data(0, Qt::UserRole).toString();
+    if (!id.isEmpty() && it->data(0, KindRole).toString() == "feature") out << id;
+  }
+  return out;
+}
+
+void FeatureTree::dropEvent(QDropEvent* e) {
+  QStringList before;
+  for (int i = 0; i < topLevelItemCount(); ++i) before << topLevelItem(i)->data(0, Qt::UserRole).toString();
+  QString moved = currentItem() ? currentItem()->data(0, Qt::UserRole).toString() : QString();
+  QTreeWidget::dropEvent(e);
+  if (moved.isEmpty()) return;
+  QString after;
+  bool found = false;
+  for (int i = 0; i < topLevelItemCount(); ++i) {
+    QString id = topLevelItem(i)->data(0, Qt::UserRole).toString();
+    if (id == moved) { found = true; break; }
+    if (!id.isEmpty()) after = id;
+  }
+  if (!found) return;
+  json op = {{"op", "move"}, {"id", moved.toStdString()}};
+  op["after"] = after.isEmpty() ? json(nullptr) : json(after.toStdString());
+  emit editOps(OpList(std::vector<json>{op}), "Reorder");  // the engine checks the order; the tree refreshes either way
+}
+
+void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
+  auto* it = itemAt(e->pos());
+  QString id = it ? it->data(0, Qt::UserRole).toString() : QString();
+  QMenu m(this);
+  if (it && it->data(0, KindRole).toString() == "mesh") {
+    m.addAction("Remove mesh", [this, id]() { emit removeMesh(id); });
+    m.exec(e->globalPos());
+    return;
+  }
+  if (it && it->data(0, KindRole).toString() == "part") {
+    m.addAction("Move or turn…", [this, id]() { emit partAction(id, "move"); });
+    m.addAction("Rename", [this, it]() { editItem(it, 0); });
+    m.addAction("New part", [this]() { emit partAction({}, "new"); });
+    m.addSeparator();
+    m.addAction("Delete part (when empty)", [this, id]() { emit partAction(id, "delete"); });
+    m.exec(e->globalPos());
+    return;
+  }
+  if (it && it->data(0, KindRole).toString() == "sheet") {
+    m.addAction("Open", [this, id]() { emit openSheet(id); });
+    m.addAction("Rename", [this, it]() { editItem(it, 0); });
+    m.addSeparator();
+    m.addAction("Delete sheet", [this, id]() { emit removeSheet(id); });
+    m.addSeparator();
+    m.addAction("New sketch sheet", [this]() { emit newSheet(); });
+    m.exec(e->globalPos());
+    return;
+  }
+  if (!id.isEmpty()) {
+    std::string sid = id.toStdString();
+    m.addAction("Rename", [this, it]() { editItem(it, 0); });
+    bool suppressed = it->foreground(0).color() == palette().color(QPalette::Disabled, QPalette::Text) && it->icon(0).cacheKey();
+    m.addAction("Suppress / unsuppress", [this, sid, suppressed]() {
+      (void)suppressed;
+      emit editOps({{{"op", "set"}, {"id", sid}, {"path", "suppressed"}, {"value", "__toggle__"}}}, "Suppress");
+    });
+    m.addAction("Roll back to here", [this, sid]() { emit editOps({{{"op", "rollback"}, {"id", sid}}}, "Rollback"); });
+    m.addSeparator();
+    m.addAction("Delete", [this, sid]() { emit editOps({{{"op", "delete"}, {"id", sid}}}, "Delete"); });
+  }
+  m.addAction("Roll to end", [this]() { emit editOps({{{"op", "rollback"}, {"id", nullptr}}}, "Roll to end"); });
+  m.addSeparator();
+  if (it && it->data(0, KindRole).toString() == "feature") m.addAction("Move to part…", [this, id]() { emit partAction(id, "assign"); });
+  m.addAction("New part", [this]() { emit partAction({}, "new"); });
+  m.addAction("New sketch sheet", [this]() { emit newSheet(); });
+  m.exec(e->globalPos());
+}
+
+// ── Property panel ────────────────────────────────────────────────────────────────
+
+PropertyPanel::PropertyPanel(QWidget* parent) : QWidget(parent) {
+  auto* lay = new QVBoxLayout(this);
+  lay->setContentsMargins(10, 8, 10, 8);
+  title_ = new QLabel(this);
+  title_->setStyleSheet("font-weight: 600; font-size: 13px;");
+  error_ = new QLabel(this);
+  error_->setWordWrap(true);
+  error_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+  error_->setStyleSheet("background: rgba(217,83,79,.12); border: 1px solid rgba(217,83,79,.45); border-radius: 6px; padding: 6px;");
+  fix_ = new QPushButton("Apply suggestion", this);
+  fix_->setVisible(false);
+  connect(fix_, &QPushButton::clicked, this, [this]() { if (!fixOp_.is_null()) emit editOps(OpList(std::vector<json>{fixOp_}), "Apply suggestion"); });
+  form_ = new QWidget(this);
+  rows_ = new QFormLayout(form_);
+  rows_->setContentsMargins(0, 4, 0, 0);
+  rows_->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+  lay->addWidget(title_);
+  lay->addWidget(error_);
+  lay->addWidget(fix_);
+  lay->addWidget(form_);
+  lay->addStretch();
+  clear();
+}
+
+void PropertyPanel::clear() {
+  id_.clear();
+  title_->setText("Select a feature to edit it");
+  error_->hide();
+  fix_->hide();
+  while (rows_->rowCount()) rows_->removeRow(0);
+}
+
+void PropertyPanel::showFeature(const json& f, const cad::FeatureStatus* s) {
+  clear();
+  id_ = QString::fromStdString(f.value("id", ""));
+  title_->setText(QString::fromStdString(f.value("name", f.value("id", ""))) + "   <span style='color:gray;font-weight:400'>" +
+                  QString::fromStdString(f.value("type", "")) + " · " + id_ + "</span>");
+  title_->setTextFormat(Qt::RichText);
+  if (s && (!s->message.empty() || !s->warning.empty())) {
+    QString text = QString::fromStdString(s->message.empty() ? "⚠ " + s->warning : s->message);
+    if (!s->suggestion.empty()) text += "\n→ " + QString::fromStdString(s->suggestion);
+    error_->setText(text);
+    error_->show();
+    if (s->fix.is_object() && s->fix.contains("path")) {
+      fixOp_ = {{"op", "set"}, {"id", id_.toStdString()}, {"path", s->fix["path"]}, {"value", s->fix["value"]}};
+      fix_->setText("Apply suggestion: " + QString::fromStdString(s->fix["path"].get<std::string>()) + " = " + showValue(s->fix["value"]));
+      fix_->show();
+    }
+  }
+  for (auto it = f.begin(); it != f.end(); ++it) {
+    if (it.key() == "id" || it.key() == "type" || it.key() == "name") continue;
+    addRows(it.value(), QString::fromStdString(it.key()), 0);
+  }
+}
+
+// Scalars get one field each; small objects/arrays are opened up one or two levels
+// (entities.0.width), points ([x, y]) and deeper things stay as JSON text.
+void PropertyPanel::addRows(const json& node, const QString& path, int depth) {
+  bool point = node.is_array() && node.size() <= 3 && std::all_of(node.begin(), node.end(), [](const json& v) { return v.is_primitive(); });
+  if ((node.is_object() || (node.is_array() && !point)) && depth < 3 && !node.empty()) {
+    for (auto it = node.begin(); it != node.end(); ++it) {
+      QString key = node.is_array() ? QString::number(std::distance(node.begin(), it)) : QString::fromStdString(it.key());
+      addRows(it.value(), path + "." + key, depth + 1);
+    }
+    return;
+  }
+  auto* edit = new QLineEdit(showValue(node), form_);
+  QString original = edit->text();
+  std::string sid = id_.toStdString(), spath = path.toStdString();
+  connect(edit, &QLineEdit::editingFinished, this, [this, edit, original, sid, spath]() {
+    if (edit->text() == original) return;
+    emit editOps({{{"op", "set"}, {"id", sid}, {"path", spath}, {"value", parseTyped(edit->text())}}}, "Edit " + QString::fromStdString(spath));
+  });
+  QString label = path;
+  label.replace(".", " › ");
+  rows_->addRow(label, edit);
+}
+
+// ── Parameters ────────────────────────────────────────────────────────────────────
+
+ParamsPanel::ParamsPanel(QWidget* parent) : QWidget(parent) {
+  auto* lay = new QVBoxLayout(this);
+  lay->setContentsMargins(6, 6, 6, 6);
+  table_ = new QTableWidget(0, 3, this);
+  table_->setHorizontalHeaderLabels({"Name", "Value or expression", "="});
+  table_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+  table_->verticalHeader()->hide();
+  auto* add = new QPushButton("+ Parameter", this);
+  lay->addWidget(table_);
+  lay->addWidget(add);
+  connect(add, &QPushButton::clicked, this, [this]() {
+    bool ok = false;
+    QString name = QInputDialog::getText(this, "New parameter", "Name (letters, digits, _):", QLineEdit::Normal, "", &ok).trimmed();
+    if (!ok || name.isEmpty()) return;
+    emit editOps({{{"op", "param"}, {"name", name.toStdString()}, {"value", 10}}}, "Add parameter");
+  });
+  connect(table_, &QTableWidget::cellChanged, this, [this](int row, int col) {
+    if (refreshing_ || col != 1) return;
+    std::string name = table_->item(row, 0)->text().toStdString();
+    emit editOps({{{"op", "param"}, {"name", name}, {"value", parseTyped(table_->item(row, 1)->text())}}}, "Edit parameter " + QString::fromStdString(name));
+  });
+  table_->setContextMenuPolicy(Qt::CustomContextMenu);
+  connect(table_, &QWidget::customContextMenuRequested, this, [this](const QPoint& p) {
+    int row = table_->rowAt(p.y());
+    if (row < 0) return;
+    std::string name = table_->item(row, 0)->text().toStdString();
+    QMenu m(this);
+    m.addAction("Delete parameter", [this, name]() { emit editOps({{{"op", "param"}, {"name", name}, {"value", nullptr}}}, "Delete parameter"); });
+    m.exec(table_->viewport()->mapToGlobal(p));
+  });
+}
+
+void ParamsPanel::refresh(const json& doc, BuildPtr build) {
+  refreshing_ = true;
+  table_->setRowCount(0);
+  if (doc.contains("parameters")) {
+    for (auto it = doc["parameters"].begin(); it != doc["parameters"].end(); ++it) {
+      int r = table_->rowCount();
+      table_->insertRow(r);
+      auto* name = new QTableWidgetItem(QString::fromStdString(it.key()));
+      name->setFlags(name->flags() & ~Qt::ItemIsEditable);
+      table_->setItem(r, 0, name);
+      table_->setItem(r, 1, new QTableWidgetItem(showValue(it.value())));
+      QString val;
+      if (build) {
+        auto p = build->params.find(it.key());
+        if (p != build->params.end()) val = QString::number(p->second, 'g', 8);
+      }
+      auto* v = new QTableWidgetItem(val);
+      v->setFlags(v->flags() & ~Qt::ItemIsEditable);
+      v->setForeground(QColor("#9a9993"));
+      table_->setItem(r, 2, v);
+    }
+  }
+  refreshing_ = false;
+}

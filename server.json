@@ -2,18 +2,26 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-09-29/server.schema.json",
   "name": "io.github.6S1P/cad-markup",
   "title": "CAD Markup",
-  "description": "Draw on your 3D CAD model and send pins, strokes, arrows and measurements to your agent in mm.",
-  "repository": { "url": "https://github.com/6S1P/cad-markup", "source": "github" },
-  "version": "0.1.0",
+  "description": "Bridge to the CAD Markup desktop app: mark up a 3D part and let your agent build it with cad_* tools.",
+  "repository": {
+    "url": "https://github.com/6S1P/cad-markup",
+    "source": "github"
+  },
+  "version": "0.2.0",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "cad-markup",
-      "version": "0.1.0",
-      "transport": { "type": "stdio" },
+      "version": "0.2.0",
+      "transport": {
+        "type": "stdio"
+      },
       "environmentVariables": [
-        { "name": "CAD_MARKUP_PORT", "description": "Port of the local app (default 4317)", "isRequired": false },
-        { "name": "CAD_MARKUP_SESSION_NAME", "description": "Label for this session in the app's Send to menu", "isRequired": false }
+        {
+          "name": "CAD_MARKUP_SESSION_NAME",
+          "description": "Label for this session in the app",
+          "isRequired": false
+        }
       ]
     }
   ]

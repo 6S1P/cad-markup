@@ -22,6 +22,7 @@ public:
   explicit FeatureError(const std::string& message, std::string suggestion = "")
       : std::runtime_error(message), suggestion(std::move(suggestion)) {}
   std::string suggestion;
+  json fix;  // optional machine-applicable fix: {"path": "r", "value": 2.9} on this feature
 };
 
 struct SketchData {
@@ -36,6 +37,12 @@ struct State {
   std::map<std::string, std::shared_ptr<const SketchData>> sketches;
   std::set<std::string> failed;        // features that failed
   std::set<std::string> suppressed;    // features that were skipped on purpose
+  // The solids each feature added or cut, so patterns and mirrors can repeat them.
+  struct Tool {
+    Shape shape;
+    std::string op;  // "add" or "cut"
+  };
+  std::map<std::string, std::vector<Tool>> tools;
 };
 
 // Runs one feature, updating `state`. Returns a warning ("" if none). Throws

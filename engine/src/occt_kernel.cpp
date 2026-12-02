@@ -379,6 +379,22 @@ public:
     });
   }
 
+  Shape rotate(const Shape& s, Vec3 origin, Vec3 axis, double angleDeg) override {
+    return guarded("rotate", [&] {
+      gp_Trsf t;
+      t.SetRotation(gp_Ax1(P(origin), D(axis)), angleDeg * M_PI / 180.0);
+      return wrap(BRepBuilderAPI_Transform(occ(s), t, true).Shape());
+    });
+  }
+
+  Shape mirror(const Shape& s, Vec3 point, Vec3 normal) override {
+    return guarded("mirror", [&] {
+      gp_Trsf t;
+      t.SetMirror(gp_Ax2(P(point), D(normal)));
+      return wrap(BRepBuilderAPI_Transform(occ(s), t, true).Shape());
+    });
+  }
+
   Shape prism(const Shape& region, Vec3 vec) override {
     return guarded("extrude", [&] {
       BRepPrimAPI_MakePrism mk(occ(region), V(vec));
@@ -753,4 +769,10 @@ private:
 
 std::unique_ptr<Kernel> makeOcctKernel() { return std::make_unique<OcctKernel>(); }
 
+}  // namespace cad
+
+#include "occt_access.h"
+
+namespace cad {
+const TopoDS_Shape& occtShape(const Shape& s) { return occ(s); }
 }  // namespace cad

@@ -1,0 +1,129 @@
+// The Claude chat sidebar. The app is a relay: messages go to a Claude session (one the
+// app starts with your Claude login, or one you connected from Claude), and that session
+// changes the model through the app's CAD tools. Each AI turn's edits show as a change
+// card whose lines can be clicked (select) or undone one by one.
+//
+// The composer at the bottom lists the user's marks on the model (numbered like the
+// badges in the view), each with its own note field; Send sends the message, the marks
+// and a screenshot of the view with the marks on it.
+#pragma once
+
+#include <QComboBox>
+#include <QHash>
+#include <nlohmann/json.hpp>
+#include <vector>
+#include <QFrame>
+#include <QLabel>
+#include <QMap>
+#include <QPlainTextEdit>
+#include <QPointer>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QSet>
+#include <QStackedWidget>
+#include <QToolButton>
+#include <QVBoxLayout>
+
+#include "claudeprocess.h"
+#include "markup.h"
+
+class MainWindow;
+class Relay;
+class Markup;
+
+class ChatPanel : public QWidget {
+  Q_OBJECT
+public:
+  ChatPanel(MainWindow* win, Relay* relay, Markup* markup);
+  void selectionChanged();
+  void setDark(bool dark);
+  void showConnectHelp();
+  void shutdown();
+  void focusInput();
+  void focusMarkNote(int uid);
+  void sendText(const QString& text);  // as if typed and sent (screenshot runs)
+  QString statusText() const;          // the line under the header (checks)
+
+protected:
+  bool eventFilter(QObject* o, QEvent* e) override;
+
+private:
+  struct Page {
+    QScrollArea* scroll = nullptr;
+    QVBoxLayout* list = nullptr;
+    QWidget* empty = nullptr;         // shown until the first message
+    QLabel* live = nullptr;           // reply streaming in
+    QString liveText;
+    QMap<QString, QWidget*> cards;    // AI turn group -> change card
+  };
+  struct Sent {
+    QString text;
+    QList<QImage> images;
+  };
+  Page& page(const QString& sessionId);
+  QWidget* makeEmptyState();
+  void addRow(const QString& sid, QWidget* w, Qt::Alignment align = {});
+  QLabel* bubble(const QString& sessionId, const QString& text, bool mine, const QImage& shot = {}, const QStringList& marks = {},
+                 const QVector<Mark>& sentMarks = {});
+  void addStep(const QString& sessionId, const QString& text, bool error = false);
+  void addNote(const QString& sessionId, const QString& text);
+  void updateCard(const QString& sessionId, const QString& group);
+  void scrollDown(const QString& sessionId);
+  void send();
+  void deliver(const QString& sid, const Sent& msg);
+  ClaudeProcess* newAppSession(const QString& name = {}, const QString& model = QString("default"));
+  void warm(ClaudeProcess* p);         // start Claude Code for a chat that was opened
+  QString defaultModel() const;
+  void showMoreMenu();
+  // "Editing #4 "Upright wall"" for a tool call, from its input.
+  QString describeTool(const QString& name, const QJsonObject& input) const;
+  void updateProgress();
+  ClaudeProcess* app(const QString& id) const;
+  void wire(ClaudeProcess* p);
+  void refreshSessions();
+  void saveAppSessions();
+  QString current() const;
+  QString systemPrompt() const;
+  void rebuildMarks();
+  void updateComposer();
+  // Sketchbook sheets that changed since they were last sent (they go with the next message).
+  std::vector<nlohmann::ordered_json> pendingSheets() const;
+  void fitInput();
+  // Sign-in.
+  bool isAuthError(const QString& text) const;
+  void needSignIn(const QString& sid);
+  void refreshSignInCards();
+
+  MainWindow* win_;
+  Relay* relay_;
+  Markup* markup_;
+  QComboBox* sessions_;
+  QToolButton* newBtn_;
+  QToolButton* moreBtn_ = nullptr;
+  QLabel* status_;
+  QTimer* progressTimer_ = nullptr;     // ticks while Claude works, for the elapsed time
+  QMap<QString, QString> activity_;     // session -> what it is doing now
+  QMap<QString, qint64> turnStart_;     // session -> when the current turn started (ms since epoch)
+  QLabel* statusDot_;
+  QStackedWidget* pages_;
+  QMap<QString, Page> pageMap_;
+  QFrame* composer_;
+  QWidget* marksBox_;
+  QVBoxLayout* marksLay_;
+  QMap<int, QWidget*> markRows_;
+  QHash<QObject*, QVector<Mark>> recall_;  // sent bubble -> the marks it carried
+  QLabel* selection_;
+  QPlainTextEdit* input_;
+  QLabel* hint_;
+  QToolButton* sendBtn_;
+  QToolButton* stopBtn_;
+  QList<ClaudeProcess*> apps_;
+  QSet<ClaudeProcess*> wired_;
+  std::map<std::string, std::string> sentSheets_;  // sheet id -> what was sent
+  QMap<QString, Sent> lastSent_;     // per session: what was sent last (resent after a sign-in)
+  QMap<QString, Sent> retry_;        // sessions waiting for a sign-in
+  ClaudeSignIn* signIn_;
+  QString signInError_;
+  QList<QPointer<QFrame>> signInCards_;
+  bool dark_ = false;
+};

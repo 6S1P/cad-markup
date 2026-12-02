@@ -1,0 +1,6 @@
+<RCC>
+  <qresource prefix="/">
+    <file>icon.png</file>
+    <file>ai/modeling-playbook.md</file>
+  </qresource>
+</RCC>

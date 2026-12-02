@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "units": "mm",
+  "parameters": {"od": 80, "t": 6, "hub_d": 30, "hub_h": 10, "bore": 12, "pcd": 60, "bolts": 6, "tab_w": 16},
+  "features": [
+    {"id": "disc_sketch", "type": "sketch", "name": "Disc", "plane": "XY",
+     "entities": [{"type": "circle", "d": "od"}]},
+    {"id": "disc", "type": "extrude", "name": "Flange disc", "sketch": "disc_sketch", "depth": "t"},
+    {"id": "hub_sketch", "type": "sketch", "name": "Hub", "plane": {"face": {"feature": "disc", "normal": "+z"}},
+     "entities": [{"type": "circle", "d": "hub_d"}]},
+    {"id": "hub", "type": "extrude", "name": "Hub", "sketch": "hub_sketch", "depth": "hub_h"},
+    {"id": "bore", "type": "hole", "name": "Shaft bore", "plane": {"face": {"feature": "hub", "normal": "+z"}},
+     "points": [[0, 0]], "d": "bore", "through": true},
+    {"id": "bolt", "type": "hole", "name": "M5 bolt hole", "plane": {"face": {"feature": "disc", "normal": "+z"}},
+     "points": [["pcd / 2", 0]], "size": "M5", "through": true},
+    {"id": "bolt_circle", "type": "circular_pattern", "name": "Bolt circle", "features": ["bolt"],
+     "axis": {"face": {"feature": "hub", "type": "cylinder", "radius": "hub_d / 2"}}, "count": "bolts"},
+    {"id": "tab_sketch", "type": "sketch", "name": "Tab", "plane": "XY",
+     "entities": [{"type": "rectangle", "corner": ["od / 2 - 5", "-tab_w / 2"], "width": 15, "height": "tab_w"}]},
+    {"id": "tab", "type": "extrude", "name": "Mounting tab", "sketch": "tab_sketch", "depth": "t", "op": "add"},
+    {"id": "tab_mirror", "type": "mirror", "name": "Tab, other side", "features": ["tab"], "plane": "YZ"}
+  ]
+}

@@ -1,0 +1,416 @@
+﻿#include "viewer.h"
+
+#include <QLineF>
+#include <QMouseEvent>
+#include <QWheelEvent>
+
+#include <AIS_Shape.hxx>
+#include <Aspect_DisplayConnection.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <QKeyEvent>
+#include <OpenGl_GraphicDriver.hxx>
+#include <Prs3d_LineAspect.hxx>
+#include <Prs3d_ShadingAspect.hxx>
+#include <StdSelect_BRepOwner.hxx>
+#include <TopExp.hxx>
+#include <TopoDS.hxx>
+#include <V3d_Viewer.hxx>
+#include <WNT_Window.hxx>
+#include <Image_PixMap.hxx>
+#include <gp_Pln.hxx>
+
+#include "occt_access.h"
+
+namespace {
+const Quantity_Color kBody(0.72, 0.73, 0.76, Quantity_TOC_sRGB);
+const Quantity_Color kHighlight(0.85, 0.47, 0.29, Quantity_TOC_sRGB);  // the app's accent
+const Quantity_Color kAdded(0.30, 0.69, 0.45, Quantity_TOC_sRGB);
+const Quantity_Color kModified(0.25, 0.52, 0.95, Quantity_TOC_sRGB);
+const Quantity_Color kRemoved(0.88, 0.25, 0.22, Quantity_TOC_sRGB);
+}  // namespace
+
+Viewer::Viewer(QWidget* parent) : QWidget(parent) {
+  setAttribute(Qt::WA_PaintOnScreen);
+  setAttribute(Qt::WA_NoSystemBackground);
+  setAttribute(Qt::WA_NativeWindow);
+  setMouseTracking(true);
+  setFocusPolicy(Qt::StrongFocus);
+  setMinimumSize(200, 200);
+
+  // Mouse: middle = rotate (about the picked point), Ctrl+middle / right = pan, wheel = zoom
+  // at the cursor, left click = pick.
+  myMouseGestureMap.Clear();
+  myMouseGestureMap.Bind(Aspect_VKeyMouse_MiddleButton, AIS_MouseGesture_RotateOrbit);
+  myMouseGestureMap.Bind(Aspect_VKeyMouse_MiddleButton | Aspect_VKeyFlags_CTRL, AIS_MouseGesture_Pan);
+  myMouseGestureMap.Bind(Aspect_VKeyMouse_RightButton, AIS_MouseGesture_Pan);
+  SetRotationMode(AIS_RotationMode_PickLast);
+
+  pulseTimer_.setSingleShot(true);
+  connect(&pulseTimer_, &QTimer::timeout, this, [this]() { pulseUid_ = 0; drawMarks(); });
+  flashTimer_.setSingleShot(true);
+  connect(&flashTimer_, &QTimer::timeout, this, [this]() {
+    if (!ghost_.IsNull()) { ctx_->Remove(ghost_, false); ghost_.Nullify(); }
+    restyle();
+  });
+}
+
+Viewer::~Viewer() = default;
+
+void Viewer::init() {
+  if (!view_.IsNull()) return;
+  Handle(Aspect_DisplayConnection) disp = new Aspect_DisplayConnection();
+  Handle(OpenGl_GraphicDriver) driver = new OpenGl_GraphicDriver(disp, false);
+  viewer_ = new V3d_Viewer(driver);
+  viewer_->SetDefaultLights();
+  viewer_->SetLightOn();
+  ctx_ = new AIS_InteractiveContext(viewer_);
+  ctx_->HighlightStyle(Prs3d_TypeOfHighlight_LocalSelected)->SetColor(kHighlight);
+  ctx_->HighlightStyle(Prs3d_TypeOfHighlight_LocalDynamic)->SetColor(Quantity_Color(0.95, 0.75, 0.45, Quantity_TOC_sRGB));
+  view_ = viewer_->CreateView();
+  Handle(WNT_Window) wnd = new WNT_Window((Aspect_Handle)winId());
+  view_->SetWindow(wnd);
+  if (!wnd->IsMapped()) wnd->Map();
+  view_->SetImmediateUpdate(false);
+  view_->ChangeRenderingParams().IsAntialiasingEnabled = true;
+  view_->ChangeRenderingParams().NbMsaaSamples = 4;
+  view_->TriedronDisplay(Aspect_TOTP_LEFT_LOWER, Quantity_NOC_GRAY50, 0.08, V3d_ZBUFFER);
+  view_->SetProj(V3d_XposYnegZpos);
+  setDark(dark_);
+  if (result_) showResult(result_);
+  if (!pendingMeshes_.isEmpty()) showMeshes(pendingMeshes_);
+  drawMarks();
+}
+
+void Viewer::setDark(bool dark) {
+  dark_ = dark;
+  if (view_.IsNull()) return;
+  if (dark) view_->SetBgGradientColors(Quantity_Color(0.20, 0.20, 0.21, Quantity_TOC_sRGB), Quantity_Color(0.11, 0.11, 0.12, Quantity_TOC_sRGB), Aspect_GradientFillMethod_Vertical);
+  else view_->SetBgGradientColors(Quantity_Color(0.96, 0.96, 0.95, Quantity_TOC_sRGB), Quantity_Color(0.84, 0.84, 0.82, Quantity_TOC_sRGB), Aspect_GradientFillMethod_Vertical);
+  view_->Invalidate();
+  update();
+}
+
+void Viewer::showEvent(QShowEvent*) {
+  init();
+  view_->MustBeResized();  // shown after being hidden: the window may have a new size
+  view_->Invalidate();
+  update();
+}
+
+void Viewer::paintEvent(QPaintEvent*) {
+  init();
+  // The view learns its window's size only when told (MustBeResized). Qt can give the
+  // native window its real size after the resize event it sends us, e.g. when the view
+  // first appears from behind the welcome screen; the view then kept drawing at the
+  // placeholder size into a corner, the rest black. So: resize whenever the window's
+  // size differs from the size the view last drew at.
+  int w = 0, h = 0;
+  view_->Window()->Size(w, h);
+  if (w != drawnW_ || h != drawnH_) {
+    drawnW_ = w;
+    drawnH_ = h;
+    view_->MustBeResized();
+    view_->Invalidate();
+  }
+  view_->InvalidateImmediate();
+  FlushViewEvents(ctx_, view_, true);
+}
+
+void Viewer::resizeEvent(QResizeEvent*) {
+  if (!view_.IsNull()) { view_->MustBeResized(); view_->Invalidate(); update(); }
+}
+
+void Viewer::handleViewRedraw(const Handle(AIS_InteractiveContext)& ctx, const Handle(V3d_View)& view) {
+  AIS_ViewController::handleViewRedraw(ctx, view);
+  if (myToAskNextFrame) update();  // animations (smooth rotation, etc.)
+}
+
+Graphic3d_Vec2i Viewer::pos(const QPointF& p) const {
+  const double r = devicePixelRatioF();
+  return Graphic3d_Vec2i(int(p.x() * r), int(p.y() * r));
+}
+
+Aspect_VKeyFlags Viewer::flags(Qt::KeyboardModifiers m) const {
+  Aspect_VKeyFlags f = Aspect_VKeyFlags_NONE;
+  if (m & Qt::ShiftModifier) f |= Aspect_VKeyFlags_SHIFT;
+  if (m & Qt::ControlModifier) f |= Aspect_VKeyFlags_CTRL;
+  if (m & Qt::AltModifier) f |= Aspect_VKeyFlags_ALT;
+  return f;
+}
+
+Aspect_VKeyMouse Viewer::buttons(Qt::MouseButtons b) const {
+  Aspect_VKeyMouse m = Aspect_VKeyMouse_NONE;
+  if (b & Qt::LeftButton) m |= Aspect_VKeyMouse_LeftButton;
+  if (b & Qt::MiddleButton) m |= Aspect_VKeyMouse_MiddleButton;
+  if (b & Qt::RightButton) m |= Aspect_VKeyMouse_RightButton;
+  return m;
+}
+
+void Viewer::mousePressEvent(QMouseEvent* e) {
+  setFocus();
+  // On a mark's badge (any tool but erase): drag to move the mark, click to go to its note.
+  if (e->button() == Qt::LeftButton && markup_ && tool_ != "erase" && !drafting_) {
+    int point = -1;
+    if (int uid = markAt(e->position(), &point)) {
+      dragUid_ = uid;
+      dragPoint_ = point;
+      dragged_ = false;
+      dragFrom_ = e->position();
+      return;
+    }
+  }
+  if (e->button() == Qt::LeftButton && tool_ != "select") { markupPress(e); return; }
+  if (PressMouseButton(pos(e->position()), buttons(e->button()), flags(e->modifiers()), false)) update();
+}
+
+void Viewer::mouseReleaseEvent(QMouseEvent* e) {
+  if (e->button() == Qt::LeftButton && dragUid_) {
+    int uid = dragUid_;
+    if (dragged_) dragMark(e->position(), true);
+    else { emit markClicked(uid); pulseMark(uid); }
+    dragUid_ = 0;
+    unsetCursor();
+    setCursor(tool_ == "select" ? Qt::ArrowCursor : Qt::CrossCursor);
+    return;
+  }
+  if (e->button() == Qt::LeftButton && tool_ != "select") { markupRelease(e); return; }
+  if (ReleaseMouseButton(pos(e->position()), buttons(e->button()), flags(e->modifiers()), false)) update();
+}
+
+void Viewer::mouseMoveEvent(QMouseEvent* e) {
+  if (dragUid_ && (e->buttons() & Qt::LeftButton)) {
+    if (!dragged_ && QLineF(dragFrom_, e->position()).length() < 4) return;
+    if (!dragged_) setCursor(Qt::ClosedHandCursor);
+    dragged_ = true;
+    dragMark(e->position(), false);
+    return;
+  }
+  // Over a badge: show that it can be moved.
+  if (!(e->buttons() & Qt::LeftButton) && markup_ && tool_ != "erase") {
+    bool over = markAt(e->position()) != 0;
+    if (over != overBadge_) {
+      overBadge_ = over;
+      setCursor(over ? Qt::OpenHandCursor : tool_ == "select" ? Qt::ArrowCursor : Qt::CrossCursor);
+    }
+  }
+  if (tool_ != "select") {
+    markupMove(e);
+    if (e->buttons() & Qt::LeftButton) return;  // drawing: not a view gesture
+  }
+  if (UpdateMousePosition(pos(e->position()), buttons(e->buttons()), flags(e->modifiers()), false)) update();
+}
+
+void Viewer::keyPressEvent(QKeyEvent* e) {
+  if (e->key() == Qt::Key_Escape) {
+    if (drafting_) cancelDraft();
+    else if (!recalled_.isEmpty()) hideRecalled();
+    else if (tool_ != "select") setTool("select");
+    else clearPicks();
+    return;
+  }
+  QWidget::keyPressEvent(e);
+}
+
+void Viewer::wheelEvent(QWheelEvent* e) {
+  const double steps = e->angleDelta().y() / 120.0;
+  if (UpdateZoom(Aspect_ScrollDelta(pos(e->position()), steps))) update();
+}
+
+void Viewer::showResult(BuildPtr result) {
+  result_ = result;
+  if (ctx_.IsNull()) return;
+  if (!shape_.IsNull()) { ctx_->Remove(shape_, false); shape_.Nullify(); }
+  faceMap_.Clear();
+  edgeMap_.Clear();
+  picks_.clear();
+  if (result && result->body) {
+    const TopoDS_Shape& s = cad::occtShape(result->body);
+    // Same indexing as the engine's faces()/edges(), so picks map to its face->feature list.
+    TopExp::MapShapes(s, TopAbs_FACE, faceMap_);
+    TopExp::MapShapesAndAncestors(s, TopAbs_EDGE, TopAbs_FACE, edgeMap_);
+    shape_ = new AIS_ColoredShape(s);
+    shape_->Attributes()->SetDeviationCoefficient(0.0008);
+    shape_->SetDisplayMode(AIS_Shaded);
+    shape_->SetColor(kBody);
+    shape_->SetMaterial(Graphic3d_NameOfMaterial_Satin);
+    // Display with a selection mode: one shown with -1 is never registered for picking.
+    ctx_->Display(shape_, AIS_Shaded, AIS_Shape::SelectionMode(TopAbs_FACE), false);
+    ctx_->Activate(shape_, AIS_Shape::SelectionMode(TopAbs_EDGE));
+    ctx_->Activate(shape_, AIS_Shape::SelectionMode(TopAbs_FACE));
+    restyle();
+    if (section_) setSection(true);
+    if (firstFit_) { firstFit_ = false; view_->FitAll(0.08, false); }
+  }
+  emit picked(picks_);
+  view_->Invalidate();
+  update();
+}
+
+void Viewer::restyle() {
+  if (shape_.IsNull()) return;
+  shape_->ClearCustomAspects();
+  shape_->Attributes()->SetFaceBoundaryDraw(edges_);
+  shape_->Attributes()->SetFaceBoundaryAspect(new Prs3d_LineAspect(dark_ ? Quantity_Color(0.05, 0.05, 0.06, Quantity_TOC_sRGB) : Quantity_Color(0.15, 0.15, 0.16, Quantity_TOC_sRGB), Aspect_TOL_SOLID, 1.0));
+  shape_->SetTransparency(xray_ ? 0.65 : 0.0);
+  ctx_->Redisplay(shape_, false);
+  view_->Invalidate();
+  update();
+}
+
+void Viewer::setView(const QString& name) {
+  if (view_.IsNull()) return;
+  if (name == "normal") {
+    for (const Pick& p : picks_) {
+      if (p.kind != "face" || p.index < 0) continue;
+      BRepAdaptor_Surface s(TopoDS::Face(faceMap_(p.index + 1)));
+      if (s.GetType() != GeomAbs_Plane) continue;
+      gp_Dir n = s.Plane().Axis().Direction();
+      if (faceMap_(p.index + 1).Orientation() == TopAbs_REVERSED) n.Reverse();
+      view_->SetProj(n.X(), n.Y(), n.Z());
+      fit();
+      return;
+    }
+    return;
+  }
+  static const std::map<QString, V3d_TypeOfOrientation> views = {
+    {"front", V3d_Yneg}, {"back", V3d_Ypos}, {"left", V3d_Xneg}, {"right", V3d_Xpos},
+    {"top", V3d_Zpos}, {"bottom", V3d_Zneg}, {"iso", V3d_XposYnegZpos}};
+  auto it = views.find(name);
+  if (it == views.end()) return;
+  view_->SetProj(it->second);
+  fit();
+}
+
+void Viewer::fit() {
+  if (view_.IsNull()) return;
+  view_->FitAll(0.08, false);
+  view_->Invalidate();
+  update();
+}
+
+void Viewer::setXray(bool on) { xray_ = on; restyle(); }
+void Viewer::setEdges(bool on) { edges_ = on; restyle(); }
+
+void Viewer::setSection(bool on) {
+  section_ = on;
+  if (view_.IsNull()) return;
+  if (!clip_.IsNull()) { view_->RemoveClipPlane(clip_); clip_.Nullify(); }
+  if (on && result_ && result_->body) {
+    // Cut through the middle, keep the back half (looking from the front).
+    const auto& b = result_->bbox;
+    gp_Pnt c((b[0].x + b[1].x) / 2, (b[0].y + b[1].y) / 2, (b[0].z + b[1].z) / 2);
+    clip_ = new Graphic3d_ClipPlane(gp_Pln(c, gp_Dir(0, 1, 0)));
+    clip_->SetCapping(true);
+    clip_->SetCappingColor(kHighlight);
+    clip_->SetUseObjectMaterial(false);
+    view_->AddClipPlane(clip_);
+  }
+  view_->Invalidate();
+  update();
+}
+
+void Viewer::clearPicks() {
+  if (!ctx_.IsNull()) ctx_->ClearSelected(false);
+  picks_.clear();
+  emit picked(picks_);
+  update();
+}
+
+void Viewer::OnSelectionChanged(const Handle(AIS_InteractiveContext)& ctx, const Handle(V3d_View)&) {
+  picks_.clear();
+  for (ctx->InitSelected(); ctx->MoreSelected(); ctx->NextSelected()) {
+    if (!ctx->HasSelectedShape()) continue;
+    const TopoDS_Shape& s = ctx->SelectedShape();
+    Pick p;
+    QString meshId;
+    for (auto it = meshes_.begin(); it != meshes_.end(); ++it) if (it.value() == ctx->SelectedInteractive()) meshId = it.key();
+    if (!meshId.isEmpty()) {
+      picks_.push_back({"mesh", -1, meshId});
+      continue;
+    }
+    if (s.ShapeType() == TopAbs_FACE) {
+      p.kind = "face";
+      p.index = faceMap_.FindIndex(s) - 1;
+      if (result_ && p.index >= 0 && size_t(p.index) < result_->faceOwner.size()) p.feature = QString::fromStdString(result_->faceOwner[p.index]);
+    } else if (s.ShapeType() == TopAbs_EDGE) {
+      p.kind = "edge";
+      p.index = edgeMap_.FindIndex(s) - 1;
+      if (p.index >= 0 && !edgeMap_(p.index + 1).IsEmpty()) {
+        int f = faceMap_.FindIndex(edgeMap_(p.index + 1).First()) - 1;
+        if (result_ && f >= 0 && size_t(f) < result_->faceOwner.size()) p.feature = QString::fromStdString(result_->faceOwner[f]);
+      }
+    } else {
+      continue;
+    }
+    if (p.index >= 0) picks_.push_back(p);
+  }
+  emit picked(picks_);
+}
+
+void Viewer::highlightFeatures(const QStringList& ids) {
+  QList<int> faces;
+  if (result_) {
+    for (size_t i = 0; i < result_->faceOwner.size(); ++i) {
+      if (ids.contains(QString::fromStdString(result_->faceOwner[i]))) faces.push_back(int(i));
+    }
+  }
+  highlightFaces(faces);
+}
+
+void Viewer::highlightFaces(const QList<int>& faces, const QList<int>& edges) {
+  if (ctx_.IsNull() || shape_.IsNull()) return;
+  ctx_->ClearSelected(false);
+  AIS_NListOfEntityOwner owners;
+  ctx_->MainSelector()->ActiveOwners(owners);
+  for (const Handle(SelectMgr_EntityOwner)& owner : owners) {
+    Handle(StdSelect_BRepOwner) bo = Handle(StdSelect_BRepOwner)::DownCast(owner);
+    if (bo.IsNull() || !bo->HasShape() || bo->Selectable() != shape_) continue;
+    const TopoDS_Shape& s = bo->Shape();
+    int fi = s.ShapeType() == TopAbs_FACE ? faceMap_.FindIndex(s) - 1 : -1;
+    int ei = s.ShapeType() == TopAbs_EDGE ? edgeMap_.FindIndex(s) - 1 : -1;
+    if ((fi >= 0 && faces.contains(fi)) || (ei >= 0 && edges.contains(ei))) ctx_->AddOrRemoveSelected(bo, false);
+  }
+  ctx_->UpdateCurrentViewer();
+  update();
+}
+
+void Viewer::flashChanges(const QStringList& added, const QStringList& modified, BuildPtr removedFrom) {
+  if (ctx_.IsNull() || shape_.IsNull() || !result_) return;
+  for (size_t i = 0; i < result_->faceOwner.size(); ++i) {
+    QString owner = QString::fromStdString(result_->faceOwner[i]);
+    if (added.contains(owner)) shape_->SetCustomColor(faceMap_(int(i) + 1), kAdded);
+    else if (modified.contains(owner)) shape_->SetCustomColor(faceMap_(int(i) + 1), kModified);
+  }
+  ctx_->Redisplay(shape_, false);
+  if (removedFrom && removedFrom->body) {
+    ghost_ = new AIS_Shape(cad::occtShape(removedFrom->body));
+    ghost_->SetColor(kRemoved);
+    ghost_->SetTransparency(0.8);
+    ctx_->Display(ghost_, AIS_Shaded, -1, false);
+    ctx_->Deactivate(ghost_);
+  }
+  view_->Invalidate();
+  update();
+  flashTimer_.start(1800);
+}
+
+QImage Viewer::grabView(int width, int height) {
+  if (view_.IsNull()) return {};
+  Image_PixMap pix;
+  if (!view_->ToPixMap(pix, width, height)) return {};
+  QImage img(int(pix.Width()), int(pix.Height()), QImage::Format_RGB888);
+  const bool bgr = pix.Format() == Image_Format_BGR || pix.Format() == Image_Format_BGRA || pix.Format() == Image_Format_BGR32;
+  const int bpp = int(pix.SizePixelBytes());
+  for (int y = 0; y < img.height(); ++y) {
+    const int srcRow = pix.IsTopDown() ? y : img.height() - 1 - y;
+    const uchar* src = pix.Data() + size_t(srcRow) * pix.SizeRowBytes();
+    uchar* dst = img.scanLine(y);
+    for (int x = 0; x < img.width(); ++x) {
+      const uchar* p = src + x * bpp;
+      dst[x * 3 + 0] = bgr ? p[2] : p[0];
+      dst[x * 3 + 1] = p[1];
+      dst[x * 3 + 2] = bgr ? p[0] : p[2];
+    }
+  }
+  return img;
+}
