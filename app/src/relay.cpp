@@ -609,6 +609,7 @@ QFuture<json> Relay::callTool(const QString& sid, const QString& name, const jso
         cad::State st;
         st.body = b->body;
         st.faceOwner = b->faceOwner;
+        st.faceLook = b->faceLook;
         try {
           std::vector<int> ids = edges ? cad::selectEdges(k, st, sel, b->params) : cad::selectFaces(k, st, sel, b->params);
           json list = json::array();

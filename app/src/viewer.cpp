@@ -1,7 +1,9 @@
 ﻿#include "viewer.h"
 
 #include <QLineF>
+#include <map>
 #include <QMouseEvent>
+#include <QToolTip>
 #include <QWheelEvent>
 
 #include <AIS_Shape.hxx>
@@ -284,15 +286,35 @@ void Viewer::mouseMoveEvent(QMouseEvent* e) {
   }
   // The left button is ours (selection), so OCCT never treats it as a view gesture.
   if (UpdateMousePosition(pos(e->position()), buttons(e->buttons() & ~Qt::LeftButton), flags(e->modifiers()), false)) update();
+  if (e->buttons() != Qt::NoButton) return;
+  int f = (!partMap_.isEmpty() || hasComponents_) ? faceAt(e->position()) : -1;
   // Hovering a part of an assembly lights up its row in the tree.
-  if (e->buttons() == Qt::NoButton && !partMap_.isEmpty()) {
-    QString part = partAt(e->position());
+  if (!partMap_.isEmpty()) {
+    QString part = f >= 0 ? partMap_.value(QString::fromStdString(result_->faceOwner[size_t(f)])) : QString();
     if (part != hoverPart_) { hoverPart_ = part; emit hoverPartChanged(part); }
+  }
+  // Hovering an imported component (a PCB footprint, say) shows its name.
+  if (hasComponents_) {
+    QString comp = componentOf(f);
+    if (comp != hoverComponent_) {
+      hoverComponent_ = comp;
+      if (comp.isEmpty()) QToolTip::hideText();
+      emit hintChanged(hint());
+    }
+    if (!comp.isEmpty()) QToolTip::showText(e->globalPosition().toPoint() + QPoint(14, 18), comp, this);
   }
 }
 
+QString Viewer::componentOf(int f) const {
+  if (!result_ || f < 0 || size_t(f) >= result_->faceLook.size() || !result_->faceLook[size_t(f)]) return {};
+  return QString::fromStdString(result_->faceLook[size_t(f)]->component);
+}
+
+QString Viewer::componentAt(const QPointF& p) { return componentOf(faceAt(p)); }
+
 void Viewer::leaveEvent(QEvent* e) {
   if (!hoverPart_.isEmpty()) { hoverPart_.clear(); emit hoverPartChanged({}); }
+  if (!hoverComponent_.isEmpty()) { hoverComponent_.clear(); QToolTip::hideText(); emit hintChanged(hint()); }
   QWidget::leaveEvent(e);
 }
 
@@ -348,20 +370,36 @@ void Viewer::restyle() {
   shape_->ClearCustomAspects();
   shape_->Attributes()->SetFaceBoundaryDraw(edges_);
   shape_->Attributes()->SetFaceBoundaryAspect(new Prs3d_LineAspect(dark_ ? Quantity_Color(0.05, 0.05, 0.06, Quantity_TOC_sRGB) : Quantity_Color(0.15, 0.15, 0.16, Quantity_TOC_sRGB), Aspect_TOL_SOLID, 1.0));
-  shape_->SetTransparency(xray_ ? 0.65 : 0.0);
-  // Assembly parts the user hid or made see-through (view only, not saved in the file).
+  // Per face: the imported color (a STEP file's, e.g. a KiCad board) and the state of its
+  // assembly part, hidden or see-through (view only, not saved in the file). Faces that look
+  // the same share one drawer: one per face would make a board with 15,000 faces slow to draw.
   hiddenFaces_.clear();
-  if (result_ && (!hiddenParts_.isEmpty() || !transparentParts_.isEmpty())) {
+  hasComponents_ = false;
+  if (result_) {
+    const bool partStates = !hiddenParts_.isEmpty() || !transparentParts_.isEmpty();
+    std::map<std::pair<const cad::FaceLook*, int>, Handle(AIS_ColoredDrawer)> drawers;
+    AIS_DataMapOfShapeDrawer& aspects = shape_->ChangeCustomAspectsMap();
     for (size_t i = 0; i < result_->faceOwner.size() && int(i) < faceMap_.Extent(); ++i) {
-      const QString part = partMap_.value(QString::fromStdString(result_->faceOwner[i]));
-      if (hiddenParts_.contains(part)) {
-        shape_->CustomAspects(faceMap_(int(i) + 1))->SetHidden(true);
-        hiddenFaces_.insert(int(i));
-      } else if (transparentParts_.contains(part)) {
-        shape_->SetCustomTransparency(faceMap_(int(i) + 1), 0.75);
+      const cad::FaceLook* look = i < result_->faceLook.size() ? result_->faceLook[i].get() : nullptr;
+      if (look && !look->component.empty()) hasComponents_ = true;
+      if (look && !look->colored) look = nullptr;
+      int state = 0;
+      if (partStates) {
+        const QString part = partMap_.value(QString::fromStdString(result_->faceOwner[i]));
+        state = hiddenParts_.contains(part) ? 1 : transparentParts_.contains(part) ? 2 : 0;
       }
+      if (state == 1) hiddenFaces_.insert(int(i));
+      if (!look && state == 0) continue;
+      const TopoDS_Shape& face = faceMap_(int(i) + 1);
+      auto& d = drawers[{look, state}];
+      if (!d.IsNull()) { aspects.Bind(face, d); continue; }
+      d = shape_->CustomAspects(face);
+      if (look) shape_->SetCustomColor(face, Quantity_Color(look->r, look->g, look->b, Quantity_TOC_RGB));
+      if (state == 1) d->SetHidden(true);
+      if (state == 2) shape_->SetCustomTransparency(face, 0.75);
     }
   }
+  shape_->SetTransparency(xray_ ? 0.65 : 0.0);  // after the custom aspects, so x-ray reaches them too
   ctx_->Redisplay(shape_, false);
   view_->Invalidate();
   update();
@@ -405,10 +443,16 @@ void Viewer::setXray(bool on) { xray_ = on; restyle(); }
 void Viewer::setPartMap(const QHash<QString, QString>& featureToPart) { partMap_ = featureToPart; }
 
 QString Viewer::partAt(const QPointF& at) {
-  if (ctx_.IsNull() || view_.IsNull() || !result_) return {};
+  int f = faceAt(at);
+  if (f < 0) return {};
+  return partMap_.value(QString::fromStdString(result_->faceOwner[size_t(f)]));
+}
+
+int Viewer::faceAt(const QPointF& at) {
+  if (ctx_.IsNull() || view_.IsNull() || !result_) return -1;
   Graphic3d_Vec2i p = pos(at);
   ctx_->MoveTo(p.x(), p.y(), view_, false);
-  if (!ctx_->HasDetected() || !ctx_->HasDetectedShape() || ctx_->DetectedInteractive() != shape_) return {};
+  if (!ctx_->HasDetected() || !ctx_->HasDetectedShape() || ctx_->DetectedInteractive() != shape_) return -1;
   const TopoDS_Shape& s = ctx_->DetectedShape();
   int f = -1;
   if (s.ShapeType() == TopAbs_FACE) f = faceMap_.FindIndex(s) - 1;
@@ -416,8 +460,8 @@ QString Viewer::partAt(const QPointF& at) {
     int ei = edgeMap_.FindIndex(s);
     if (ei > 0 && !edgeMap_(ei).IsEmpty()) f = faceMap_.FindIndex(edgeMap_(ei).First()) - 1;
   }
-  if (f < 0 || size_t(f) >= result_->faceOwner.size()) return {};
-  return partMap_.value(QString::fromStdString(result_->faceOwner[f]));
+  if (f < 0 || size_t(f) >= result_->faceOwner.size()) return -1;
+  return f;
 }
 
 void Viewer::setPartHidden(const QString& id, bool on) {
