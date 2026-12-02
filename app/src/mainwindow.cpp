@@ -206,10 +206,24 @@ void MainWindow::buildUi() {
   });
   connect(viewer_, &Viewer::picked, this, [this](const QList<Pick>& picks) {
     QStringList owners;
-    for (const Pick& p : picks) if (p.kind != "mesh" && !p.feature.isEmpty() && !owners.contains(p.feature)) owners << p.feature;
+    for (const Pick& p : picks) if (p.kind != "mesh" && p.kind != "body" && !p.feature.isEmpty() && !owners.contains(p.feature)) owners << p.feature;
     tree_->selectIds(owners);
     if (!owners.isEmpty()) showProperties(owners.first());
     chat_->selectionChanged();
+  });
+  // Double-click on the model: the whole body (the part that face belongs to).
+  connect(viewer_, &Viewer::bodyRequested, this, [this](const QString& featureId) {
+    const json& doc = model_->doc();
+    const bool hasParts = doc.contains("parts") && doc["parts"].is_array() && !doc["parts"].empty();
+    auto partOf = [&](const json& f) {
+      std::string p = f.value("part", std::string());
+      return p.empty() && hasParts ? doc["parts"][0].value("id", std::string()) : p;
+    };
+    std::string part;
+    for (const auto& f : doc["features"]) if (f.value("id", "") == featureId.toStdString()) part = partOf(f);
+    QStringList ids;
+    for (const auto& f : doc["features"]) if (!hasParts || partOf(f) == part) ids << QString::fromStdString(f.value("id", ""));
+    viewer_->selectBody(QString::fromStdString(part), ids);
   });
   connect(viewer_, &Viewer::markClicked, chat_, &ChatPanel::focusMarkNote);
   connect(viewer_, &Viewer::hintChanged, hint_, &QLabel::setText);
@@ -769,6 +783,13 @@ QString MainWindow::selectionContext() const {
   BuildPtr b = model_->last();
   for (const Pick& p : viewer_->picks()) {
     if (p.kind == "mesh") { parts << ownerLabel(p.feature); continue; }
+    if (p.kind == "body") {  // the whole body: an assembly part, or the one solid
+      QString name;
+      for (const auto& pt : model_->doc().value("parts", json::array()))
+        if (QString::fromStdString(pt.value("id", "")) == p.feature) name = QString::fromStdString(pt.value("name", pt.value("id", "")));
+      parts << (p.feature.isEmpty() ? QString("the whole body") : QString("the whole body of part \"%1\" [%2]").arg(name, p.feature));
+      continue;
+    }
     QString d = QString("%1 %2").arg(p.kind).arg(p.index);
     if (b && b->body && p.kind == "face") {
       const auto& fi = model_->kernelUnsafe().faces(b->body);  // caches are filled on the worker; read-only here

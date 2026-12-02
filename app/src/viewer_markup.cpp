@@ -158,7 +158,7 @@ QString Viewer::hint() const {
   if (tool_ == "arrow") return "Drag from the surface to show a direction · click for an arrow at the surface";
   if (tool_ == "measure") return drafting_ ? "Click the second point · Esc to cancel" : "Click the first point";
   if (tool_ == "erase") return "Click a mark to delete it";
-  return "Middle-drag rotate · right-drag pan · scroll zoom · click to select";
+  return "Click select (Ctrl adds) · double-click body · middle rotate · right pan · wheel zoom";
 }
 
 void Viewer::setTool(const QString& tool) {
