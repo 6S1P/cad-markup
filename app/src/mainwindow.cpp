@@ -257,6 +257,10 @@ void MainWindow::buildUi() {
       const bool clear = viewer_->transparentParts().contains(id);
       m.addAction(clear ? "Make opaque" : "Make transparent", this, [this, id, clear]() { partAction(id, clear ? "opaque" : "transparent"); });
       m.addAction("Select this part", this, [this, id]() { partAction(id, "select"); });
+      if (!boardSources(id).isEmpty()) {
+        m.addSeparator();
+        m.addAction("Refresh from KiCad", this, [this, id]() { partAction(id, "kicad"); });
+      }
     }
     if (anyChanged) {
       if (!id.isEmpty()) m.addSeparator();
@@ -264,6 +268,7 @@ void MainWindow::buildUi() {
     }
     m.exec(at);
   });
+  connect(model_, &AppModel::docChanged, this, [this]() { watchBoards(); });  // live link to KiCad boards
   connect(viewer_, &Viewer::markClicked, chat_, &ChatPanel::focusMarkNote);
   connect(viewer_, &Viewer::hintChanged, hint_, &QLabel::setText);
   hint_->setText(viewer_->hint());
@@ -799,6 +804,7 @@ void MainWindow::onRebuilt(BuildPtr r) {
   else if (r->body) s = QString("%1%2 mm³ · %3 faces · %4 ms")
                           .arg(errors ? QString("%1 error%2 · ").arg(errors).arg(errors > 1 ? "s" : "") : "")
                           .arg(r->volume, 0, 'f', 1).arg(r->faceCount).arg(r->ms, 0, 'f', 0);
+  if (!statusNote_.isEmpty()) s = statusNote_ + (s.isEmpty() ? "" : " · " + s);
   status_->setText(s);
   updateTitle();
 }
@@ -1145,6 +1151,7 @@ bool MainWindow::openFile(const QString& path) {
   aiChanged_.clear();
   markup_->clear();
   model_->load(doc, path);
+  QTimer::singleShot(0, this, &MainWindow::syncStaleBoards);
   QSettings().setValue("lastDir", QFileInfo(path).absolutePath());
   addRecent(path);
   updateTitle();
@@ -1235,10 +1242,134 @@ void MainWindow::importBoard(const QString& board, std::function<void(QString)> 
       QString err = edit({{{"op", "parts"}, {"value", parts}}, {{"op", "insert"}, {"feature", feature}}}, "Import " + fi.fileName());
       if (!err.isEmpty()) return fail(err);
       --boardImports_;
-      status_->setText("Imported " + name + (ex.reused ? " (unchanged since the last export)" : ""));
+      noteStatus("Imported " + name + " from KiCad");
       if (model_->path().isEmpty() && windowFilePath().isEmpty()) setWindowFilePath(board);
       updateTitle();
       QTimer::singleShot(400, viewer_, &Viewer::fit);
+      if (done) done({});
+    });
+  });
+}
+
+// A note that stays in front of the status (the rebuild that follows would replace it at once).
+void MainWindow::noteStatus(const QString& note) {
+  statusNote_ = note;
+  status_->setText(note);
+  QTimer::singleShot(10000, this, [this, note]() {
+    if (statusNote_ != note) return;
+    statusNote_.clear();
+    QString t = status_->text();
+    if (t.startsWith(note)) status_->setText(t.mid(note.size()).remove(QRegularExpression("^ · ")));
+  });
+}
+
+QStringList MainWindow::boardSources(const QString& partId) const {
+  const json& doc = model_->doc();
+  const bool hasParts = doc.contains("parts") && doc["parts"].is_array() && !doc["parts"].empty();
+  QStringList out;
+  for (const auto& f : doc.value("features", json::array())) {
+    if (f.value("type", "") != "import" || !f.contains("source") || !f["source"].is_string()) continue;
+    std::string part = f.value("part", std::string());
+    if (part.empty() && hasParts) part = doc["parts"][0].value("id", "");
+    if (!partId.isEmpty() && part != partId.toStdString()) continue;
+    QString src = QString::fromStdString(f["source"].get<std::string>());
+    if (kicad::isBoard(src) && !out.contains(src)) out << src;
+  }
+  return out;
+}
+
+// Keeps the watcher on exactly the boards the model's imports came from.
+void MainWindow::watchBoards() {
+  if (!boardWatch_) {
+    boardWatch_ = new QFileSystemWatcher(this);
+    boardTimer_ = new QTimer(this);
+    boardTimer_->setSingleShot(true);
+    boardTimer_->setInterval(1500);  // KiCad writes the file in steps; act once it is done
+    connect(boardWatch_, &QFileSystemWatcher::fileChanged, this, [this](const QString& path) {
+      // Saving by replacing the file drops it from the watcher: watch it again.
+      if (QFileInfo::exists(path) && !boardWatch_->files().contains(path)) boardWatch_->addPath(path);
+      boardsChanged_.insert(path);
+      boardTimer_->start();
+    });
+    connect(boardTimer_, &QTimer::timeout, this, [this]() {
+      const QSet<QString> changed = std::exchange(boardsChanged_, {});
+      for (const QString& b : changed) {
+        if (!QFileInfo::exists(b)) {  // still being replaced: try again shortly
+          boardsChanged_.insert(b);
+          boardTimer_->start();
+          continue;
+        }
+        for (const QString& src : boardSources())
+          if (QFileInfo(src).absoluteFilePath() == QFileInfo(b).absoluteFilePath()) refreshBoard(src, "changed");
+      }
+    });
+  }
+  QStringList want;
+  for (const QString& b : boardSources())
+    if (QFileInfo::exists(b)) want << QDir::toNativeSeparators(QFileInfo(b).absoluteFilePath());
+  QStringList have = boardWatch_->files();
+  for (const QString& f : have) if (!want.contains(f)) boardWatch_->removePath(f);
+  for (const QString& f : want) if (!have.contains(f)) boardWatch_->addPath(f);
+}
+
+void MainWindow::syncStaleBoards() {
+  for (const QString& b : boardSources()) {
+    if (!QFileInfo::exists(b)) continue;  // the board isn't on this PC: keep the STEP there is
+    const QString want = QDir::fromNativeSeparators(kicad::cachedStep(b));
+    bool stale = false;
+    for (const auto& f : model_->doc()["features"])
+      if (f.value("type", "") == "import" && QString::fromStdString(f.value("source", "")) == b) {
+        QString file = QString::fromStdString(f.value("file", ""));
+        stale |= file != want || !QFileInfo::exists(file);
+      }
+    if (stale) refreshBoard(b, "open");
+  }
+}
+
+void MainWindow::refreshBoard(const QString& board, const QString& why, std::function<void(QString)> done) {
+  const QString name = QFileInfo(board).completeBaseName();
+  auto fail = [this, done, name, why](const QString& err) {
+    --boardImports_;
+    status_->setText({});
+    if (done) done(err);
+    else if (why == "menu") warnLater("Refresh from KiCad", err);
+    else noteStatus(name + " not updated from KiCad: " + err.left(160));
+  };
+  if (boardsRefreshing_.contains(board)) {  // one at a time; once more afterwards if it changed again
+    boardsAgain_.insert(board);
+    if (done) done({});
+    return;
+  }
+  boardsRefreshing_.insert(board);
+  ++boardImports_;
+  status_->setText("Updating " + name + " from KiCad…");
+  kicad::exportStep(board, this, [=](kicad::Export ex) {
+    auto finished = [this, board, why]() {
+      boardsRefreshing_.remove(board);
+      if (boardsAgain_.remove(board)) refreshBoard(board, why);
+    };
+    if (!ex.error.isEmpty()) { finished(); return fail(ex.error); }
+    stepcheck::checkLater(ex.step, this, [=](QString bad, json) {
+      finished();
+      if (!bad.isEmpty()) return fail(bad);
+      // Every import of this board now reads the new STEP; parts keep their placement.
+      std::vector<json> ops;
+      const std::string step = QDir::fromNativeSeparators(ex.step).toStdString();
+      for (const auto& f : model_->doc()["features"])
+        if (f.value("type", "") == "import" && QString::fromStdString(f.value("source", "")) == board && f.value("file", "") != step)
+          ops.push_back({{"op", "set"}, {"id", f.value("id", "")}, {"path", "file"}, {"value", step}});
+      --boardImports_;
+      if (ops.empty()) {
+        noteStatus(name + " is up to date with KiCad");
+        if (done) done({});
+        return;
+      }
+      QString err = edit(ops, "Update " + name + " from KiCad");
+      if (!err.isEmpty()) {
+        ++boardImports_;
+        return fail(err);
+      }
+      noteStatus(QString("Updated %1 from KiCad%2").arg(name, why == "changed" ? " (the board was saved)" : ""));
       if (done) done({});
     });
   });
@@ -1653,6 +1784,10 @@ void MainWindow::partAction(const QString& id, const QString& action) {
     else if (action == "hide" || action == "show") viewer_->setPartHidden(id, action == "hide");
     else viewer_->setPartTransparent(id, action == "transparent");
     tree_->setPartStates(viewer_->hiddenParts(), viewer_->transparentParts());
+    return;
+  }
+  if (action == "kicad") {  // the part's (or, without an id, every) KiCad board, exported again
+    for (const QString& b : boardSources(id)) refreshBoard(b, "menu");
     return;
   }
   if (action == "select") {

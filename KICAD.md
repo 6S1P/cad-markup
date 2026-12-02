@@ -79,6 +79,28 @@ read as fully visible.
 **Not verified:** KiCad 8 or 9 (only 10.0.6 is installed; options are picked from `--help`);
 the "not installed" message box seen on screen (its text is unit-tested); macOS/Linux paths.
 
+## 4. Live link to KiCad: done
+
+- The app watches every board an import came from (`"source"`). When KiCad saves it, the app
+  waits 1.5 s (KiCad writes in steps; a file replaced on save is watched again), exports it in
+  the background and points every import of that board at the new STEP: one undoable edit
+  "Update <board> from KiCad". The part keeps its placement; the view doesn't move. The status
+  line says "Updated <board> from KiCad (the board was saved)" for 10 s.
+- Opening a saved model: boards that changed since (or whose cached STEP is gone, e.g. on
+  another PC) are exported again right away. A board that isn't on this PC is left alone.
+- Right-click a part (in the view or the tree) → **Refresh from KiCad** (only on parts with a
+  board).
+- One export per board at a time; a save during an export runs one more afterwards.
+- Checked by hand: a copy of `test/tiny.kicad_pcb` edited while the app ran (30 → 50 mm wide,
+  updated in ~10 s); a saved model whose board changed and whose STEP was gone (updated on
+  open: screenshot); the menu action; a **copy** of the DepthBoard project with J1 moved in the
+  file (updated 12 s after saving: before/after screenshots). The real boards were not touched.
+- PR: https://github.com/6S1P/cad-markup/pull/32
+
+**Not verified:** saving from the KiCad GUI itself (tested by writing the file; KiCad saves
+through a temp file + rename, which the re-watch handles, but I didn't click Save in KiCad);
+the menu entry on screen (it's in the code paths I ran, but menus don't show in `--shot`).
+
 ## Open questions
 
 - None yet.

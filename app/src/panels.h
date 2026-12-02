@@ -55,6 +55,7 @@ private:
   void applyCollapse();
   void toggleCollapsed(const QString& key);
   QSet<QString> collapsed_;  // part / folder rows that are closed (kept across refreshes)
+  bool partHasBoard(const QString& id) const;
   cad::json lastDoc_;        // the document shown (folder menus need every feature's folder)
   QSet<QString> hiddenParts_, transparentParts_;  // shown on the part rows (the viewer owns them)
 };
