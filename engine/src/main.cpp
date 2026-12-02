@@ -40,16 +40,18 @@ std::string stem(const std::string& path) {
 
 // Mesh for viewers: per-face index ranges plus the feature that owns each face, so a
 // click on a triangle maps to a face and then to the feature to edit.
-json meshJson(const Mesh& m, const std::vector<std::string>& owner) {
+json meshJson(const Mesh& m, const std::vector<std::string>& owner, const std::vector<FaceLookPtr>& looks) {
   json j;
   j["positions"] = m.positions;
   j["normals"] = m.normals;
   j["indices"] = m.indices;
   json faces = json::array();
   for (size_t i = 0; i < m.faceRanges.size(); ++i) {
-    faces.push_back({{"start", m.faceRanges[i][0]},
-                     {"count", m.faceRanges[i][1]},
-                     {"feature", i < owner.size() ? owner[i] : ""}});
+    json face = {{"start", m.faceRanges[i][0]}, {"count", m.faceRanges[i][1]}, {"feature", i < owner.size() ? owner[i] : ""}};
+    const FaceLook* look = i < looks.size() ? looks[i].get() : nullptr;
+    if (look && look->colored) face["color"] = {look->r, look->g, look->b};
+    if (look && !look->component.empty()) face["component"] = look->component;
+    faces.push_back(face);
   }
   j["faces"] = faces;
   return j;
@@ -130,7 +132,7 @@ int main(int argc, char** argv) {
       if (!meshOut.empty()) {
         std::ofstream out(meshOut, std::ios::binary);
         if (!out) throw KernelError("cannot write " + meshOut);
-        out << meshJson(kernel->mesh(res.body, 0.05), res.faceOwner).dump();
+        out << meshJson(kernel->mesh(res.body, 0.05), res.faceOwner, res.faceLook).dump();
         outputs["mesh"] = meshOut;
       }
     }

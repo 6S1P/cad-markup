@@ -34,6 +34,7 @@ struct PartResult {
 struct RebuildResult {
   Shape body;                          // null if no feature made a solid
   std::vector<std::string> faceOwner;  // feature id per face of `body`
+  std::vector<FaceLookPtr> faceLook;   // per face of `body`: color / component name, or null
   std::vector<FeatureStatus> features;
   std::vector<PartResult> parts;       // one per part (empty when the document has no parts)
   std::map<std::string, double> parameters;

@@ -394,6 +394,58 @@ TEST_CASE("renaming a feature reuses the cache") {
   CHECK(status(r, "base").name == "Plate");
 }
 
+TEST_CASE("STEP import keeps the file's colors and component names") {
+  // tests/data/colored_assembly.step (made by make_colored_assembly.cpp): a board assembly with
+  // a red chip used twice (U1, U2), a blue resistor R1 with a green top face, and an uncolored J1.
+  const std::string file = std::string(CADENGINE_TEST_DATA_DIR) + "/colored_assembly.step";
+  std::vector<FaceLookPtr> looks;
+  Shape s = kernel().readStep(file, &looks);
+  REQUIRE(looks.size() == kernel().faces(s).size());
+  CHECK(looks.size() == 24);
+  std::map<std::string, int> perComponent;
+  int red = 0, blue = 0, green = 0, plain = 0;
+  for (const auto& l : looks) {
+    REQUIRE(l);
+    ++perComponent[l->component];
+    if (!l->colored) ++plain;
+    else if (l->r > 0.5f && l->g < 0.2f && l->b < 0.2f) ++red;
+    else if (l->b > 0.5f && l->r < 0.2f && l->g < 0.2f) ++blue;
+    else if (l->g > 0.5f && l->r < 0.2f && l->b < 0.2f) ++green;
+  }
+  CHECK(perComponent["U1 \xC2\xB7 QFN-16"] == 6);
+  CHECK(perComponent["U2 \xC2\xB7 QFN-16"] == 6);
+  CHECK(perComponent["R1 \xC2\xB7 R_0402"] == 6);
+  CHECK(perComponent["J1 \xC2\xB7 PinHeader"] == 6);
+  CHECK(red == 12);
+  CHECK(blue == 5);
+  CHECK(green == 1);
+  CHECK(plain == 6);
+  // Without `looks` it is the same shape.
+  CHECK(kernel().faces(kernel().readStep(file)).size() == 24);
+}
+
+TEST_CASE("import: colors and names stay on the faces through later features") {
+  std::string file = std::string(CADENGINE_TEST_DATA_DIR) + "/colored_assembly.step";
+  for (char& c : file) if (c == '\\') c = '/';
+  Engine e(kernel());
+  // A hole through U1 (at x 0..3): its faces keep U1's look, the hole's own faces have none.
+  auto r = build(e, doc(R"([{"id": "board", "type": "import", "file": ")" + file + R"("},
+    {"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "circle", "center": [1.5, 1.5], "r": 0.5}]},
+    {"id": "cut1", "type": "extrude", "sketch": "s1", "through_all": true, "op": "cut"}])"));
+  CHECK(status(r, "cut1").status == "ok");
+  REQUIRE(r.faceLook.size() == r.faceOwner.size());
+  int u1 = 0, bare = 0;
+  for (size_t i = 0; i < r.faceLook.size(); ++i) {
+    if (r.faceLook[i] && r.faceLook[i]->component == "U1 \xC2\xB7 QFN-16") ++u1;
+    if (!r.faceLook[i]) {
+      ++bare;
+      CHECK(r.faceOwner[i] == "cut1");
+    }
+  }
+  CHECK(u1 == 6);
+  CHECK(bare >= 1);
+}
+
 TEST_CASE("STEP import: a solid with a void (BREP_WITH_VOIDS) loads as its outer shell") {
   // OCCT 7.9 can crash on such solids (seen in the ESP32-S3-MINI-1 model), so the reader drops
   // the void: the cavity is inside the solid and can't be seen from outside.

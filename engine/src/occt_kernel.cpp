@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <map>
+#include <tuple>
 #include <sstream>
 
 #include <BRepAdaptor_Curve.hxx>
@@ -43,6 +45,8 @@
 #include <Message_PrinterOStream.hxx>
 #include <Interface_Static.hxx>
 #include <Poly_Triangulation.hxx>
+#include <Quantity_Color.hxx>
+#include <STEPCAFControl_Reader.hxx>
 #include <STEPControl_Reader.hxx>
 #include <STEPControl_Writer.hxx>
 #include <ShapeFix_Face.hxx>
@@ -55,6 +59,16 @@
 #include <XSControl_Reader.hxx>
 #include <StlAPI_Writer.hxx>
 #include <TCollection_HAsciiString.hxx>
+#include <TDF_Label.hxx>
+#include <TDF_LabelSequence.hxx>
+#include <TDataStd_Name.hxx>
+#include <TDocStd_Document.hxx>
+#include <TopTools_DataMapOfShapeInteger.hxx>
+#include <TopoDS_Iterator.hxx>
+#include <XCAFApp_Application.hxx>
+#include <XCAFDoc_ColorTool.hxx>
+#include <XCAFDoc_DocumentTool.hxx>
+#include <XCAFDoc_ShapeTool.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
@@ -145,6 +159,126 @@ int dropStepVoids(XSControl_Reader& r) {
   }
   return n;
 }
+
+// ---- STEP with colors and names (XCAF) ------------------------------------------------
+
+std::string labelName(const TDF_Label& l) {
+  Handle(TDataStd_Name) n;
+  if (l.IsNull() || !l.FindAttribute(TDataStd_Name::GetID(), n)) return "";
+  const TCollection_ExtendedString& e = n->Get();
+  std::string out(size_t(e.LengthOfCString()) + 1, '\0');
+  char* p = out.data();
+  out.resize(size_t(e.ToUTF8CString(p)));
+  while (!out.empty() && (out.back() == ' ' || out.back() == '\0')) out.pop_back();
+  return out;
+}
+
+// "U3 · ESP32-S3-MINI-1": the instance name (a KiCad reference) and the part's name. Names
+// that only number the occurrence (NAUO12, =>[0:1:1:3]) or repeat the part name are left out.
+std::string componentName(const std::string& instance, const std::string& part) {
+  bool generic = instance.empty() || instance == part || instance.rfind("NAUO", 0) == 0 || instance.rfind("=>", 0) == 0;
+  if (generic) return part;
+  if (part.empty()) return instance;
+  return instance + " \xC2\xB7 " + part;  // middle dot
+}
+
+struct StyledRead {
+  Handle(XCAFDoc_ShapeTool) shapes;
+  Handle(XCAFDoc_ColorTool) colors;
+  BRep_Builder builder;
+  TopoDS_Compound all;
+  int count = 0;
+  std::vector<FaceLookPtr> lookTable;  // distinct looks
+  std::map<std::tuple<int, int, int, std::string>, int> lookIndex;
+  TopTools_DataMapOfShapeInteger faceLook;  // placed face -> index in lookTable
+
+  bool colorOf(const TDF_Label& l, Quantity_Color& c) const {
+    return colors->GetColor(l, XCAFDoc_ColorSurf, c) || colors->GetColor(l, XCAFDoc_ColorGen, c);
+  }
+  int look(bool colored, const Quantity_Color& c, const std::string& component) {
+    if (!colored && component.empty()) return -1;
+    auto key = std::make_tuple(colored ? int(c.Red() * 10000) : -1, colored ? int(c.Green() * 10000) : -1,
+                               colored ? int(c.Blue() * 10000) : -1, component);
+    auto it = lookIndex.find(key);
+    if (it != lookIndex.end()) return it->second;
+    auto fl = std::make_shared<FaceLook>();
+    fl->colored = colored;
+    if (colored) {
+      fl->r = float(c.Red());
+      fl->g = float(c.Green());
+      fl->b = float(c.Blue());
+    }
+    fl->component = component;
+    lookTable.push_back(fl);
+    lookIndex[key] = int(lookTable.size()) - 1;
+    return int(lookTable.size()) - 1;
+  }
+
+  // A part (a shape that isn't an assembly), placed with `loc`. Its color: its sub-shape labels
+  // (solids, faces...), else its own label, else what it inherited from its instances.
+  void part(const TDF_Label& l, const TopLoc_Location& loc, bool colored, Quantity_Color c, const std::string& component) {
+    TopoDS_Shape s = shapes->GetShape(l);
+    if (s.IsNull()) return;
+    Quantity_Color own;
+    if (colorOf(l, own)) {
+      colored = true;
+      c = own;
+    }
+    TopTools_IndexedMapOfShape faces;
+    TopExp::MapShapes(s, TopAbs_FACE, faces);
+    std::vector<int> looks(size_t(faces.Extent()), look(colored, c, component));
+    TDF_LabelSequence subs;
+    if (shapes->GetSubShapes(l, subs)) {
+      // General (compound, solid, shell) before specific (face): the more specific color wins.
+      std::vector<std::pair<int, TDF_Label>> order;
+      for (int i = 1; i <= subs.Length(); ++i) {
+        TopoDS_Shape sub = shapes->GetShape(subs.Value(i));
+        if (!sub.IsNull()) order.push_back({int(sub.ShapeType()), subs.Value(i)});
+      }
+      std::stable_sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+      for (const auto& [type, sl] : order) {
+        Quantity_Color sc;
+        if (!colorOf(sl, sc)) continue;
+        int li = look(true, sc, component);
+        for (TopExp_Explorer e(shapes->GetShape(sl), TopAbs_FACE); e.More(); e.Next()) {
+          int k = faces.FindIndex(e.Current());
+          if (k > 0) looks[size_t(k - 1)] = li;
+        }
+      }
+    }
+    TopoDS_Shape placed = s.Moved(loc);
+    TopTools_IndexedMapOfShape placedFaces;
+    TopExp::MapShapes(placed, TopAbs_FACE, placedFaces);
+    for (int k = 1; k <= placedFaces.Extent() && k <= int(looks.size()); ++k)
+      if (looks[size_t(k - 1)] >= 0) faceLook.Bind(placedFaces(k), looks[size_t(k - 1)]);
+    builder.Add(all, placed);
+    ++count;
+  }
+
+  // Walks an assembly. The first level under the root names the component (a KiCad footprint).
+  void walk(const TDF_Label& l, const TopLoc_Location& loc, bool colored, Quantity_Color c, const std::string& component, int depth) {
+    if (!shapes->IsAssembly(l)) {
+      part(l, loc, colored, c, component);
+      return;
+    }
+    TDF_LabelSequence kids;
+    shapes->GetComponents(l, kids, false);
+    for (int i = 1; i <= kids.Length(); ++i) {
+      const TDF_Label& inst = kids.Value(i);
+      TDF_Label ref;
+      if (!shapes->GetReferredShape(inst, ref)) continue;
+      bool kidColored = colored;
+      Quantity_Color kc = c;
+      Quantity_Color own;
+      if (colorOf(inst, own)) {
+        kidColored = true;
+        kc = own;
+      }
+      std::string name = depth == 0 ? componentName(labelName(inst), labelName(ref)) : component;
+      walk(ref, loc * shapes->GetLocation(inst), kidColored, kc, name, depth + 1);
+    }
+  }
+};
 
 std::string bopErrors(const BRepAlgoAPI_BooleanOperation& op) {
   std::ostringstream ss;
@@ -665,14 +799,47 @@ public:
     });
   }
 
-  Shape readStep(const std::string& path) override {
+  Shape readStep(const std::string& path, std::vector<FaceLookPtr>* looks) override {
     return guarded("STEP import", [&] {
-      STEPControl_Reader r;
+      // Read as an XCAF document so the file's colors and names come along.
+      Handle(XCAFApp_Application) app = XCAFApp_Application::GetApplication();
+      Handle(TDocStd_Document) doc;
+      app->NewDocument("BinXCAF", doc);
+      struct Closer {
+        Handle(XCAFApp_Application) app;
+        Handle(TDocStd_Document) doc;
+        ~Closer() {
+          if (!doc.IsNull() && doc->IsOpened()) app->Close(doc);
+        }
+      } closer{app, doc};
+      STEPCAFControl_Reader r;
+      r.SetColorMode(true);
+      r.SetNameMode(true);
+      r.SetLayerMode(false);
+      r.SetPropsMode(false);
       if (r.ReadFile(path.c_str()) != IFSelect_RetDone) throw KernelError("cannot read STEP file " + path);
-      dropStepVoids(r);
-      r.TransferRoots();
-      TopoDS_Shape s = r.OneShape();
-      if (s.IsNull()) throw KernelError("STEP file " + path + " has no shape");
+      dropStepVoids(r.ChangeReader());
+      if (!r.Transfer(doc)) throw KernelError("cannot read the shapes in STEP file " + path);
+      StyledRead sr;
+      sr.shapes = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
+      sr.colors = XCAFDoc_DocumentTool::ColorTool(doc->Main());
+      sr.builder.MakeCompound(sr.all);
+      TDF_LabelSequence roots;
+      sr.shapes->GetFreeShapes(roots);
+      for (int i = 1; i <= roots.Length(); ++i) sr.walk(roots.Value(i), TopLoc_Location(), false, Quantity_Color(), "", 0);
+      if (sr.count == 0) throw KernelError("STEP file " + path + " has no shape");
+      // A file with one part gives that shape itself (as before), not a compound around it.
+      TopoDS_Shape s = sr.all;
+      if (sr.count == 1) s = TopoDS_Iterator(sr.all).Value();
+      if (looks) {
+        TopTools_IndexedMapOfShape faces;
+        TopExp::MapShapes(s, TopAbs_FACE, faces);
+        looks->assign(size_t(faces.Extent()), nullptr);
+        for (int k = 1; k <= faces.Extent(); ++k) {
+          int li = -1;
+          if (sr.faceLook.Find(faces(k), li) && li >= 0) (*looks)[size_t(k - 1)] = sr.lookTable[size_t(li)];
+        }
+      }
       return wrap(s);
     });
   }

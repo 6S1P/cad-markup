@@ -87,6 +87,15 @@ struct Mesh {
   std::vector<std::array<uint32_t, 2>> faceRanges;  // per face: first index, index count
 };
 
+// How a face looks, and which component of an imported assembly it belongs to (from the
+// STEP file's colors and names). Shared by all faces that look the same.
+struct FaceLook {
+  bool colored = false;
+  float r = 0, g = 0, b = 0;  // the file's color (linear RGB 0..1, as OpenCascade reads it)
+  std::string component;      // e.g. "U3 · ESP32-S3-MINI-1" ("" when not in an assembly)
+};
+using FaceLookPtr = std::shared_ptr<const FaceLook>;
+
 class KernelError : public std::runtime_error {
 public:
   using std::runtime_error::runtime_error;
@@ -137,7 +146,9 @@ public:
   virtual Mesh mesh(const Shape& s, double tolerance) = 0;
   virtual void writeStep(const Shape& s, const std::string& path, const std::string& name) = 0;
   virtual void writeStl(const Shape& s, const std::string& path, double tolerance) = 0;
-  virtual Shape readStep(const std::string& path) = 0;
+  // Reads every solid of a STEP file. With `looks`, also fills one entry per face of the
+  // result (null = no color and no component).
+  virtual Shape readStep(const std::string& path, std::vector<FaceLookPtr>* looks = nullptr) = 0;
 };
 
 std::unique_ptr<Kernel> makeOcctKernel();

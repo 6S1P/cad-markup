@@ -14,11 +14,12 @@ find_package(nlohmann_json 3 REQUIRED)
 
 # Only the OCCT toolkits we use. STEP/STL moved into TKDESTEP/TKDESTL in OCCT 7.8.
 set(OCCT_LIBS TKernel TKMath TKG2d TKG3d TKGeomBase TKBRep TKGeomAlgo TKTopAlgo TKPrim
-              TKBO TKBool TKFillet TKOffset TKShHealing TKMesh TKXSBase)
+              TKBO TKBool TKFillet TKOffset TKShHealing TKMesh TKXSBase
+              TKCDF TKLCAF TKCAF TKXCAF)
 if(TARGET TKDESTEP)
   list(APPEND OCCT_LIBS TKDESTEP TKDESTL)
 else()
-  list(APPEND OCCT_LIBS TKSTEP TKSTEPBase TKSTEPAttr TKSTEP209 TKSTL)
+  list(APPEND OCCT_LIBS TKSTEP TKSTEPBase TKSTEPAttr TKSTEP209 TKSTL TKXDESTEP)
 endif()
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
@@ -55,7 +56,8 @@ if(CADENGINE_TESTS)
   target_link_libraries(cadengine_tests PRIVATE cadengine doctest::doctest)
   target_compile_options(cadengine_tests PRIVATE ${CADENGINE_WARNINGS})
   target_compile_definitions(cadengine_tests PRIVATE
-    CADENGINE_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples")
+    CADENGINE_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples"
+    CADENGINE_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
   include(doctest)
   doctest_discover_tests(cadengine_tests)
 endif()
