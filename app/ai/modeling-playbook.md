@@ -66,6 +66,10 @@ Values may be numbers or expressions with parameters ("w/2 + 3", sin/cos in degr
   origin in its own coordinates and place it with "at"; set the list with {op: "parts", value}.
   Use parts only when the user wants separate pieces (box + lid), not for features of one solid.
 - feature "suppressed": true skips it; document "rollback": id stops the rebuild after it.
+- feature "folder": "Boss ears" (or "Bezel/Boss ears" to nest) groups it in a collapsible folder in the
+  tree. Display only: it never changes the build order or geometry. Use folders for big parts
+  (shape, bosses, holes, details), keep a folder's features next to each other, and set it with
+  {"op": "set", "id", "path": "folder", "value": "..."} (null removes it).
 
 ## Selectors
 An object (all keys must match) or an array (union):

@@ -85,9 +85,16 @@ as a skill and in the MCP server later).
 - **Signing in:** if Claude Code isn't signed in (or the sign-in expired), the chat shows a
   *Sign in* card. It runs `claude auth login`, which opens the browser; paste the code into
   the card if the page shows one. The message is sent again once you're in. No terminal.
-- Mouse: middle-drag rotates about the point under the cursor, Ctrl+middle or right-drag
-  pans, wheel zooms at the cursor, left-click picks a face/edge (its feature is selected
-  in the tree). Ctrl+1–8 standard views, F fit, X x-ray; Section and Edges in View.
+- Mouse (like SolidWorks): the left button only selects, it never turns the view. Click
+  picks an edge when close to one, else the face (its feature is selected in the tree);
+  Ctrl/Shift+click adds or removes; double-click selects the whole body (its part).
+  Middle-drag rotates about the point under the cursor, Ctrl+middle or right-drag pans,
+  wheel zooms at the cursor (a notch goes ~3x as far as before). Ctrl+1–8 standard views,
+  F fit, X x-ray; Section and Edges in View.
+- **Folders:** click a part's chevron to fold it. Right-click features → *Move to folder…*
+  ("Bezel/Boss ears" nests); right-click a folder to rename or remove it (its features stay).
+  A folder is a feature's `"folder"` field: display only, it never changes the build order,
+  the geometry or the rebuild. Claude uses folders too.
 - Tree: double-click to rename, drag to reorder (the engine refuses impossible orders),
   right-click for suppress / roll back / delete. Properties: edit any value (numbers or
   expressions like `w/2 + 3`). Errors show the engine's suggestion with an *Apply* button.

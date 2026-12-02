@@ -37,7 +37,8 @@ void collectParams(const json& v, const Params& params, std::set<std::string>& o
 // it, and through the chain every feature after it.
 std::string stepKey(const std::string& prev, const Feature& f, const Params& params) {
   json data = f.data;
-  data.erase("name");  // renaming a feature does not change its geometry
+  data.erase("name");    // renaming a feature does not change its geometry
+  data.erase("folder");  // nor does putting it in a tree folder (display only)
   std::string text = prev + "\n" + data.dump();
   std::set<std::string> used;
   collectParams(f.data, params, used);
