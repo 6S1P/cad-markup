@@ -394,6 +394,29 @@ TEST_CASE("renaming a feature reuses the cache") {
   CHECK(status(r, "base").name == "Plate");
 }
 
+TEST_CASE("STEP import: a solid with a void (BREP_WITH_VOIDS) loads as its outer shell") {
+  // OCCT 7.9 can crash on such solids (seen in the ESP32-S3-MINI-1 model), so the reader drops
+  // the void: the cavity is inside the solid and can't be seen from outside.
+  Engine e(kernel());
+  auto r = build(e, doc(std::string("[") + kBox + "]", kBoxParams));
+  Shape cavity = kernel().cylinder({0, 0, 3}, {0, 0, 1}, 2, 4);  // fully inside the box
+  Shape hollow = kernel().boolean(r.body, cavity, Kernel::Bool::Cut).shape;
+  REQUIRE(kernel().volume(hollow) < kernel().volume(r.body));
+  auto path = (std::filesystem::temp_directory_path() / "cadengine_test_voids.step").string();
+  kernel().writeStep(hollow, path, "hollow");
+  {
+    std::ifstream in(path);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    CHECK(ss.str().find("BREP_WITH_VOIDS") != std::string::npos);
+  }
+  Shape back = kernel().readStep(path);
+  CHECK(kernel().solidCount(back) == 1);
+  CHECK(kernel().isValid(back));
+  CHECK(kernel().volume(back) == doctest::Approx(kernel().volume(r.body)).epsilon(1e-6));
+  std::filesystem::remove(path);
+}
+
 TEST_CASE("import: a STEP file is the base body, and later features build on it") {
   Engine e(kernel());
   auto r = build(e, doc(std::string("[") + kBox + "]", kBoxParams));

@@ -50,6 +50,9 @@
 #include <Standard_Failure.hxx>
 #include <StepBasic_Product.hxx>
 #include <StepData_StepModel.hxx>
+#include <StepShape_BrepWithVoids.hxx>
+#include <StepShape_HArray1OfOrientedClosedShell.hxx>
+#include <XSControl_Reader.hxx>
 #include <StlAPI_Writer.hxx>
 #include <TCollection_HAsciiString.hxx>
 #include <TopExp.hxx>
@@ -122,6 +125,25 @@ auto guarded(const char* what, F&& f) -> decltype(f()) {
   } catch (const Standard_Failure& e) {
     throw KernelError(std::string(what) + " failed: " + describe(e));
   }
+}
+
+// OCCT 7.9 crashes (access violation in Extrema / Geom2dAdaptor while it classifies the solid,
+// in ShapeFix_Solid on reading and in BRepCheck after) on some solids with voids (STEP
+// BREP_WITH_VOIDS), e.g. the crystal inside Espressif's ESP32-S3-MINI-1 model that KiCad boards
+// with that module export. A void is a closed cavity inside a solid: it can't be seen or touched
+// from outside, so it is dropped before the transfer and the solid keeps its outer shell.
+// Returns how many solids lost their voids. Call after ReadFile, before transferring.
+int dropStepVoids(XSControl_Reader& r) {
+  Handle(Interface_InterfaceModel) model = r.Model();
+  if (model.IsNull()) return 0;
+  int n = 0;
+  for (int i = 1; i <= model->NbEntities(); ++i) {
+    Handle(StepShape_BrepWithVoids) b = Handle(StepShape_BrepWithVoids)::DownCast(model->Value(i));
+    if (b.IsNull() || b->NbVoids() == 0) continue;
+    b->SetVoids(new StepShape_HArray1OfOrientedClosedShell(1, 0));
+    ++n;
+  }
+  return n;
 }
 
 std::string bopErrors(const BRepAlgoAPI_BooleanOperation& op) {
@@ -647,6 +669,7 @@ public:
     return guarded("STEP import", [&] {
       STEPControl_Reader r;
       if (r.ReadFile(path.c_str()) != IFSelect_RetDone) throw KernelError("cannot read STEP file " + path);
+      dropStepVoids(r);
       r.TransferRoots();
       TopoDS_Shape s = r.OneShape();
       if (s.IsNull()) throw KernelError("STEP file " + path + " has no shape");
