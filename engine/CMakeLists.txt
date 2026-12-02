@@ -57,7 +57,7 @@ if(CADENGINE_TESTS)
   target_compile_options(cadengine_tests PRIVATE ${CADENGINE_WARNINGS})
   target_compile_definitions(cadengine_tests PRIVATE
     CADENGINE_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples"
-    CADENGINE_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
+    CADENGINE_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
   include(doctest)
   doctest_discover_tests(cadengine_tests)
 endif()

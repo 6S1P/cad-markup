@@ -37,7 +37,7 @@ in other ways. The helper-process check (`stepcheck.cpp`) still refuses any file
   component shows its name as a tooltip and in the hint line under the view.
 - Closing the window now always quits (a tooltip still on screen kept Qt running unseen).
 - CLI `--mesh` lists each face's `color` and `component`.
-- Tests: a tiny made-up assembly `engine/tests/data/colored_assembly.step` (+ its generator):
+- Tests: a tiny made-up assembly `engine/tests/fixtures/colored_assembly.step` (+ its generator):
   colors (incl. one face override), names, and looks kept through a cut.
 - Checked by hand (screenshots): ChargeBoard, DepthBoard (light + dark), MainBoard (hover →
   `J2 · ZJY240IT010_display`), and an assembly with the board see-through.

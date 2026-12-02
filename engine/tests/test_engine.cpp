@@ -395,7 +395,7 @@ TEST_CASE("renaming a feature reuses the cache") {
 }
 
 TEST_CASE("STEP import keeps the file's colors and component names") {
-  // tests/data/colored_assembly.step (made by make_colored_assembly.cpp): a board assembly with
+  // tests/fixtures/colored_assembly.step (made by make_colored_assembly.cpp): a board assembly with
   // a red chip used twice (U1, U2), a blue resistor R1 with a green top face, and an uncolored J1.
   const std::string file = std::string(CADENGINE_TEST_DATA_DIR) + "/colored_assembly.step";
   std::vector<FaceLookPtr> looks;
