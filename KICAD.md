@@ -74,7 +74,7 @@ read as fully visible.
   DepthBoard one after the other through `cad_open` on a test instance (three parts, colored,
   side by side: screenshot); `cad_edit` set file → board; a missing board; KiCad hidden.
   First MainBoard export ~30 s, then ~45 s to check and build; cached, ~15–25 s.
-- PR: (link below once open)
+- PR: https://github.com/6S1P/cad-markup/pull/31
 
 **Not verified:** KiCad 8 or 9 (only 10.0.6 is installed; options are picked from `--help`);
 the "not installed" message box seen on screen (its text is unit-tested); macOS/Linux paths.
