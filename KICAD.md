@@ -95,7 +95,7 @@ the "not installed" message box seen on screen (its text is unit-tested); macOS/
   updated in ~10 s); a saved model whose board changed and whose STEP was gone (updated on
   open: screenshot); the menu action; a **copy** of the DepthBoard project with J1 moved in the
   file (updated 12 s after saving: before/after screenshots). The real boards were not touched.
-- PR: (link below once open)
+- PR: https://github.com/6S1P/cad-markup/pull/32
 
 **Not verified:** saving from the KiCad GUI itself (tested by writing the file; KiCad saves
 through a temp file + rename, which the re-watch handles, but I didn't click Save in KiCad);
