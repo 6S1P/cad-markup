@@ -419,6 +419,7 @@ QString Relay::summary() const {
   for (const auto& f : doc["features"]) {
     QString id = s(f.value("id", ""));
     QString line = QString("  #%1 %2 · %3 · \"%4\"").arg(++number).arg(id, s(f.value("type", "")), s(f.value("name", f.value("id", ""))));
+    if (f.contains("folder") && f["folder"].is_string()) line += " · folder \"" + s(f["folder"].get<std::string>()) + "\"";
     if (hasParts) line += " · part " + s(f.value("part", doc["parts"][0].value("id", "")));
     if (f.value("suppressed", false)) line += " · suppressed";
     if (const cad::FeatureStatus* st = b ? b->status(id.toStdString()) : nullptr) {

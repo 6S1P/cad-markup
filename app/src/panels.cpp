@@ -8,6 +8,9 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QPainter>
+#include <QPainterPath>
+#include <QCursor>
+#include <functional>
 #include <QToolButton>
 #include <QStyledItemDelegate>
 #include <QMap>
@@ -57,7 +60,16 @@ QString showValue(const json& v) {
 // ── Feature tree ──────────────────────────────────────────────────────────────────
 
 namespace {
-enum Role { IdRole = Qt::UserRole, NumRole, StatusRole, TypeRole, AiRole, KindRole };
+enum Role {
+  IdRole = Qt::UserRole, NumRole, StatusRole, TypeRole, AiRole, KindRole,
+  DepthRole,      // indentation level (inside a part / folder)
+  HeaderKeyRole,  // part and folder rows: the key they collapse under ("part:<id>", "folder:<part>/<path>")
+  AncestorsRole,  // every row: the header keys above it (hidden when one of them is collapsed)
+  FolderRole,     // folder rows: the folder path; PartRole: the part it belongs to
+  PartRole,
+  CollapsedRole   // part and folder rows: collapsed
+};
+constexpr int kIndent = 16;
 
 // One row: [ 3 ]  Upright wall   extrude        ●
 class RowDelegate : public QStyledItemDelegate {
@@ -94,6 +106,48 @@ public:
       p->setOpacity(selected ? 0.14 : 0.05);
       p->drawRoundedRect(r, 8, 8);
       p->setOpacity(1);
+    }
+    // Inside a part / folder: indented. Part and folder rows get a chevron (click to collapse).
+    r.setLeft(r.left() + kIndent * idx.data(DepthRole).toInt());
+    if (kind == "part" || kind == "folder") {
+      const bool collapsed = idx.data(CollapsedRole).toBool();
+      QPointF c(r.left() + 11, r.center().y());
+      QPainterPath chev;
+      if (collapsed) { chev.moveTo(c + QPointF(-2, -4)); chev.lineTo(c + QPointF(2, 0)); chev.lineTo(c + QPointF(-2, 4)); }
+      else { chev.moveTo(c + QPointF(-4, -2)); chev.lineTo(c + QPointF(0, 2)); chev.lineTo(c + QPointF(4, -2)); }
+      p->setPen(QPen(t.muted, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+      p->setBrush(Qt::NoBrush);
+      p->drawPath(chev);
+      r.setLeft(r.left() + 16);
+    }
+    if (kind == "folder") {  // folder icon, name, and how many features it holds
+      QRectF ic(r.left() + 6, r.center().y() - 7, 18, 14);
+      QPainterPath folder;
+      folder.moveTo(ic.left(), ic.top() + 2);
+      folder.lineTo(ic.left() + 6, ic.top() + 2);
+      folder.lineTo(ic.left() + 8, ic.top() + 4);
+      folder.lineTo(ic.right(), ic.top() + 4);
+      folder.lineTo(ic.right(), ic.bottom());
+      folder.lineTo(ic.left(), ic.bottom());
+      folder.closeSubpath();
+      p->setPen(QPen(t.muted, 1.2));
+      p->setBrush(t.panel2);
+      p->drawPath(folder);
+      QFont tf = opt.font;
+      tf.setPointSizeF(tf.pointSizeF() - 1);
+      QString count = idx.data(TypeRole).toString();
+      double cw = QFontMetricsF(tf).horizontalAdvance(count);
+      p->setFont(tf);
+      p->setPen(t.muted);
+      p->drawText(QRectF(r.right() - 8 - cw, r.top(), cw, r.height()), Qt::AlignVCenter | Qt::AlignRight, count);
+      QFont f = opt.font;
+      f.setWeight(QFont::DemiBold);
+      p->setFont(f);
+      p->setPen(t.text);
+      QRectF nr(ic.right() + 8, r.top(), r.right() - 16 - cw - ic.right() - 8, r.height());
+      p->drawText(nr, Qt::AlignVCenter | Qt::AlignLeft, QFontMetricsF(f).elidedText(idx.data(Qt::DisplayRole).toString(), Qt::ElideRight, nr.width()));
+      p->restore();
+      return;
     }
     const QString status = idx.data(StatusRole).toString();
     const bool dim = status == "skipped" || idx.data(Qt::ForegroundRole).isValid();
@@ -169,8 +223,16 @@ FeatureTree::FeatureTree(QWidget* parent) : QTreeWidget(parent) {
   setEditTriggers(QAbstractItemView::EditKeyPressed | QAbstractItemView::SelectedClicked);
   setIconSize(QSize(16, 16));
   connect(this, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* it) {
-    if (it && it->data(0, KindRole).toString() == "sheet") emit openSheet(it->data(0, IdRole).toString());
-    if (it && it->data(0, KindRole).toString() == "part") emit partAction(it->data(0, IdRole).toString(), "select");
+    if (!it) return;
+    const QString kind = it->data(0, KindRole).toString();
+    if (kind == "sheet") emit openSheet(it->data(0, IdRole).toString());
+    if (kind == "folder") { toggleCollapsed(it->data(0, HeaderKeyRole).toString()); return; }
+    if (kind == "part") {
+      // The chevron opens / closes the part; the rest of the row highlights it.
+      int x = viewport()->mapFromGlobal(QCursor::pos()).x();
+      if (x < 6 + kIndent * it->data(0, DepthRole).toInt() + 24) toggleCollapsed(it->data(0, HeaderKeyRole).toString());
+      else emit partAction(it->data(0, IdRole).toString(), "select");
+    }
   });
   connect(this, &QTreeWidget::itemSelectionChanged, this, [this]() {
     if (!refreshing_) emit selectionIds(selectedIds());
@@ -213,17 +275,40 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
       }
     }
   }
+  // Folders (display only): a feature's optional "folder" ("Boss ears" or "Bezel/Boss ears")
+  // groups it under collapsible folder rows inside its part. Consecutive features in the same
+  // folder share the rows; the build order never changes.
+  lastDoc_ = doc;
+  QString curPart;          // part id of the rows being added ("" without parts)
+  QStringList curFolder;    // folder path segments open right now
+  QStringList ancestors;    // header keys above the next row
+  auto folderCount = [&](const QString& part, const QString& path) {
+    int n = 0;
+    for (const auto& f : features) {
+      QString fp = QString::fromStdString(f.value("folder", std::string()));
+      std::string fpart = f.value("part", std::string());
+      if (fpart.empty() && hasParts) fpart = doc["parts"][0].value("id", "");
+      if (QString::fromStdString(fpart) == part && (fp == path || fp.startsWith(path + "/"))) ++n;
+    }
+    return n;
+  };
   int number = 0, partNo = 0;
   for (auto [pIndex, fIndex] : rows) {
     if (fIndex < 0) {
       const json& p = doc["parts"][pIndex];
       QString pid = QString::fromStdString(p.value("id", ""));
+      curPart = pid;
+      curFolder.clear();
+      const QString key = "part:" + pid;
+      ancestors = {key};
       auto* it = new QTreeWidgetItem(this);
       it->setText(0, QString::fromStdString(p.value("name", p.value("id", ""))));
       it->setData(0, IdRole, pid);
       it->setData(0, NumRole, ++partNo);
       it->setData(0, TypeRole, "part");
       it->setData(0, KindRole, "part");
+      it->setData(0, HeaderKeyRole, key);
+      it->setData(0, CollapsedRole, collapsed_.contains(key));
       QString tip = QString("Part P%1 · %2").arg(partNo).arg(pid);
       if (p.contains("at")) tip += "\nat " + QString::fromStdString(p["at"].dump());
       if (p.contains("rotate")) tip += "\nrotate " + QString::fromStdString(p["rotate"].dump());
@@ -239,11 +324,38 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
     }
     const json& f = features[fIndex];
     number = fIndex + 1;
+    // Folder rows this feature needs that are not open yet.
+    const int base = hasParts ? 1 : 0;
+    QStringList segs = QString::fromStdString(f.value("folder", std::string())).split('/', Qt::SkipEmptyParts);
+    for (QString& s : segs) s = s.trimmed();
+    int same = 0;
+    while (same < segs.size() && same < curFolder.size() && segs[same] == curFolder[same]) ++same;
+    ancestors = ancestors.mid(0, base + same);
+    for (int k = same; k < segs.size(); ++k) {
+      const QString path = segs.mid(0, k + 1).join('/');
+      const QString key = "folder:" + curPart + "/" + path;
+      auto* fr = new QTreeWidgetItem(this);
+      fr->setText(0, segs[k]);
+      fr->setData(0, KindRole, "folder");
+      fr->setData(0, DepthRole, base + k);
+      fr->setData(0, HeaderKeyRole, key);
+      fr->setData(0, AncestorsRole, ancestors);
+      fr->setData(0, FolderRole, path);
+      fr->setData(0, PartRole, curPart);
+      fr->setData(0, CollapsedRole, collapsed_.contains(key));
+      fr->setData(0, TypeRole, QString::number(folderCount(curPart, path)));
+      fr->setToolTip(0, QString("Folder \"%1\" (only groups the tree; the build order stays as numbered).\nClick to open or close · right-click to rename or remove.").arg(path));
+      fr->setFlags(Qt::ItemIsEnabled);
+      ancestors << key;
+    }
+    curFolder = segs;
     const bool past = rollbackAt >= 0 && fIndex > rollbackAt;
     QString id = QString::fromStdString(f.value("id", ""));
     QString name = QString::fromStdString(f.value("name", f.value("id", "")));
     QString type = QString::fromStdString(f.value("type", ""));
     auto* it = new QTreeWidgetItem(this);
+    it->setData(0, DepthRole, base + int(segs.size()));
+    it->setData(0, AncestorsRole, ancestors);
     it->setText(0, name);
     it->setData(0, Qt::UserRole, id);
     it->setData(0, NumRole, number);
@@ -269,6 +381,7 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
     if (fIndex == rollbackAt) {
       auto* bar = new QTreeWidgetItem(this);
       bar->setData(0, KindRole, "rollback");
+      bar->setData(0, AncestorsRole, ancestors);
       bar->setToolTip(0, "Features below the line are rolled back. Right-click a feature → Roll to end.");
       bar->setFlags(Qt::ItemIsEnabled);
     }
@@ -302,7 +415,42 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
     }
   }
   refreshing_ = false;
+  applyCollapse();
   emit countChanged(number, meshNo, sheetNo);
+}
+
+// Hides the rows under collapsed parts and folders (the rows stay in the list, so numbering,
+// selection and reordering work as before).
+void FeatureTree::applyCollapse() {
+  for (int i = 0; i < topLevelItemCount(); ++i) {
+    QTreeWidgetItem* it = topLevelItem(i);
+    QString key = it->data(0, HeaderKeyRole).toString();
+    if (!key.isEmpty()) it->setData(0, CollapsedRole, collapsed_.contains(key));
+    bool hide = false;
+    for (const QString& a : it->data(0, AncestorsRole).toStringList()) hide |= collapsed_.contains(a);
+    it->setHidden(hide);
+  }
+}
+
+void FeatureTree::toggleCollapsed(const QString& key) {
+  if (collapsed_.contains(key)) collapsed_.remove(key);
+  else collapsed_.insert(key);
+  applyCollapse();
+  viewport()->update();
+}
+
+// Features (of one part) in this folder or below it, and the folder ops for them.
+static std::vector<json> folderOps(const json& doc, const QString& part, const QString& path, const std::function<json(const QString&)>& newFolder) {
+  std::vector<json> ops;
+  const bool hasParts = doc.contains("parts") && doc["parts"].is_array() && !doc["parts"].empty();
+  for (const auto& f : doc["features"]) {
+    std::string fpart = f.value("part", std::string());
+    if (fpart.empty() && hasParts) fpart = doc["parts"][0].value("id", "");
+    QString fp = QString::fromStdString(f.value("folder", std::string()));
+    if (QString::fromStdString(fpart) != part || !(fp == path || fp.startsWith(path + "/"))) continue;
+    ops.push_back({{"op", "set"}, {"id", f.value("id", "")}, {"path", "folder"}, {"value", newFolder(fp)}});
+  }
+  return ops;
 }
 
 int FeatureTree::numberOf(const QString& id) const {
@@ -349,7 +497,7 @@ void FeatureTree::dropEvent(QDropEvent* e) {
   for (int i = 0; i < topLevelItemCount(); ++i) {
     QString id = topLevelItem(i)->data(0, Qt::UserRole).toString();
     if (id == moved) { found = true; break; }
-    if (!id.isEmpty()) after = id;
+    if (!id.isEmpty() && topLevelItem(i)->data(0, KindRole).toString() == "feature") after = id;  // not part / mesh rows
   }
   if (!found) return;
   json op = {{"op", "move"}, {"id", moved.toStdString()}};
@@ -372,6 +520,28 @@ void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
     m.addAction("New part", [this]() { emit partAction({}, "new"); });
     m.addSeparator();
     m.addAction("Delete part (when empty)", [this, id]() { emit partAction(id, "delete"); });
+    m.exec(e->globalPos());
+    return;
+  }
+  if (it && it->data(0, KindRole).toString() == "folder") {
+    const QString path = it->data(0, FolderRole).toString(), part = it->data(0, PartRole).toString();
+    const QString parent = path.contains('/') ? path.section('/', 0, -2) : QString();
+    m.addAction("Rename folder…", [this, path, part]() {
+      bool ok = false;
+      QString name = QInputDialog::getText(this, "Rename folder", "Folder name:", QLineEdit::Normal, path.section('/', -1), &ok).trimmed();
+      if (!ok || name.isEmpty()) return;
+      QString to = (path.contains('/') ? path.section('/', 0, -2) + "/" : QString()) + name.replace('/', '-');
+      auto ops = folderOps(lastDoc_, part, path, [&](const QString& fp) { return json((to + fp.mid(path.size())).toStdString()); });
+      if (!ops.empty()) emit editOps(OpList(ops), "Rename folder");
+    });
+    m.addAction("Remove folder (keep its features)", [this, path, part, parent]() {
+      auto ops = folderOps(lastDoc_, part, path, [&](const QString& fp) {
+        QString rest = fp.mid(path.size());  // "" or "/sub"
+        QString to = parent.isEmpty() ? rest.mid(1) : parent + rest;
+        return to.isEmpty() ? json(nullptr) : json(to.toStdString());
+      });
+      if (!ops.empty()) emit editOps(OpList(ops), "Remove folder");
+    });
     m.exec(e->globalPos());
     return;
   }
@@ -399,7 +569,28 @@ void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
   }
   m.addAction("Roll to end", [this]() { emit editOps({{{"op", "rollback"}, {"id", nullptr}}}, "Roll to end"); });
   m.addSeparator();
-  if (it && it->data(0, KindRole).toString() == "feature") m.addAction("Move to part…", [this, id]() { emit partAction(id, "assign"); });
+  if (it && it->data(0, KindRole).toString() == "feature") {
+    // Folders: for the clicked feature, or all selected ones if it is one of them.
+    QStringList ids = it->isSelected() ? selectedIds() : QStringList{id};
+    m.addAction(ids.size() > 1 ? QString("Move %1 features to folder…").arg(ids.size()) : QString("Move to folder…"), [this, ids]() {
+      QStringList existing;
+      for (const auto& f : lastDoc_["features"]) {
+        QString fp = QString::fromStdString(f.value("folder", std::string()));
+        if (!fp.isEmpty() && !existing.contains(fp)) existing << fp;
+      }
+      existing.sort();
+      existing.prepend("(no folder)");
+      bool ok = false;
+      QString to = QInputDialog::getItem(this, "Move to folder", "Folder (type a new name; \"A/B\" nests B in A):", existing, existing.size() > 1 ? 1 : 0, true, &ok).trimmed();
+      if (!ok) return;
+      std::vector<json> ops;
+      for (const QString& fid : ids)
+        ops.push_back({{"op", "set"}, {"id", fid.toStdString()}, {"path", "folder"},
+                       {"value", to.isEmpty() || to == "(no folder)" ? json(nullptr) : json(to.toStdString())}});
+      emit editOps(OpList(ops), "Move to folder");
+    });
+    m.addAction("Move to part…", [this, id]() { emit partAction(id, "assign"); });
+  }
   m.addAction("New part", [this]() { emit partAction({}, "new"); });
   m.addAction("New sketch sheet", [this]() { emit newSheet(); });
   m.exec(e->globalPos());

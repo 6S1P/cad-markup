@@ -1,6 +1,8 @@
 #include "chatpanel.h"
 
 #include <QAbstractTextDocumentLayout>
+#include <QMouseEvent>
+#include <functional>
 #include <QElapsedTimer>
 #include <QApplication>
 #include <QFileDialog>
@@ -60,6 +62,40 @@ void repolish(QWidget* w) {
   w->style()->unpolish(w);
   w->style()->polish(w);
 }
+
+// Long tokens (paths, JSON, snake_case ids) can't wrap at spaces, and one of them made the
+// whole chat wider than its panel. A zero-width space after these characters lets them wrap.
+QString breakable(QString t) {
+  static const QRegularExpression re(R"(([/\\_.,:;=\{\}\[\]\(\)→-]))");
+  return t.replace(re, QStringLiteral("\\1\u200B"));
+}
+
+// A label that acts on a click (rows of a change card: buttons can't wrap their text).
+class ClickLabel : public QLabel {
+public:
+  using QLabel::QLabel;
+  std::function<void()> onClick;
+
+protected:
+  void mousePressEvent(QMouseEvent* e) override {
+    if (e->button() == Qt::LeftButton && onClick) onClick();
+    QLabel::mousePressEvent(e);
+  }
+};
+
+// Keeps a scroll area's content exactly as wide as its viewport, so nothing in the chat can
+// push the rest off the right edge (there is no horizontal scrolling).
+class WidthFollower : public QObject {
+public:
+  WidthFollower(QWidget* viewport, QWidget* content) : QObject(viewport), content_(content) { viewport->installEventFilter(this); }
+  bool eventFilter(QObject* o, QEvent* e) override {
+    if (e->type() == QEvent::Resize) content_->setMaximumWidth(static_cast<QWidget*>(o)->width());
+    return false;
+  }
+
+private:
+  QWidget* content_;
+};
 }  // namespace
 
 // A thin bar under the chat header with a segment sliding across while Claude works, so
@@ -460,6 +496,7 @@ ChatPanel::Page& ChatPanel::page(const QString& sid) {
   p.list->addWidget(p.empty);
   p.list->addStretch();
   p.scroll->setWidget(inner);
+  new WidthFollower(p.scroll->viewport(), inner);
   pages_->addWidget(p.scroll);
   return pageMap_.insert(sid, p).value();
 }
@@ -487,7 +524,7 @@ QLabel* ChatPanel::bubble(const QString& sid, const QString& text, bool mine, co
                           const QVector<Mark>& sentMarks) {
   auto* frame = new QFrame;
   frame->setObjectName(mine ? "bubbleMine" : "bubbleClaude");
-  frame->setMaximumWidth(mine ? 330 : 16777215);
+  frame->setMaximumWidth(mine ? 460 : 16777215);
   auto* v = new QVBoxLayout(frame);
   v->setContentsMargins(12, 9, 12, 9);
   v->setSpacing(7);
@@ -521,7 +558,7 @@ QLabel* ChatPanel::bubble(const QString& sid, const QString& text, bool mine, co
   }
   auto* l = new QLabel(frame);
   l->setTextFormat(mine ? Qt::PlainText : Qt::MarkdownText);
-  l->setText(mine ? text : linkFeatureRefs(text));
+  l->setText(mine ? breakable(text) : linkFeatureRefs(text));
   l->setWordWrap(true);
   l->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::LinksAccessibleByMouse);
   // "#3" in Claude's text links to feature #3 in the tree; other links open in the browser.
@@ -540,7 +577,7 @@ QLabel* ChatPanel::bubble(const QString& sid, const QString& text, bool mine, co
 }
 
 void ChatPanel::addStep(const QString& sid, const QString& text, bool error) {
-  auto* l = new QLabel("› " + text);
+  auto* l = new QLabel("› " + breakable(text));
   l->setWordWrap(true);
   l->setStyleSheet(theme::css(QString("color: %1; font-family: 'Cascadia Mono', Consolas, monospace; font-size: 8.5pt; padding-left: 4px;")
                                   .arg(error ? "{danger}" : "{muted}")));
@@ -585,15 +622,16 @@ void ChatPanel::updateCard(const QString& sid, const QString& group) {
     QString id = QString::fromStdString(change->ids[i]);
     std::string op = change->ops[i].value("op", "");
     QString color = op == "insert" ? theme::t().ok.name() : op == "delete" ? theme::t().danger.name() : "#3e7bfa";
-    auto* line = new QPushButton(QString::fromStdString(change->lines[i]));
-    line->setFlat(true);
+    auto* line = new ClickLabel(breakable(QString::fromStdString(change->lines[i])));
+    line->setTextFormat(Qt::PlainText);
+    line->setWordWrap(true);
     line->setCursor(Qt::PointingHandCursor);
-    line->setStyleSheet(theme::css(QString("QPushButton { text-align: left; border: 0; border-left: 3px solid %1; border-radius: 0; padding: 3px 8px; background: transparent; }"
-                                           "QPushButton:hover { background: {text6}; }").arg(color)));
-    connect(line, &QPushButton::clicked, this, [this, id]() {
-      if (id.isEmpty()) return;
-      win_->viewer()->highlightFeatures({id});
-    });
+    line->setAttribute(Qt::WA_Hover);
+    line->setStyleSheet(theme::css(QString("QLabel { border-left: 3px solid %1; padding: 3px 8px; background: transparent; }"
+                                           "QLabel:hover { background: {text6}; }").arg(color)));
+    line->onClick = [this, id]() {
+      if (!id.isEmpty()) win_->viewer()->highlightFeatures({id});
+    };
     auto* undo = new QToolButton;
     undo->setIcon(theme::icon("undo", theme::t().muted));
     undo->setToolTip("Undo just this change");
@@ -856,7 +894,7 @@ void ChatPanel::addPermissionCard(ClaudeProcess* p, const QString& rid, const QS
   auto* title = new QLabel("<b>Allow this?</b>&nbsp; " + describeTool(tool, input).toHtmlEscaped(), card);
   title->setWordWrap(true);
   v->addWidget(title);
-  auto* detail = new QLabel(toolDetail(tool, input), card);
+  auto* detail = new QLabel(breakable(toolDetail(tool, input)), card);
   detail->setWordWrap(true);
   detail->setTextInteractionFlags(Qt::TextSelectableByMouse);
   detail->setStyleSheet(theme::css("font-family: 'Cascadia Mono', Consolas, monospace; font-size: 8.5pt; color: {muted};"));

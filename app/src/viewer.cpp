@@ -160,7 +160,47 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
     }
   }
   if (e->button() == Qt::LeftButton && tool_ != "select") { markupPress(e); return; }
+  // Like SolidWorks: the left button only selects (on release, if the mouse hardly moved);
+  // it never turns the view. Middle = rotate, right = pan, wheel = zoom.
+  if (e->button() == Qt::LeftButton) { leftFrom_ = e->position(); leftDown_ = true; return; }
   if (PressMouseButton(pos(e->position()), buttons(e->button()), flags(e->modifiers()), false)) update();
+}
+
+// Selects what is under the cursor: an edge when it is close to one, else the face. Ctrl or
+// Shift adds / removes; a click on empty space clears the selection.
+void Viewer::clickSelect(const QPointF& at, Qt::KeyboardModifiers mods) {
+  if (ctx_.IsNull() || view_.IsNull()) return;
+  Graphic3d_Vec2i p = pos(at);
+  ctx_->MoveTo(p.x(), p.y(), view_, false);
+  const bool add = mods & (Qt::ControlModifier | Qt::ShiftModifier);
+  if (ctx_->HasDetected()) ctx_->SelectDetected(add ? AIS_SelectionScheme_XOR : AIS_SelectionScheme_Replace);
+  else if (!add) ctx_->ClearSelected(false);
+  ctx_->UpdateCurrentViewer();
+  OnSelectionChanged(ctx_, view_);
+  update();
+}
+
+void Viewer::mouseDoubleClickEvent(QMouseEvent* e) {
+  // Double-click a face: select the whole body (its part).
+  if (e->button() != Qt::LeftButton || tool_ != "select" || ctx_.IsNull()) { QWidget::mouseDoubleClickEvent(e); return; }
+  leftDown_ = false;
+  Graphic3d_Vec2i p = pos(e->position());
+  ctx_->MoveTo(p.x(), p.y(), view_, false);
+  if (!ctx_->HasDetected() || !ctx_->HasDetectedShape()) return;
+  const TopoDS_Shape& s = ctx_->DetectedShape();
+  int f = -1;
+  if (s.ShapeType() == TopAbs_FACE) f = faceMap_.FindIndex(s) - 1;
+  else if (s.ShapeType() == TopAbs_EDGE) {
+    int ei = edgeMap_.FindIndex(s);
+    if (ei > 0 && !edgeMap_(ei).IsEmpty()) f = faceMap_.FindIndex(edgeMap_(ei).First()) - 1;
+  }
+  if (result_ && f >= 0 && size_t(f) < result_->faceOwner.size()) emit bodyRequested(QString::fromStdString(result_->faceOwner[f]));
+}
+
+void Viewer::selectBody(const QString& partId, const QStringList& featureIds) {
+  highlightFeatures(featureIds);
+  picks_ = {Pick{"body", -1, partId}};
+  emit picked(picks_);
 }
 
 void Viewer::mouseReleaseEvent(QMouseEvent* e) {
@@ -174,6 +214,11 @@ void Viewer::mouseReleaseEvent(QMouseEvent* e) {
     return;
   }
   if (e->button() == Qt::LeftButton && tool_ != "select") { markupRelease(e); return; }
+  if (e->button() == Qt::LeftButton) {
+    if (leftDown_ && QLineF(leftFrom_, e->position()).length() < 5) clickSelect(e->position(), e->modifiers());
+    leftDown_ = false;
+    return;
+  }
   if (ReleaseMouseButton(pos(e->position()), buttons(e->button()), flags(e->modifiers()), false)) update();
 }
 
@@ -197,7 +242,8 @@ void Viewer::mouseMoveEvent(QMouseEvent* e) {
     markupMove(e);
     if (e->buttons() & Qt::LeftButton) return;  // drawing: not a view gesture
   }
-  if (UpdateMousePosition(pos(e->position()), buttons(e->buttons()), flags(e->modifiers()), false)) update();
+  // The left button is ours (selection), so OCCT never treats it as a view gesture.
+  if (UpdateMousePosition(pos(e->position()), buttons(e->buttons() & ~Qt::LeftButton), flags(e->modifiers()), false)) update();
 }
 
 void Viewer::keyPressEvent(QKeyEvent* e) {
@@ -212,7 +258,8 @@ void Viewer::keyPressEvent(QKeyEvent* e) {
 }
 
 void Viewer::wheelEvent(QWheelEvent* e) {
-  const double steps = e->angleDelta().y() / 120.0;
+  // A wheel notch zooms ~3x as far as OCCT's default: big models needed a lot of scrolling.
+  const double steps = e->angleDelta().y() / 120.0 * 3.0;
   if (UpdateZoom(Aspect_ScrollDelta(pos(e->position()), steps))) update();
 }
 

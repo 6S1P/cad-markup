@@ -22,7 +22,7 @@
 #include "markup.h"
 
 struct Pick {
-  QString kind;     // "face" | "edge" | "mesh"
+  QString kind;     // "face" | "edge" | "mesh" | "body" (feature = the part id)
   int index = -1;   // engine face/edge index (-1 for a mesh)
   QString feature;  // owning feature (faces; for edges the first owning face's feature), or the mesh id
 };
@@ -51,6 +51,8 @@ public:
   bool section() const { return section_; }
   QList<Pick> picks() const { return picks_; }
   void clearPicks();
+  // The whole body (an assembly part, "" for a single-part model) as the selection.
+  void selectBody(const QString& partId, const QStringList& featureIds);
   // Highlight every face owned by these features (tree selection, AI change cards).
   void highlightFeatures(const QStringList& ids);
   void highlightFaces(const QList<int>& faces, const QList<int>& edges = {});
@@ -79,6 +81,7 @@ public:
 
 signals:
   void picked(const QList<Pick>& picks);
+  void bodyRequested(const QString& featureId);  // double-click on a face of this feature
   void markClicked(int uid);
   void hintChanged(const QString& hint);
 
@@ -89,6 +92,7 @@ protected:
   void mousePressEvent(QMouseEvent*) override;
   void mouseReleaseEvent(QMouseEvent*) override;
   void mouseMoveEvent(QMouseEvent*) override;
+  void mouseDoubleClickEvent(QMouseEvent*) override;
   void wheelEvent(QWheelEvent*) override;
   void keyPressEvent(QKeyEvent*) override;
   void handleViewRedraw(const Handle(AIS_InteractiveContext)& ctx, const Handle(V3d_View)& view) override;
@@ -120,6 +124,7 @@ private:
   void markupRelease(QMouseEvent* e);
   void cancelDraft();
   void redraw();
+  void clickSelect(const QPointF& at, Qt::KeyboardModifiers mods);
 
   Handle(V3d_Viewer) viewer_;
   Handle(V3d_View) view_;
@@ -152,6 +157,8 @@ private:
   int dragUid_ = 0, dragPoint_ = -1;  // the mark whose badge is being dragged; measure end being moved (-1 = all)
   bool dragged_ = false, overBadge_ = false;
   QPointF dragFrom_;
+  QPointF leftFrom_;      // where the left button went down (select tool: a click selects)
+  bool leftDown_ = false;
   QVector<Mark> recalled_;
   QTimer pulseTimer_;
 };

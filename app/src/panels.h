@@ -49,6 +49,10 @@ protected:
 
 private:
   bool refreshing_ = false;
+  void applyCollapse();
+  void toggleCollapsed(const QString& key);
+  QSet<QString> collapsed_;  // part / folder rows that are closed (kept across refreshes)
+  cad::json lastDoc_;        // the document shown (folder menus need every feature's folder)
 };
 
 class PropertyPanel : public QWidget {
