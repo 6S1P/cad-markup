@@ -22,6 +22,32 @@ a live link to KiCad. One PR per step. Tested on this machine with the dive comp
 **Not verified:** other OCCT versions (Ubuntu CI uses 7.6); whether other vendor models crash
 in other ways. The helper-process check (`stepcheck.cpp`) still refuses any file that crashes.
 
+## 2. Colors and component names: done
+
+- The STEP reader (`readStep`) now reads through XCAF (`STEPCAFControl_Reader`, color + name
+  mode) for every import, not only KiCad: each face gets a "look" (its color, and the
+  component it belongs to). Colors come from face labels, else solid/shell labels, else the
+  part, else what its instance in the assembly says. The component is the first level under
+  the root assembly: `"<instance> · <part>"`, e.g. `U1 · ESP32-S3-MINI-1`, `J2 ·
+  ZJY240IT010_display`; KiCad's own bodies show as `MainBoard_PCB`, `_copper`, `_silkscreen`.
+- Looks travel with the faces through later features (same history as face → feature), so a
+  hole cut into a board keeps the board's colors; the cut's own faces are plain grey.
+- Viewer: faces in their file colors (faces that look the same share one OCCT drawer, so a
+  15k-face board draws fast); hide / see-through / x-ray still work on top. Hovering a
+  component shows its name as a tooltip and in the hint line under the view.
+- Closing the window now always quits (a tooltip still on screen kept Qt running unseen).
+- CLI `--mesh` lists each face's `color` and `component`.
+- Tests: a tiny made-up assembly `engine/tests/fixtures/colored_assembly.step` (+ its generator):
+  colors (incl. one face override), names, and looks kept through a cut.
+- Checked by hand (screenshots): ChargeBoard, DepthBoard (light + dark), MainBoard (hover →
+  `J2 · ZJY240IT010_display`), and an assembly with the board see-through.
+- PR: https://github.com/6S1P/cad-markup/pull/30
+
+**Not verified / limits:** an import *added onto* an existing body (op `add`) loses its colors
+(the boolean only reports where the body's faces went); an import that starts its part (the
+normal case, and what step 3 does) keeps them. STEP files with layers or visibility flags are
+read as fully visible.
+
 ## Open questions
 
 - None yet.

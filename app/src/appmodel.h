@@ -21,6 +21,7 @@ struct BuildResult {
   quint64 version = 0;  // document version this result belongs to
   cad::Shape body;
   std::vector<std::string> faceOwner;
+  std::vector<cad::FaceLookPtr> faceLook;  // per face: color / component name from an import, or null
   std::vector<cad::FeatureStatus> features;
   std::vector<cad::PartResult> parts;  // assemblies: one per part (empty = a single part)
   std::map<std::string, double> params;

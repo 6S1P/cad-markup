@@ -111,6 +111,7 @@ void AppModel::scheduleRebuild() {
       cad::RebuildResult rr = engine->rebuild(d);
       r->body = rr.body;
       r->faceOwner = rr.faceOwner;
+      r->faceLook = rr.faceLook;
       r->features = rr.features;
       r->parts = rr.parts;
       r->params = rr.parameters;

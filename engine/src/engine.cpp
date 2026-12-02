@@ -144,6 +144,8 @@ RebuildResult Engine::rebuild(const Document& doc) {
   if (doc.parts.empty()) {
     res.body = states[""].body;
     res.faceOwner = states[""].faceOwner;
+    res.faceLook = states[""].faceLook;
+    res.faceLook.resize(res.faceOwner.size());
   } else {
     // Place each part (rotate about its own origin, then move) and put them side by side.
     std::vector<Shape> bodies;
@@ -183,6 +185,8 @@ RebuildResult Engine::rebuild(const Document& doc) {
         }
         bodies.push_back(s);
         res.faceOwner.insert(res.faceOwner.end(), st.faceOwner.begin(), st.faceOwner.end());
+        res.faceLook.insert(res.faceLook.end(), st.faceLook.begin(), st.faceLook.end());
+        res.faceLook.resize(res.faceOwner.size());
         pr.volume = kernel_.volume(s);
       }
       pr.faceCount = int(res.faceOwner.size()) - pr.faceStart;

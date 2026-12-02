@@ -34,6 +34,7 @@ struct SketchData {
 struct State {
   Shape body;                          // null until the first solid exists
   std::vector<std::string> faceOwner;  // feature id per face of `body`
+  std::vector<FaceLookPtr> faceLook;   // per face of `body`: color / component from an import (or null)
   std::map<std::string, std::shared_ptr<const SketchData>> sketches;
   std::set<std::string> failed;        // features that failed
   std::set<std::string> suppressed;    // features that were skipped on purpose

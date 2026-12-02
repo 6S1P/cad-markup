@@ -65,6 +65,10 @@ public:
   // point, and hiding / see-through per part (view only, not saved).
   void setPartMap(const QHash<QString, QString>& featureToPart);
   QString partAt(const QPointF& p);
+  // The face under a point (index into the build's faces), or -1. Also moves OCCT's hover highlight.
+  int faceAt(const QPointF& p);
+  // "U3 · ESP32-S3-MINI-1": the imported component under a point (empty if none).
+  QString componentAt(const QPointF& p);
   void setPartHidden(const QString& id, bool on);
   void setPartTransparent(const QString& id, bool on);
   void showAllParts();
@@ -179,6 +183,9 @@ private:
   QSet<QString> hiddenParts_, transparentParts_;
   QSet<int> hiddenFaces_;                         // faces of hidden parts (not pickable)
   QString hoverPart_;
+  bool hasComponents_ = false;  // the build has imported components with names
+  QString componentOf(int face) const;
+  QString hoverComponent_;  // shown as a tooltip while the mouse is over an imported component
   QVector<Mark> recalled_;
   QTimer pulseTimer_;
 };

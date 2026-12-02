@@ -244,16 +244,20 @@ void requireValid(Kernel& k, const Shape& s, const std::string& what) {
 
 void adopt(State& st, const OpResult& r, const std::string& id) {
   std::vector<std::string> owner(r.faceSource.size());
+  std::vector<FaceLookPtr> look(r.faceSource.size());
   for (size_t i = 0; i < r.faceSource.size(); ++i) {
     int src = r.faceSource[i];
     owner[i] = (src >= 0 && size_t(src) < st.faceOwner.size()) ? st.faceOwner[src] : id;
+    if (src >= 0 && size_t(src) < st.faceLook.size()) look[i] = st.faceLook[src];
   }
   st.body = r.shape;
   st.faceOwner = std::move(owner);
+  st.faceLook = std::move(look);
 }
 
 // Joins (add/new) or subtracts (cut) a tool solid. Returns a warning.
-std::string applyOp(Kernel& k, State& st, const Shape& tool, const std::string& op, const std::string& id) {
+std::string applyOp(Kernel& k, State& st, const Shape& tool, const std::string& op, const std::string& id,
+                    const std::vector<FaceLookPtr>& toolLooks = {}) {
   st.tools[id].push_back({tool, op == "cut" ? "cut" : "add"});
   if (op == "new" || (op == "add" && !st.body)) {
     if (st.body) {
@@ -262,6 +266,8 @@ std::string applyOp(Kernel& k, State& st, const Shape& tool, const std::string& 
     requireValid(k, tool, "this feature");
     st.body = tool;
     st.faceOwner.assign(k.faces(tool).size(), id);
+    st.faceLook = toolLooks;
+    st.faceLook.resize(st.faceOwner.size());
     int n = k.solidCount(tool);
     return n > 1 ? "this makes " + std::to_string(n) + " separate bodies" : "";
   }
@@ -459,14 +465,15 @@ std::string importStep(Kernel& k, const Feature& f, const Params& p, State& st) 
                        "meshes (STL, OBJ) can be marked up but not edited: add them as a reference mesh");
   }
   Shape s;
+  std::vector<FaceLookPtr> looks;  // colors and component names (kept when the import starts the body)
   try {
-    s = k.readStep(file);
+    s = k.readStep(file, &looks);
   } catch (const KernelError& e) {
     throw FeatureError(e.what(), "check that the file exists and is a valid STEP file");
   }
   if (f.data.contains("at")) s = k.translate(s, vec3(f.data["at"], p, "import \"at\""));
   if (k.solidCount(s) == 0) throw FeatureError("the STEP file has no solids (only surfaces or wires)");
-  return applyOp(k, st, s, str(f.data, "op", st.body ? "add" : "new"), f.id);
+  return applyOp(k, st, s, str(f.data, "op", st.body ? "add" : "new"), f.id, looks);
 }
 
 std::string hole(Kernel& k, const Feature& f, const Params& p, State& st) {
