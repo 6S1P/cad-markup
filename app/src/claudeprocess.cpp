@@ -166,6 +166,9 @@ void ClaudeProcess::setBusy(bool b) {
 void ClaudeProcess::onLine(const QByteArray& line) {
   QJsonObject ev = QJsonDocument::fromJson(line).object();
   QString type = ev["type"].toString();
+  // Claude can start a turn by itself (a background job it started has finished): show it as
+  // working again, so the progress bar and status follow it.
+  if (!busy_ && (type == "stream_event" || type == "assistant")) setBusy(true);
   if (type == "system") {
     if (ev["subtype"].toString() == "init" && !started_) { started_ = true; emit startedChanged(); }
   } else if (type == "stream_event") {
