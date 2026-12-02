@@ -17,6 +17,7 @@
 #include <QDir>
 #include <QDragEnterEvent>
 #include <QElapsedTimer>
+#include <QToolTip>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -1062,6 +1063,7 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       report["sheetOpen"] = stageStack_->currentWidget() == sheetArea_;
       report["recalled"] = viewer_->recalledCount();
       report["chatStatus"] = chat_->statusText().toStdString();
+      report["hint"] = hint_->text().toStdString();
       json selected = json::array();
       for (const QString& id : tree_->selectedIds()) selected.push_back(id.toStdString());
       report["selected"] = selected;
@@ -1369,6 +1371,10 @@ void MainWindow::closeEvent(QCloseEvent* e) {
   st.setValue("split", split_->saveState());
   chat_->shutdown();
   e->accept();
+  // Closing the window ends the app, even while a tooltip (an imported component's name) is
+  // still up: Qt counts it as an open window and would otherwise keep running unseen.
+  QToolTip::hideText();
+  QTimer::singleShot(0, qApp, &QCoreApplication::quit);
 }
 
 // ── Updates ───────────────────────────────────────────────────────────────────────
