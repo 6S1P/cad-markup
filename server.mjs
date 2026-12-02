@@ -123,8 +123,12 @@ mcp.registerTool('cad_listen', {
 });
 cadTool('cad_reply', 'Reply in the desktop app', 'Say something to the user in the CAD Markup desktop app\'s chat sidebar (markdown). Use it for your answer and short progress notes.',
   { text: z.string().min(1) });
-cadTool('cad_read', 'Read the CAD model', 'Read the model open in the desktop app. what=summary (default: features in order with status/errors, parameters, volume, selection), document (full .cad.json), feature (one feature + status; give id), playbook (modeling rules and the feature format: read it before your first edit).',
-  { what: z.enum(['summary', 'document', 'feature', 'playbook']).optional(), id: z.string().optional() });
+cadTool('cad_read', 'Read the CAD model', 'Read the model open in the desktop app. what=summary (default: features in order with status/errors, parameters, volume, selection), document (full .cad.json), feature (one feature + status; give id), playbook (modeling rules and the feature format: read it before your first edit), saved (models the user saved by name; open one with cad_open).',
+  { what: z.enum(['summary', 'document', 'feature', 'playbook', 'saved']).optional(), id: z.string().optional() });
+cadTool('cad_save', 'Save the model by name', 'Save the model open in the app under a name when the user asks (saving again under the same name updates it). Any later chat finds it with cad_read what=saved and opens it with cad_open.',
+  { name: z.string().min(1), note: z.string().optional().describe('what it is and where it came from (repo, script, version)') });
+cadTool('cad_open', 'Open a saved model', 'Open a saved model by name (a unique part of the name is enough), or a .cad.json / .step / .stl by path (STEP/STL are imported into the open model). Refuses if the open model has unsaved changes, unless discard=true.',
+  { name: z.string().optional(), path: z.string().optional(), discard: z.boolean().optional() });
 cadTool('cad_edit', 'Edit the CAD model', 'Change the model with document operations (all or nothing, on the app\'s undo stack, rebuilt right away; returns errors to fix). Ops: {op:"set",id,path,value} (path like "r" or "entities.0.width"; value null removes), {op:"insert",feature:{...},after}, {op:"delete",id}, {op:"move",id,after}, {op:"param",name,value}, {op:"rollback",id}.',
   { ops: z.array(z.record(z.string(), z.any())).min(1), summary: z.string().optional().describe('Short label for the undo history') });
 cadTool('cad_select', 'Test a selector', 'List the faces or edges a selector matches on the current model and highlight them in the app.',

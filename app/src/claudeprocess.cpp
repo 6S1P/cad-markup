@@ -89,8 +89,9 @@ bool ClaudeProcess::start() {
   QJsonObject mcp{{"mcpServers", QJsonObject{{"cad", server}}}};
   QStringList args = {"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                       "--include-partial-messages", "--name", name_,
-                      // Only the CAD tools: Claude Code's own shell/file/web tools are off.
-                      "--tools", "", "--strict-mcp-config", "--mcp-config", QString::fromUtf8(QJsonDocument(mcp).toJson(QJsonDocument::Compact)),
+                      // All of Claude Code's tools and the user's own MCP servers, plus the app's CAD
+                      // tools (always allowed). Anything else that needs an OK asks in the chat.
+                      "--mcp-config", QString::fromUtf8(QJsonDocument(mcp).toJson(QJsonDocument::Compact)),
                       "--allowedTools", "mcp__cad__*", "--permission-prompt-tool", "stdio"};
   args << (started_ ? "--resume" : "--session-id") << id_;
   if (!model_.isEmpty()) args << "--model" << model_;
@@ -115,6 +116,7 @@ bool ClaudeProcess::start() {
     bool was = busy_;
     proc_->deleteLater();
     proc_ = nullptr;
+    if (!pending_.isEmpty()) { pending_.clear(); emit permissionsDropped(); }
     setBusy(false);
     if (was && !closing_) emit error(QString("Claude Code stopped (exit %1). %2").arg(code).arg(stderr_.trimmed().right(300)));
     closing_ = false;
@@ -193,15 +195,31 @@ void ClaudeProcess::onLine(const QByteArray& line) {
       }
     }
   } else if (type == "control_request") {
-    // Only the CAD tools are allowed up front; anything else that asks is declined.
+    // A tool that needs an OK: the CAD tools, auto-approve and "always" answer at once;
+    // anything else becomes an Allow / Deny card in the chat.
     QJsonObject r = ev["request"].toObject();
-    bool cad = r["subtype"].toString() == "can_use_tool" && r["tool_name"].toString().startsWith("mcp__cad__");
-    QJsonObject resp = cad ? QJsonObject{{"behavior", "allow"}, {"updatedInput", r["input"]}}
-                           : QJsonObject{{"behavior", "deny"}, {"message", "Only the CAD tools are available in the CAD Markup app."}};
-    write({{"type", "control_response"}, {"response", QJsonObject{{"subtype", "success"}, {"request_id", ev["request_id"]}, {"response", resp}}}});
+    QString rid = ev["request_id"].toString();
+    if (r["subtype"].toString() != "can_use_tool") {
+      write({{"type", "control_response"}, {"response", QJsonObject{{"subtype", "success"}, {"request_id", rid}, {"response", QJsonObject{}}}}});
+      return;
+    }
+    QString tool = r["tool_name"].toString();
+    pending_[rid] = {tool, r["input"].toObject()};
+    if (tool.startsWith("mcp__cad__") || autoApprove_ || alwaysAllow_.contains(tool)) answerPermission(rid, true);
+    else emit permissionRequest(rid, tool, r["input"].toObject());
   } else if (type == "result") {
+    if (!pending_.isEmpty()) { pending_.clear(); emit permissionsDropped(); }
     setBusy(false);
   }
+}
+
+void ClaudeProcess::answerPermission(const QString& rid, bool allow, bool always) {
+  if (!pending_.contains(rid)) return;
+  auto [tool, input] = pending_.take(rid);
+  if (allow && always) alwaysAllow_.insert(tool);
+  QJsonObject resp = allow ? QJsonObject{{"behavior", "allow"}, {"updatedInput", input}}
+                           : QJsonObject{{"behavior", "deny"}, {"message", "The user declined this in the CAD Markup app."}};
+  write({{"type", "control_response"}, {"response", QJsonObject{{"subtype", "success"}, {"request_id", rid}, {"response", resp}}}});
 }
 
 // ── Sign-in ──────────────────────────────────────────────────────────────────────

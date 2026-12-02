@@ -25,8 +25,9 @@ If it isn't signed in, the app shows a *Sign in* card in the chat; no terminal n
 ## Using it with Claude
 
 1. Open the app, import a STEP/STL (Ctrl+I or drop it on the window) or start from a plate.
-2. Click **+ New** in the chat: the app starts a Claude Code session whose only tools are the
-   CAD tools.
+2. Click **+ New** in the chat: the app starts a full Claude Code session (shell, files, git,
+   web, your MCP servers) with the CAD tools added. Actions that need your OK show an Allow /
+   Deny card in the chat.
 3. Mark up the model, add notes to the marks, type what you want, press **Send**. Claude
    gets your text, each mark (type, intent, note, coordinates in mm, the feature under it)
    and a screenshot with the numbers on it, then edits the model. Each reply shows a change
@@ -44,7 +45,7 @@ claude mcp add --scope user cad-markup -- npx -y github:6S1P/cad-markup
 
 Say *"listen to the CAD app"* in that session; it shows up in the app's chat and answers
 there. The bridge forwards the `cad_*` tools (`cad_listen`, `cad_reply`, `cad_read`,
-`cad_edit`, `cad_select`, `cad_view`, `cad_export_step`) to the app, using the port and
+`cad_edit`, `cad_select`, `cad_view`, `cad_export_step`, `cad_save`, `cad_open`) to the app, using the port and
 token the app writes to `~/.cad-markup/desktop.json`. If the app isn't open, the tools say so.
 
 ## Build from source (Windows, MSYS2)

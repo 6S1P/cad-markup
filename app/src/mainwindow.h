@@ -29,6 +29,9 @@ class MainWindow : public QMainWindow {
 public:
   MainWindow();
   bool openFile(const QString& path);
+  bool saveTo(const QString& path);
+  // Where models saved by name live (Documents/CAD Markup; CAD_MARKUP_LIBRARY overrides).
+  static QString libraryDir();
   void checkRecovery();
 
   // Applies an edit from any source. Returns the error (empty = done) instead of throwing.
@@ -81,7 +84,6 @@ private:
   bool importPath(const QString& path);
   bool save();
   bool saveAs();
-  bool saveTo(const QString& path);
   bool maybeSave();
   void exportStep();
   void addRecent(const QString& path);

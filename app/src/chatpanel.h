@@ -72,7 +72,7 @@ private:
   void scrollDown(const QString& sessionId);
   void send();
   void deliver(const QString& sid, const Sent& msg);
-  ClaudeProcess* newAppSession(const QString& name = {}, const QString& model = QString("default"));
+  ClaudeProcess* newAppSession(const QString& name = {}, const QString& model = QString("default"), const QString& cwd = {});
   void warm(ClaudeProcess* p);         // start Claude Code for a chat that was opened
   QString defaultModel() const;
   void showMoreMenu();
@@ -94,6 +94,10 @@ private:
   bool isAuthError(const QString& text) const;
   void needSignIn(const QString& sid);
   void refreshSignInCards();
+  // Allow / Deny card for a tool that needs the user's OK.
+  void addPermissionCard(ClaudeProcess* p, const QString& requestId, const QString& tool, const QJsonObject& input);
+  void closePermissionCard(const QString& requestId, const QString& outcome);
+  QString toolDetail(const QString& tool, const QJsonObject& input) const;
 
   MainWindow* win_;
   Relay* relay_;
@@ -127,5 +131,6 @@ private:
   ClaudeSignIn* signIn_;
   QString signInError_;
   QList<QPointer<QFrame>> signInCards_;
+  QMap<QString, QPointer<QFrame>> permCards_;  // request id -> its card, while open
   bool dark_ = false;
 };

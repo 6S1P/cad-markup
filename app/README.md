@@ -19,7 +19,12 @@ Claude Code sessions use those tools; what you type in the sidebar goes to them.
 
 - **+ New** starts a Claude Code session for you (`claude -p`, your own Claude login), with
   the model you pick: Opus (best, slower), Sonnet (balanced), Haiku (fastest) or your Claude
-  Code default; the last pick is the default for new chats. Its only tools are the CAD tools.
+  Code default; the last pick is the default for new chats. It is a full Claude Code session:
+  shell, files, git, web, your own MCP servers (Fusion, KiCad…) and your CLAUDE.md and memory,
+  plus the CAD tools. Anything that needs permission (and isn't already allowed in your Claude
+  Code settings) shows an **Allow / Always allow / Deny** card in the chat; **⋯ → Auto-approve
+  everything** turns the cards off. **+ → New chat in a folder…** starts it in a folder you
+  pick (e.g. a repo), so git and relative paths just work.
   Claude Code starts as soon as a chat is opened (or you start typing into an empty one), so
   the first message doesn't wait for it. **⋯** changes the chat's model (it resumes the same
   conversation) and shows the `claude --resume <id>` command to continue it in a terminal.
@@ -31,7 +36,12 @@ Claude Code sessions use those tools; what you type in the sidebar goes to them.
 
 Tools: `cad_listen`, `cad_reply` (chat), `cad_read` (summary / document / feature /
 playbook), `cad_edit` (document operations; rebuilds and returns errors), `cad_select`
-(test a selector), `cad_view` (image of the 3D view), `cad_export_step`.
+(test a selector), `cad_view` (image of the 3D view), `cad_export_step`, `cad_save` / `cad_open`
+and `cad_read what=saved` (saved models).
+
+**Saved models:** say "save this as dive computer case" and Claude saves it by name (with a
+note on where it came from) to `Documents\CAD Markup\`. Any later chat can list them and open
+one: "pull up the dive computer case". Nothing is saved unless you ask.
 
 Every AI edit goes through the same undo stack as yours, grouped per message. The chat
 shows a change card (click a line to select it, ↶ to undo just that line), changed
@@ -128,4 +138,5 @@ a pin, a stroke, an arrow and a measurement like a user would (`--demo`), saves 
 screenshot of the window and quits. Set `CAD_MARKUP_PROFILE` to a folder to run a second
 copy next to the one you use (its own settings and connection file), `CAD_MARKUP_CLAUDE`
 to `test/fake-claude.mjs` to stand in for Claude Code, and `CAD_MARKUP_DEMO_SEND` to a
-message to send it.
+message to send it ("tool please" asks for a permission; add `CAD_MARKUP_DEMO_ALLOW=1` to
+click Allow). `CAD_MARKUP_LIBRARY` puts saved models in another folder.

@@ -892,6 +892,12 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
     if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_SEND")) {
       chat_->sendText(qEnvironmentVariable("CAD_MARKUP_DEMO_SEND"));
       wait = 5000;
+      // CAD_MARKUP_DEMO_ALLOW: click Allow on the permission card Claude asks for.
+      if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_ALLOW"))
+        QTimer::singleShot(3000, this, [this]() {
+          for (QPushButton* b : chat_->findChildren<QPushButton*>())
+            if (b->text() == "Allow" && b->isVisible()) { b->click(); break; }
+        });
     }
     QTimer::singleShot(wait, this, [this, path]() {
       // CAD_MARKUP_DEMO_EDIT with a send: click the first mark row of the sent message, which
@@ -1058,6 +1064,11 @@ bool MainWindow::saveAs() {
   if (path.isEmpty()) return false;
   if (!path.endsWith(".json")) path += ".cad.json";
   return saveTo(path);
+}
+
+QString MainWindow::libraryDir() {
+  QString env = qEnvironmentVariable("CAD_MARKUP_LIBRARY");
+  return env.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + "/CAD Markup" : env;
 }
 
 bool MainWindow::saveTo(const QString& path) {

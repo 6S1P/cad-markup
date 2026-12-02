@@ -2,10 +2,11 @@
 
 #include <QAbstractTextDocumentLayout>
 #include <QElapsedTimer>
-#include <QPainter>
 #include <QApplication>
+#include <QFileDialog>
 #include <QDateTime>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QMenu>
 #include <QRegularExpression>
@@ -199,6 +200,16 @@ ChatPanel::ChatPanel(MainWindow* win, Relay* relay, Markup* markup)
       input_->setFocus();
     });
   }
+  newMenu->addSeparator();
+  newMenu->addAction("New chat in a folder… (e.g. a repo)", this, [this]() {
+    QString dir = QFileDialog::getExistingDirectory(this, "Folder for the new chat", QSettings().value("chatDir").toString());
+    if (dir.isEmpty()) return;
+    QSettings().setValue("chatDir", dir);
+    ClaudeProcess* p = newAppSession({}, "default", dir);
+    sessions_->setCurrentIndex(sessions_->findData(p->id()));
+    warm(p);
+    input_->setFocus();
+  });
   newBtn_->setMenu(newMenu);
   newBtn_->setPopupMode(QToolButton::InstantPopup);
   newBtn_->setStyleSheet("QToolButton::menu-indicator { image: none; }");
@@ -268,6 +279,7 @@ ChatPanel::ChatPanel(MainWindow* win, Relay* relay, Markup* markup)
     QVariantMap m = v.toMap();
     auto* p = new ClaudeProcess(m["id"].toString(), m["name"].toString(), m["cwd"].toString(), m["started"].toBool(), this);
     p->setModel(m["model"].toString());
+    p->setAutoApprove(m["auto"].toBool());
     apps_ << p;
     relay_->touch(p->id(), p->name(), "app");
   }
@@ -289,11 +301,18 @@ ClaudeProcess* ChatPanel::app(const QString& id) const {
 
 QString ChatPanel::systemPrompt() const {
   return "You are the AI inside the CAD Markup desktop app, a parametric CAD program. The user talks to you in its chat "
-         "sidebar next to the 3D model; your text replies are shown there (markdown is fine, keep them short). You change "
-         "the model only with the cad_* tools: cad_read to look, cad_edit to change (it rebuilds and reports errors: fix "
-         "them before you reply), cad_select to test edge/face rules, cad_view to see it. Act first instead of asking "
-         "questions, and say which assumptions you made. Each user message includes what they selected, so \"this\" means "
-         "the selection.\n\nThe user gives feedback by marking up the model: numbered pins, strokes, arrows and "
+         "sidebar next to the 3D model; your text replies are shown there (markdown is fine, keep them short).\n\n"
+         "You are a full Claude Code session: you have the shell, files, git, the web, the user's own MCP servers (e.g. "
+         "Fusion, KiCad) and their CLAUDE.md and memory, like in a terminal. Use them to do the work yourself: fetch repos, "
+         "run build scripts, convert and find files. Never ask the user to run something or paste something you can get "
+         "yourself. Tools that need permission show the user an Allow / Deny card in the chat, so just call them.\n\n"
+         "The model in the app is changed only with the cad_* tools: cad_read to look, cad_edit to change (it rebuilds "
+         "and reports errors: fix them before you reply), cad_select to test edge/face rules, cad_view to see it. To bring "
+         "in an existing design, import its STEP file as an \"import\" feature with cad_edit, or rebuild it as features. "
+         "Saved models: when the user asks to save, cad_save it under a clear name; when they ask for a model by name "
+         "(\"pull up the dive computer case\"), check cad_read what=\"saved\" first and cad_open it instead of rebuilding. "
+         "Act first instead of asking questions, and say which assumptions you made. Each user message includes what "
+         "they selected, so \"this\" means the selection.\n\nThe user gives feedback by marking up the model: numbered pins, strokes, arrows and "
          "measurements, each with an intent (remove / add / change / note) and their note, with coordinates in mm in model "
          "space and the face/feature under it. A screenshot of the view with the numbered badges comes with the message. "
          "\"#2\" in the user's text means mark 2. Features are numbered in the feature tree in order (feature #1, #2 ...); "
@@ -314,14 +333,17 @@ void ChatPanel::warm(ClaudeProcess* p) {
   refreshSessions();
 }
 
-ClaudeProcess* ChatPanel::newAppSession(const QString& nameIn, const QString& modelIn) {
+ClaudeProcess* ChatPanel::newAppSession(const QString& nameIn, const QString& modelIn, const QString& cwdIn) {
   const QString model = modelIn == "default" ? defaultModel() : modelIn;
-  QString base = win_->model()->path().isEmpty() ? "New part" : QFileInfo(win_->model()->path()).completeBaseName().remove(".cad");
+  QString base = !cwdIn.isEmpty() ? QDir(cwdIn).dirName()
+                 : win_->model()->path().isEmpty() ? "New part" : QFileInfo(win_->model()->path()).completeBaseName().remove(".cad");
   QString name = nameIn.isEmpty() ? base : nameIn;
-  QString cwd = win_->model()->path().isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)
-                                                : QFileInfo(win_->model()->path()).absolutePath();
+  QString cwd = !cwdIn.isEmpty() ? cwdIn
+                : win_->model()->path().isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)
+                                                  : QFileInfo(win_->model()->path()).absolutePath();
   auto* p = new ClaudeProcess(QUuid::createUuid().toString(QUuid::WithoutBraces), name, cwd, false, this);
   p->setModel(model);
+  p->setAutoApprove(QSettings().value("autoApprove", false).toBool());
   apps_ << p;
   relay_->touch(p->id(), name, "app");
   saveAppSessions();
@@ -331,7 +353,8 @@ ClaudeProcess* ChatPanel::newAppSession(const QString& nameIn, const QString& mo
 
 void ChatPanel::saveAppSessions() {
   QVariantList list;
-  for (ClaudeProcess* p : apps_) list << QVariantMap{{"id", p->id()}, {"name", p->name()}, {"cwd", p->cwd()}, {"started", p->started()}, {"model", p->model()}};
+  for (ClaudeProcess* p : apps_)
+    list << QVariantMap{{"id", p->id()}, {"name", p->name()}, {"cwd", p->cwd()}, {"started", p->started()}, {"model", p->model()}, {"auto", p->autoApprove()}};
   QSettings().setValue("appSessions", list);
 }
 
@@ -797,6 +820,78 @@ void ChatPanel::wire(ClaudeProcess* p) {
     updateProgress();
   });
   connect(p, &ClaudeProcess::startedChanged, this, [this]() { saveAppSessions(); });
+  connect(p, &ClaudeProcess::permissionRequest, this, [this, p](const QString& rid, const QString& tool, const QJsonObject& input) {
+    activity_[p->id()] = "Waiting for your OK…";
+    addPermissionCard(p, rid, tool, input);
+    updateProgress();
+  });
+  connect(p, &ClaudeProcess::permissionsDropped, this, [this]() {
+    for (const QString& rid : permCards_.keys()) closePermissionCard(rid, "No longer needed");
+  });
+}
+
+// ── permission cards ─────────────────────────────────────────────────────────────
+
+QString ChatPanel::toolDetail(const QString& tool, const QJsonObject& in) const {
+  if (in.contains("command")) return in["command"].toString();
+  if (in.contains("file_path")) return QDir::toNativeSeparators(in["file_path"].toString());
+  if (in.contains("url")) return in["url"].toString();
+  if (in.contains("path")) return QDir::toNativeSeparators(in["path"].toString());
+  if (in.contains("pattern")) return in["pattern"].toString();
+  if (in.contains("query")) return in["query"].toString();
+  QString all = QString::fromUtf8(QJsonDocument(in).toJson(QJsonDocument::Compact));
+  return all.size() > 400 ? all.left(400) + "…" : (all == "{}" ? tool : all);
+}
+
+void ChatPanel::addPermissionCard(ClaudeProcess* p, const QString& rid, const QString& tool, const QJsonObject& input) {
+  auto* card = new QFrame;
+  card->setObjectName("loginCard");
+  auto* v = new QVBoxLayout(card);
+  v->setContentsMargins(14, 12, 14, 12);
+  v->setSpacing(8);
+  auto* title = new QLabel("<b>Allow this?</b>&nbsp; " + describeTool(tool, input).toHtmlEscaped(), card);
+  title->setWordWrap(true);
+  v->addWidget(title);
+  auto* detail = new QLabel(toolDetail(tool, input), card);
+  detail->setWordWrap(true);
+  detail->setTextInteractionFlags(Qt::TextSelectableByMouse);
+  detail->setStyleSheet(theme::css("font-family: 'Cascadia Mono', Consolas, monospace; font-size: 8.5pt; color: {muted};"));
+  v->addWidget(detail);
+  auto* row = new QHBoxLayout;
+  auto* allow = new QPushButton("Allow", card);
+  allow->setProperty("primary", true);
+  QString short_ = tool.startsWith("mcp__") ? tool.section("__", 1, 1) + " " + tool.section("__", 2) : tool;
+  auto* always = new QPushButton("Always allow " + short_, card);
+  auto* deny = new QPushButton("Deny", card);
+  deny->setProperty("ghost", true);
+  for (QPushButton* b : {allow, always, deny}) b->setCursor(Qt::PointingHandCursor);
+  QPointer<ClaudeProcess> pp = p;
+  auto answer = [this, pp, rid](bool ok, bool always) {
+    if (pp) pp->answerPermission(rid, ok, always);
+    closePermissionCard(rid, ok ? (always ? "✓ Allowed (always, in this chat)" : "✓ Allowed") : "Denied");
+    if (pp && pp->busy()) { activity_[pp->id()] = "Working…"; updateProgress(); }
+  };
+  connect(allow, &QPushButton::clicked, this, [answer]() { answer(true, false); });
+  connect(always, &QPushButton::clicked, this, [answer]() { answer(true, true); });
+  connect(deny, &QPushButton::clicked, this, [answer]() { answer(false, false); });
+  row->addWidget(allow);
+  row->addWidget(always);
+  row->addWidget(deny);
+  row->addStretch();
+  v->addLayout(row);
+  permCards_[rid] = card;
+  addRow(p->id(), card);
+  page(p->id()).live = nullptr;
+  QApplication::alert(window());  // flash the taskbar if the app is in the background
+}
+
+void ChatPanel::closePermissionCard(const QString& rid, const QString& outcome) {
+  QPointer<QFrame> card = permCards_.take(rid);
+  if (!card) return;
+  for (QPushButton* b : card->findChildren<QPushButton*>()) b->hide();
+  auto* l = new QLabel(outcome, card);
+  l->setObjectName("panelHint");
+  card->layout()->addWidget(l);
 }
 
 // ── signing in (no terminal) ─────────────────────────────────────────────────────
@@ -1020,6 +1115,27 @@ QString ChatPanel::describeTool(const QString& name, const QJsonObject& in) cons
   if (name == "cad_select") return "Testing a selector on the " + in["kind"].toString("faces");
   if (name == "cad_view") return "Looking at the " + (in["view"].toString().isEmpty() ? QString("view") : in["view"].toString() + " view");
   if (name == "cad_export_step") return "Exporting a STEP file";
+  if (name == "cad_save") return "Saving the model as \"" + in["name"].toString() + "\"";
+  if (name == "cad_open") return "Opening \"" + in["name"].toString(in["path"].toString()) + "\"";
+  // Claude Code's own tools and other MCP servers.
+  auto file = [](const QJsonValue& v) { return QFileInfo(v.toString()).fileName(); };
+  auto clip = [](QString t) { t = t.simplified(); return t.size() > 70 ? t.left(70) + "…" : t; };
+  if (name == "Bash" || name == "PowerShell")
+    return in.contains("description") ? clip(in["description"].toString()) : "Running " + clip(in["command"].toString());
+  if (name == "Read") return "Reading " + file(in["file_path"]);
+  if (name == "Edit" || name == "MultiEdit") return "Editing " + file(in["file_path"]);
+  if (name == "Write") return "Writing " + file(in["file_path"]);
+  if (name == "NotebookEdit") return "Editing " + file(in["notebook_path"]);
+  if (name == "Grep") return "Searching for " + clip(in["pattern"].toString());
+  if (name == "Glob") return "Looking for files " + clip(in["pattern"].toString());
+  if (name == "WebFetch") return "Reading " + QUrl(in["url"].toString()).host();
+  if (name == "WebSearch") return "Searching the web for " + clip(in["query"].toString());
+  if (name == "Task" || name == "Agent") return "Running a helper: " + clip(in["description"].toString());
+  if (name == "TodoWrite") return "Planning the steps";
+  if (name.startsWith("mcp__")) {  // mcp__fusion__fusion_mcp_execute -> "fusion: fusion mcp execute"
+    QString server = name.section("__", 1, 1), tool = name.section("__", 2);
+    return server + ": " + tool.replace('_', ' ');
+  }
   return name;
 }
 
@@ -1049,6 +1165,15 @@ void ChatPanel::showMoreMenu() {
       a->setCheckable(true);
       a->setChecked(p->model() == model);
     }
+    QAction* autoA = m.addAction("Auto-approve everything (no Allow cards)", this, [this, p](bool on) {
+      p->setAutoApprove(on);
+      QSettings().setValue("autoApprove", on);  // new chats start the same way
+      saveAppSessions();
+      refreshSessions();
+    });
+    autoA->setCheckable(true);
+    autoA->setChecked(p->autoApprove());
+    m.addAction("Folder: " + QDir::toNativeSeparators(p->cwd()), this, [p]() { QDesktopServices::openUrl(QUrl::fromLocalFile(p->cwd())); });
     m.addSeparator();
   }
   m.addAction("Connect a session · continue in a terminal…", this, &ChatPanel::showConnectHelp);
