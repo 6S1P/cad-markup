@@ -283,7 +283,7 @@ json Relay::toolList() {
  },
  {
   "name": "cad_select",
-  "description": "Test a face or edge selector (the rules fillet/chamfer/shell/sketch planes use) on the current model: lists what it matches and highlights it in the app.",
+  "description": "Test a face or edge selector (the rules fillet/chamfer/shell/sketch planes use) on the current model: lists what it matches (with the faces' bounding box in mm) and highlights it in the app. {\"component\": \"J1\"} picks an imported component (a KiCad footprint) by reference: use it to find where a connector, button or mounting hole is.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -695,13 +695,21 @@ QFuture<json> Relay::callTool(const QString& sid, const QString& name, const jso
             } else {
               const cad::FaceInfo& fi = k.faces(b->body)[i];
               e["feature"] = size_t(i) < b->faceOwner.size() ? b->faceOwner[i] : "";
+              if (size_t(i) < b->faceLook.size() && b->faceLook[i] && !b->faceLook[i]->component.empty())
+                e["component"] = b->faceLook[i]->component;
               e["area"] = fi.area;
               if (fi.kind == cad::SurfaceKind::Plane) e["normal"] = {fi.normal.x, fi.normal.y, fi.normal.z};
               if (fi.radius > 0) e["radius"] = fi.radius;
             }
             list.push_back(e);
           }
-          return {{"matches", list}};
+          json out = {{"matches", list}};
+          if (!edges && !ids.empty()) {  // where they are (a component's outline, say), in mm
+            auto bb = k.faceBounds(b->body, ids);
+            auto r1 = [](double v) { return std::round(v * 1000) / 1000; };
+            out["bbox"] = {{"min", {r1(bb[0].x), r1(bb[0].y), r1(bb[0].z)}}, {"max", {r1(bb[1].x), r1(bb[1].y), r1(bb[1].z)}}};
+          }
+          return out;
         } catch (const cad::FeatureError& e) {
           return {{"error", std::string(e.what()) + (e.suggestion.empty() ? "" : " (" + e.suggestion + ")")}};
         }
@@ -712,7 +720,8 @@ QFuture<json> Relay::callTool(const QString& sid, const QString& name, const jso
         if (edges) win_->viewer()->highlightFaces({}, idx);
         else win_->viewer()->highlightFaces(idx);
         emit step(sid, QString("Selected %1 %2").arg(idx.size()).arg(edges ? "edge(s)" : "face(s)"), false);
-        return done(QString("%1 match(es): %2").arg(idx.size()).arg(s(r["matches"].dump())));
+        QString box = r.contains("bbox") ? QString(" · bounding box %1 to %2 mm").arg(s(r["bbox"]["min"].dump()), s(r["bbox"]["max"].dump())) : QString();
+        return done(QString("%1 match(es)%2: %3").arg(idx.size()).arg(box, s(r["matches"].dump())));
       });
     }
     if (name == "cad_view") {

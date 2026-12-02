@@ -133,7 +133,7 @@ cadTool('cad_open', 'Open a saved model', 'Open a saved model by name (a unique 
   { name: z.string().optional(), path: z.string().optional(), discard: z.boolean().optional() }, 15 * 60_000);
 cadTool('cad_edit', 'Edit the CAD model', 'Change the model with document operations (all or nothing, on the app\'s undo stack, rebuilt right away; returns errors to fix). Ops: {op:"set",id,path,value} (path like "r" or "entities.0.width"; value null removes), {op:"insert",feature:{...},after}, {op:"delete",id}, {op:"move",id,after}, {op:"param",name,value}, {op:"rollback",id}. The file of an import feature may be a KiCad board (.kicad_pcb): KiCad exports it to STEP first.',
   { ops: z.array(z.record(z.string(), z.any())).min(1), summary: z.string().optional().describe('Short label for the undo history') }, 15 * 60_000);
-cadTool('cad_select', 'Test a selector', 'List the faces or edges a selector matches on the current model and highlight them in the app.',
+cadTool('cad_select', 'Test a selector', 'List the faces or edges a selector matches on the current model (with their bounding box in mm) and highlight them in the app. {component: "J1"} picks an imported component (a KiCad footprint) by reference.',
   { selector: z.any().describe('selector object or array of them'), kind: z.enum(['faces', 'edges']) });
 cadTool('cad_view', 'See the 3D view', 'An image of the 3D view (what the user sees, or a standard view).',
   { view: z.enum(['iso', 'front', 'back', 'left', 'right', 'top', 'bottom']).optional(), width: z.number().int().optional(), height: z.number().int().optional() });
