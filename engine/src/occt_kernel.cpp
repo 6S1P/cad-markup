@@ -697,6 +697,27 @@ public:
     return data(s).edges;
   }
 
+  double distanceToFace(const Shape& s, int face, Vec3 point) override {
+    return guarded("point-to-face distance", [&] {
+      const ShapeData& d = data(s);
+      d.index();
+      if (face < 0 || face >= d.faceMap.Extent()) throw KernelError("face index out of range");
+      BRepExtrema_DistShapeShape dist(BRepBuilderAPI_MakeVertex(P(point)), d.faceMap(face + 1));
+      if (!dist.IsDone()) throw KernelError("point-to-face distance failed");
+      return dist.Value();
+    });
+  }
+
+  double distanceToEdge(const Shape& s, int edge, Vec3 point) override {
+    return guarded("point-to-edge distance", [&] {
+      const ShapeData& d = data(s);
+      d.index();
+      BRepExtrema_DistShapeShape dist(BRepBuilderAPI_MakeVertex(P(point)), edgeAt(d, edge));
+      if (!dist.IsDone()) throw KernelError("point-to-edge distance failed");
+      return dist.Value();
+    });
+  }
+
   int solidCount(const Shape& s) override {
     int n = 0;
     for (TopExp_Explorer ex(occ(s), TopAbs_SOLID); ex.More(); ex.Next()) ++n;

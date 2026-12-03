@@ -138,6 +138,8 @@ public:
 
   virtual const std::vector<FaceInfo>& faces(const Shape& s) = 0;
   virtual const std::vector<EdgeInfo>& edges(const Shape& s) = 0;
+  virtual double distanceToFace(const Shape& s, int face, Vec3 point) = 0;
+  virtual double distanceToEdge(const Shape& s, int edge, Vec3 point) = 0;
   virtual int solidCount(const Shape& s) = 0;
   virtual double volume(const Shape& s) = 0;
   virtual std::array<Vec3, 2> bounds(const Shape& s) = 0;
