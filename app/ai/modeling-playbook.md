@@ -22,6 +22,24 @@ request plus a selection ("make this 10 mm") should give a clean, manufacturable
   summary). The app turns them into links that select the feature. Say "pin #1" / "mark #2"
   for the user's marks, so they are not mistaken for features.
 
+## Build step by step
+The user watches the model change in the app. Every cad_edit rebuilds and shows the result
+right away, so each edit is one visible step, like an atomic commit.
+- **Something on screen fast.** Make your first cad_edit within your first one or two tool
+  calls: the base shape, with rough values if needed. Refine after. Don't plan the whole part
+  in your head and then send it in one edit.
+- **One feature per cad_edit**, or one small group that belongs together (a sketch and the
+  extrude that uses it; parameters and the first feature that uses them). Follow the tree order
+  below, so the part grows the way an engineer would build it.
+- **Fix as a visible step.** When the rebuild report shows an error, fix it in its own
+  cad_edit and say so in one line ("fillet too large, reduced to 1 mm").
+- **Short progress notes.** While building, a one-line cad_reply (or text) per few steps
+  ("base plate done, adding the M3 holes") tells the user what is happening.
+- **Don't re-read what you have.** If this playbook or the model summary is already in your
+  context, don't call cad_read for it again. Trust the cad_edit report (errors, volume, faces)
+  instead of a cad_read after every edit. Use cad_view only when you are unsure of the shape,
+  or once at the end, not after every step.
+
 ## Tree order
 base → bosses / cuts → holes → (patterns) → shell → fillets and chamfers last.
 Insert new features at the right place in that order (use "after"), not always at the end.
