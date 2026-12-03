@@ -36,7 +36,6 @@
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QStandardPaths>
-#include <QStyleHints>
 #include <QTabWidget>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -97,7 +96,7 @@ MainWindow::MainWindow() {
   model_ = new AppModel(this);
   markup_ = new Markup(this);
   QSettings st;
-  dark_ = st.value("dark", qApp->styleHints()->colorScheme() == Qt::ColorScheme::Dark).toBool();
+  dark_ = st.value("dark", true).toBool();  // dark by default; the toggle is remembered
   theme::apply(dark_);
   buildUi();
   applyTheme(dark_);
