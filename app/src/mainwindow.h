@@ -48,6 +48,7 @@ public:
   QStringList boardSources(const QString& partId = {}) const;  // .kicad_pcb files imports came from
   // Where models saved by name live (Documents/CAD Markup; CAD_MARKUP_LIBRARY overrides).
   static QString libraryDir();
+  static QString startDir();  // where file dialogs open: the last folder used, else the library
   void checkRecovery();
   // After start-up: "What's new" if this version is new since the last run.
   void showWhatsNew();

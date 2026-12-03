@@ -1124,7 +1124,7 @@ void MainWindow::startPlate() {
 
 void MainWindow::open() {
   if (!maybeSave()) return;
-  QString path = QFileDialog::getOpenFileName(this, "Open", QSettings().value("lastDir").toString(),
+  QString path = QFileDialog::getOpenFileName(this, "Open", startDir(),
                                               "CAD Markup parts (*.cad.json *.json);;Models to import (*.step *.stp *.stl *.kicad_pcb)");
   if (path.isEmpty()) return;
   if (isModelFile(path)) importPath(path);
@@ -1159,7 +1159,7 @@ bool MainWindow::openFile(const QString& path) {
 }
 
 void MainWindow::importModel() {
-  QString path = QFileDialog::getOpenFileName(this, "Import a model", QSettings().value("lastDir").toString(),
+  QString path = QFileDialog::getOpenFileName(this, "Import a model", startDir(),
                                               "Models (*.step *.stp *.stl *.kicad_pcb);;STEP, to build on (*.step *.stp);;KiCad board, as a new part (*.kicad_pcb);;"
                                               "STL mesh, to mark up (*.stl)");
   if (!path.isEmpty()) importPath(path);
@@ -1371,7 +1371,7 @@ bool MainWindow::save() { return model_->path().isEmpty() ? saveAs() : saveTo(mo
 
 bool MainWindow::saveAs() {
   QString base = windowFilePath().isEmpty() ? "part" : QFileInfo(windowFilePath()).completeBaseName();
-  QString path = QFileDialog::getSaveFileName(this, "Save", QSettings().value("lastDir").toString() + "/" + base + ".cad.json", "CAD Markup parts (*.cad.json)");
+  QString path = QFileDialog::getSaveFileName(this, "Save", startDir() + "/" + base + ".cad.json", "CAD Markup parts (*.cad.json)");
   if (path.isEmpty()) return false;
   if (!path.endsWith(".json")) path += ".cad.json";
   return saveTo(path);
@@ -1400,6 +1400,13 @@ QString MainWindow::libraryDir() {
   return env.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + "/CAD Markup" : env;
 }
 
+QString MainWindow::startDir() {
+  QString last = QSettings().value("lastDir").toString();
+  if (!last.isEmpty() && QDir(last).exists()) return last;
+  QDir().mkpath(libraryDir());
+  return libraryDir();
+}
+
 bool MainWindow::saveTo(const QString& path) {
   QFile f(path);
   if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) { QMessageBox::warning(this, "Save", "Cannot write " + path); return false; }
@@ -1426,7 +1433,7 @@ void MainWindow::exportStep() {
   BuildPtr b = model_->last();
   if (!b || !b->body) { QMessageBox::information(this, "Export STEP", "There is no solid to export yet."); return; }
   QString base = model_->path().isEmpty() ? "part" : QFileInfo(model_->path()).completeBaseName().remove(".cad");
-  QString path = QFileDialog::getSaveFileName(this, "Export STEP", QSettings().value("lastDir").toString() + "/" + base + ".step", "STEP (*.step *.stp)");
+  QString path = QFileDialog::getSaveFileName(this, "Export STEP", startDir() + "/" + base + ".step", "STEP (*.step *.stp)");
   if (path.isEmpty()) return;
   auto fut = model_->onKernel<QString>([path, base](cad::Kernel& k, BuildPtr b) -> QString {
     try { k.writeStep(b->body, path.toStdString(), base.toStdString()); return {}; }
