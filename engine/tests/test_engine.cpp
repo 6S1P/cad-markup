@@ -39,6 +39,11 @@ const FeatureStatus& status(const RebuildResult& r, const std::string& id) {
   return none;
 }
 
+bool selectsEdge(Kernel& k, const State& st, const json& selector, int edge) {
+  auto picked = selectEdges(k, st, selector, {});
+  return std::find(picked.begin(), picked.end(), edge) != picked.end();
+}
+
 std::string report(const RebuildResult& r) {
   std::ostringstream ss;
   for (const auto& f : r.features) {
@@ -506,4 +511,192 @@ TEST_CASE("import: a STEP file is the base body, and later features build on it"
   CHECK(status(r3, "m").status == "error");
   CHECK(status(r3, "m").suggestion.find("reference mesh") != std::string::npos);
   std::filesystem::remove(path);
+}
+
+TEST_CASE("selectors: near picks exact edges and faces, with a useful tolerance error") {
+  Engine e(kernel());
+  auto r = build(e, doc(std::string("[") + kBox + "]", R"({"w": 60, "h": 40, "t": 10})"));
+  State st;
+  st.body = r.body;
+  st.faceOwner = r.faceOwner;
+
+  auto edge = selectEdges(kernel(), st, json::parse(R"({"near": [[0, 20, 10]]})"), {});
+  REQUIRE(edge.size() == 1);
+  CHECK(kernel().edges(st.body)[edge[0]].mid.x == doctest::Approx(0));
+  CHECK(kernel().edges(st.body)[edge[0]].mid.y == doctest::Approx(20));
+  CHECK(kernel().edges(st.body)[edge[0]].mid.z == doctest::Approx(10));
+
+  auto face = selectFaces(kernel(), st, json::parse(R"({"near": [[0, 0, 10]]})"), {});
+  REQUIRE(face.size() == 1);
+  CHECK(kernel().faces(st.body)[face[0]].normal.z == doctest::Approx(1));
+
+  try {
+    selectEdges(kernel(), st, json::parse(R"({"near": [[0, 20, 10.2]], "tol": 0.1})"), {});
+    FAIL("no tolerance error");
+  } catch (const FeatureError& e) {
+    CHECK(std::string(e.what()).find("near point [0, 20, 10.2]") != std::string::npos);
+    CHECK(std::string(e.what()).find("0.2 mm away (tol 0.1)") != std::string::npos);
+    CHECK(e.fix["value"]["near"][0][2].get<double>() == doctest::Approx(10));
+  }
+
+  auto failing = e.rebuild(doc(std::string("[") + kBox + R"(,
+    {"id": "round", "type": "fillet", "edges": {"near": [[0, 20, 10.2]], "tol": 0.1}, "r": 1}])",
+                               R"({"w": 60, "h": 40, "t": 10})"));
+  CHECK(status(failing, "round").fix["path"] == "edges");
+  CHECK(status(failing, "round").fix["value"]["near"][0][2].get<double>() == doctest::Approx(10));
+}
+
+TEST_CASE("selectors: exclude subtracts, warns when redundant, and rejects an empty result") {
+  Engine e(kernel());
+  auto r = build(e, doc(std::string("[") + kBox + "]", R"({"w": 60, "h": 40, "t": 10})"));
+  State st;
+  st.body = r.body;
+  st.faceOwner = r.faceOwner;
+  std::vector<std::string> warnings;
+
+  auto top = selectEdges(kernel(), st, json::parse(R"({"feature": "base", "at": "+z"})"), {});
+  REQUIRE(top.size() == 4);
+  auto three = selectEdges(kernel(), st,
+                           json::parse(R"({"feature": "base", "at": "+z", "exclude": {"near": [[0, 20, 10]]}})"),
+                           {}, &warnings);
+  CHECK(three.size() == 3);
+  auto excluded = selectEdges(kernel(), st, json::parse(R"({"near": [[0, 20, 10]]})"), {});
+  REQUIRE(excluded.size() == 1);
+  CHECK(std::find(three.begin(), three.end(), excluded[0]) == three.end());
+  CHECK(warnings.empty());
+
+  auto redundant = selectEdges(kernel(), st,
+                               json::parse(R"({"feature": "base", "at": "+z", "exclude": {"parallel": "z"}})"),
+                               {}, &warnings);
+  CHECK(redundant.size() == 4);
+  REQUIRE(warnings.size() == 1);
+  CHECK(warnings[0].find("removed nothing") != std::string::npos);
+  CHECK_THROWS_WITH_AS(selectEdges(kernel(), st,
+                                  json::parse(R"({"at": "+z", "exclude": {"at": "+z"}})"), {}),
+                       doctest::Contains("nothing left after exclude"), FeatureError);
+
+  warnings.clear();
+  auto faces = selectFaces(kernel(), st,
+                           json::parse(R"({"type": "plane", "exclude": {"near": [[0, 0, 10]]}})"), {}, &warnings);
+  CHECK(faces.size() == 5);
+  CHECK(warnings.empty());
+}
+
+TEST_CASE("selectors: near ties are deterministic and warned") {
+  Engine e(kernel());
+  auto r = build(e, doc(std::string("[") + kBox + "]", R"({"w": 60, "h": 40, "t": 10})"));
+  State st;
+  st.body = r.body;
+  st.faceOwner = r.faceOwner;
+  std::vector<std::string> warnings;
+  auto a = selectEdges(kernel(), st, json::parse(R"({"near": [[0, 0, 10]], "tol": 25})"), {}, &warnings);
+  auto b = selectEdges(kernel(), st, json::parse(R"({"near": [[0, 0, 10]], "tol": 25})"), {});
+  REQUIRE(a.size() == 1);
+  CHECK(a == b);
+  REQUIRE(warnings.size() == 1);
+  CHECK(warnings[0].find("using lower index") != std::string::npos);
+}
+
+TEST_CASE("selectors: canonical near and exclude survive an upstream width change") {
+  const json selector = json::parse(R"([
+    {"feature": "base", "at": "+z", "exclude": {"near": [[0, -20, 10], [0, 20, 10]]}},
+    {"near": [[0, 20, 10]]}
+  ])");
+  std::vector<Vec3> previous;
+  for (int width : {60, 80}) {
+    Engine e(kernel());
+    json features = json::array();
+    for (const auto& f : doc(std::string("[") + kBox + "]", "{}").features) features.push_back(f.data);
+    features.push_back({{"id", "round"}, {"type", "fillet"}, {"edges", selector}, {"r", 1}});
+    auto r = build(e, doc(features.dump(), R"({"w": )" + std::to_string(width) + R"(, "h": 40, "t": 10})"));
+    CHECK(status(r, "round").status == "ok");
+
+    State st;
+    st.body = r.body;
+    st.faceOwner = r.faceOwner;
+    // Resolve on the pre-fillet body, just as the fillet does during rebuild.
+    Engine baseEngine(kernel());
+    auto base = build(baseEngine, doc(std::string("[") + kBox + "]",
+                                      R"({"w": )" + std::to_string(width) + R"(, "h": 40, "t": 10})"));
+    st.body = base.body;
+    st.faceOwner = base.faceOwner;
+    auto picked = selectEdges(kernel(), st, selector, base.parameters);
+    REQUIRE(picked.size() == 3);
+    std::vector<Vec3> mids;
+    for (int i : picked) mids.push_back(kernel().edges(st.body)[i].mid);
+    if (width == 60) previous = mids;
+    else {
+      REQUIRE(mids.size() == previous.size());
+      for (size_t i = 0; i < mids.size(); ++i) {
+        CHECK(mids[i].y == doctest::Approx(previous[i].y));
+        CHECK(mids[i].z == doctest::Approx(previous[i].z));
+      }
+    }
+  }
+}
+
+TEST_CASE("toggleEdge: add, remove, re-add, and preserve geometric rules") {
+  Engine e(kernel());
+  auto r = build(e, doc(std::string("[") + kBox + "]", R"({"w": 60, "h": 40, "t": 10})"));
+  State st;
+  st.body = r.body;
+  st.faceOwner = r.faceOwner;
+  int edge = selectEdges(kernel(), st, json::parse(R"({"near": [[0, 20, 10]]})"), {}).at(0);
+
+  json added = toggleEdge(kernel(), json::array(), st, edge, true);
+  REQUIRE(added.is_array());
+  REQUIRE(added.size() == 1);
+  CHECK(added[0]["near"].size() == 1);
+  CHECK(selectsEdge(kernel(), st, added, edge));
+  json again = toggleEdge(kernel(), added, st, edge, true);
+  CHECK(again == added);
+  CHECK(toggleEdge(kernel(), again, st, edge, false) == json::array());
+
+  json rule = json::parse(R"({"feature": "base", "at": "+z"})");
+  json removed = toggleEdge(kernel(), rule, st, edge, false);
+  REQUIRE(removed.is_array());
+  REQUIRE(removed.size() == 1);
+  CHECK(removed[0]["feature"] == "base");
+  CHECK(removed[0]["exclude"]["near"].size() == 1);
+  CHECK(selectEdges(kernel(), st, removed, {}).size() == 3);
+  CHECK_FALSE(selectsEdge(kernel(), st, removed, edge));
+  CHECK(removed.dump().find("\"ids\"") == std::string::npos);
+
+  json restored = toggleEdge(kernel(), removed, st, edge, true);
+  REQUIRE(restored.size() == 1);
+  CHECK_FALSE(restored[0].contains("exclude"));
+  CHECK(selectEdges(kernel(), st, restored, {}).size() == 4);
+}
+
+TEST_CASE("toggleEdge: every matching union rule excludes a removed edge") {
+  Engine e(kernel());
+  auto r = build(e, doc(std::string("[") + kBox + "]", R"({"w": 60, "h": 40, "t": 10})"));
+  State st;
+  st.body = r.body;
+  st.faceOwner = r.faceOwner;
+  int edge = selectEdges(kernel(), st, json::parse(R"({"near": [[0, 20, 10]]})"), {}).at(0);
+  json rules = json::parse(R"([
+    {"feature": "base", "at": "+z"},
+    {"feature": "base", "at": "+z", "parallel": "x"}
+  ])");
+  json removed = toggleEdge(kernel(), rules, st, edge, false);
+  REQUIRE(removed.size() == 2);
+  CHECK(removed[0]["exclude"]["near"].size() == 1);
+  CHECK(removed[1]["exclude"]["near"].size() == 1);
+  CHECK(selectEdges(kernel(), st, removed, {}).size() == 3);
+  CHECK_FALSE(selectsEdge(kernel(), st, removed, edge));
+}
+
+TEST_CASE("toggleFace: preserve the shell face rule without ids") {
+  Engine e(kernel());
+  auto r = build(e, doc(std::string("[") + kBox + "]", R"({"w": 60, "h": 40, "t": 10})"));
+  State st;
+  st.body = r.body;
+  st.faceOwner = r.faceOwner;
+  int face = selectFaces(kernel(), st, json::parse(R"({"near": [[0, 0, 10]]})"), {}).at(0);
+  json removed = toggleFace(kernel(), json::parse(R"({"normal": "+z"})"), st, face, false);
+  CHECK(removed == json::array());
+  json restored = toggleFace(kernel(), removed, st, face, true);
+  CHECK(selectFaces(kernel(), st, restored, {}).size() == 1);
+  CHECK(restored.dump().find("\"ids\"") == std::string::npos);
 }
