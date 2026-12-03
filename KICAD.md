@@ -55,7 +55,8 @@ read as fully visible.
   export step --force --subst-models --include-tracks --include-pads --include-silkscreen`, only
   the options that kicad-cli has, so KiCad 8 works too), the STEP is checked in the helper
   process (now also without blocking: `stepcheck::checkLater`), then the board becomes a new
-  assembly part named after the file, placed 10 mm to the right of what is there. What was in
+  assembly part named after the file, placed 10 mm to the right of what is there (since changed:
+  see "Placement" below). What was in
   the model before becomes part "Part 1". The import feature keeps `"source"`: the board path.
 - `cad_edit`: an import feature whose `file` is a `.kicad_pcb` (insert, or `set file`) is
   exported first and gets the STEP as `file` and the board as `source`.
@@ -114,6 +115,16 @@ the menu entry on screen (it's in the code paths I ran, but menus don't show in 
   face, the PCB top (z 1.51), and the list of references when one doesn't exist.
 - PR: https://github.com/6S1P/cad-markup/pull/33
 
+## Placement: KiCad's origin (decided 2026-12-03)
+
+- New boards get no placement: each sits at its KiCad coordinates, as kicad-cli exports it.
+  Boards laid out to line up in one KiCad coordinate system line up here too; boards from
+  separate projects drawn near the same page spot overlap (ChargeBoard and DepthBoard do):
+  move one with right-click → Move or turn…, or ask Claude.
+- Checked: MainBoard, ChargeBoard, DepthBoard imported through `cad_open`, no `at` on any part
+  (screenshot).
+- PR: (link below once open)
+
 ## Status: all five steps are done
 
 Everything asked for is merged into `main`. The app you run from `CADSketch-update` is not
@@ -121,15 +132,11 @@ updated (I didn't touch it); a release build will pick it up.
 
 ## Open questions (for you)
 
-1. **Where should a new board go?** Now: 10 mm to the right of what is there, bottoms
-   aligned. For the dive computer you may want boards stacked at their real positions (e.g.
-   from the Fusion/`build_case.py` layout) or an option to keep KiCad's own origin. Tell me
-   which and I'll change it.
-2. **Imports added onto a body** (`op: add`) lose their colors. Only matters if someone fuses a
+1. **Imports added onto a body** (`op: add`) lose their colors. Only matters if someone fuses a
    board into a solid, which the playbook says not to do. Worth fixing?
-3. **Big boards are slow the first time** (MainBoard: ~30 s export + ~45 s check and load,
+2. **Big boards are slow the first time** (MainBoard: ~30 s export + ~45 s check and load,
    mostly the crash check in the helper process loading it a second time). The check could be
    skipped for STEP files KiCad just wrote with this same kernel version, saving ~20 s. Your
    call: it's a safety net.
-4. Not tested: KiCad 8/9, saving from the KiCad GUI (I wrote the file from a script), macOS /
+3. Not tested: KiCad 8/9, saving from the KiCad GUI (I wrote the file from a script), macOS /
    Linux kicad-cli paths, Ubuntu CI (OCCT 7.6) with the new XCAF libraries.
