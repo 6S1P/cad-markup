@@ -98,6 +98,8 @@ board as a **reference** for designing around it (an enclosure, a bracket, a fro
   After "Updated <board> from KiCad", check the parameters against cad_select again.
 - **Keep the enclosure part at the origin, not rotated**, and place boards with their part's
   "at": then the enclosure's sketch coordinates are the world coordinates cad_select reports.
+  A new board comes in at KiCad's coordinates (no "at"), wherever it sits on KiCad's page:
+  move it where it belongs in the product, or several boards keep their KiCad layout.
 - **Clearances** (FDM printing; halve for resin/SLA, use 0.1–0.2 for machined parts):
   board edge to inner wall 0.3–0.5 mm per side; tallest component to lid 0.5–1 mm; nothing
   closer than 0.5 mm to a component except where it is meant to touch (standoffs, light pipes).
