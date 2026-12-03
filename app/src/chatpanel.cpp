@@ -357,7 +357,9 @@ QString ChatPanel::systemPrompt() const {
          "measurements, each with an intent (remove / add / change / note) and their note, with coordinates in mm in model "
          "space and the face/feature under it. A screenshot of the view with the numbered badges comes with the message. "
          "\"#2\" in the user's text means mark 2. Features are numbered in the feature tree in order (feature #1, #2 ...); "
-         "the summary from cad_read uses the same numbers.\n\n" +
+         "the summary from cad_read uses the same numbers. Each user message ends with that summary as it is when they "
+         "send it (features, parameters, errors, volume), so start working from it: don't call cad_read for the summary at "
+         "the start of a turn.\n\n" +
          Relay::playbook();
 }
 
@@ -803,7 +805,9 @@ void ChatPanel::deliver(const QString& sid, const Sent& msg) {
   if (ClaudeProcess* p = app(sid)) {
     p->configure(relay_->mcpUrl(p->id()), relay_->token(), systemPrompt());
     wire(p);
-    p->send(msg.text, msg.images);
+    // The model as it is now, so Claude can start editing without a cad_read round trip
+    // (docs/AGENT_SPEED.md). Built at send time, so a retry gets the current model too.
+    p->send(msg.text + "\n\n[The model now (what cad_read gives; no need to read it again):\n" + relay_->summary() + "]", msg.images);
   } else {
     json m = {{"text", msg.text.toStdString()}};
     if (!msg.images.isEmpty()) m["image"] = Relay::pngBase64(msg.images.first()).toStdString();

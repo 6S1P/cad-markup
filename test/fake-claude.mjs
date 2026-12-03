@@ -23,6 +23,7 @@ rl.on('line', (line) => {
   const j = JSON.parse(line);
   if (j.type === 'user') {
     const text = j.message.content.filter(c => c.type === 'text').map(c => c.text).join(' ');
+    if (process.env.FAKE_CLAUDE_LOG) fs.appendFileSync(process.env.FAKE_CLAUDE_LOG, JSON.stringify({ message: text }) + '\n');
     if (text.includes('think please')) {
       // Thinks, then starts writing a cad_edit and is slow to finish it (a big edit streaming).
       const ev = (event) => out({ type: 'stream_event', event });
@@ -47,7 +48,7 @@ rl.on('line', (line) => {
     } else if (text.includes('tool please')) {
       out({ type: 'control_request', request_id: 'perm-1', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'echo hi' } } });
     } else {
-      say(`Echo: ${text}`);
+      say(`Echo: ${text.split('\n\n[The model now')[0]}`);  // not the model summary the app appends
       result();
     }
   } else if (j.type === 'control_response') {
