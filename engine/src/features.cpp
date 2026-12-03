@@ -321,7 +321,10 @@ const SketchData& sketchOf(const json& f, const State& st, const std::string& wh
 
 // Tries `attempt(value)`; on failure, bisects for the largest value that works.
 template <class Fn>
-OpResult withBisect(Kernel& k, double value, const char* noun, const char* letter, size_t count, Fn&& attempt) {
+OpResult withBisect(Kernel& k, double valueIn, const char* noun, const char* letter, size_t count, Fn&& attempt) {
+  // Every double here is volatile: on MinGW a double kept in a register across a caught OCCT
+  // exception came back as garbage ("largest radius that works is about 1.3e-311 mm").
+  const volatile double value = valueIn;
   auto works = [&](double v, OpResult* out, std::string* why) {
     try {
       OpResult r = attempt(v);
@@ -339,7 +342,7 @@ OpResult withBisect(Kernel& k, double value, const char* noun, const char* lette
   OpResult r;
   std::string why;
   if (works(value, &r, &why)) return r;
-  double lo = 0, hi = value;
+  volatile double lo = 0, hi = value;
   for (int i = 0; i < 6; ++i) {
     double mid = (lo + hi) / 2;
     if (works(mid, nullptr, nullptr)) lo = mid;
