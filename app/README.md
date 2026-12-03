@@ -66,6 +66,10 @@ Claude Code sessions use those tools; what you type in the sidebar goes to them.
   conversation) and shows the `claude --resume <id>` command to continue it in a terminal.
   While Claude works, a bar slides along under the header, and the line under it says what it is doing and to which feature
   ("Editing #4 "Upright wall"… 6 s · Sonnet"), and each tool call leaves a step in the chat.
+  It follows Claude's thinking ("Thinking: …I will sketch the base plate first.") and says
+  "Preparing an edit…" as soon as Claude starts writing one. After the turn it shows how long it
+  took ("Ready · last turn 42 s, first edit 12 s, 7 tools"); every turn is also logged to
+  `turns.log` next to `updates.log` (model, total, first text / tool / edit in ms, tool count).
 - **A session you already have:** if it has the CAD Markup MCP server (`server.mjs`), it
   already has the `cad_*` tools while the app is open. Say *"listen to the CAD app"* in it,
   and it shows up in the sidebar.
