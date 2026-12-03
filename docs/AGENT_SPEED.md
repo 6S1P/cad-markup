@@ -17,6 +17,9 @@ but make each step cheap and get the first step on screen fast.
   starts streaming, instead of sitting on "Thinking…" while a big cad_edit is written.
 - **Measure.** Each turn logs model, total, first text / tool / cad_edit (ms) and tool count to
   `turns.log`; the status line shows "last turn 42 s, first edit 12 s, 7 tools".
+- **Summary in every message.** In-app chats get the model summary (what cad_read gives)
+  appended to each message at send time, and the system prompt says not to cad_read it again.
+  Sessions listening from outside already got it (`Relay::deliver`).
 
 ## To do
 1. Use `turns.log` from real sessions to pick what to do next (below).
@@ -26,7 +29,6 @@ but make each step cheap and get the first step on screen fast.
    big new parts; lower thinking effort for small edits.
 6. **Smaller prompt for sidebar sessions**: don't load the user's other MCP servers (KiCad has
    200+ tools) unless the message needs them.
-7. **Summary in every message** so the agent never starts with a cad_read.
 8. **Validity check** (`BRepCheck_Analyzer`, `requireValid` in `engine/src/features.cpp`) runs
    after every boolean on the whole body: measure it on big parts; consider checking only the
    final body, or only after fillet/shell.
