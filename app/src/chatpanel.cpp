@@ -18,6 +18,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QKeyEvent>
@@ -423,6 +424,7 @@ void ChatPanel::refreshSessions() {
     busy = p->busy();
     live = p->running();
     st = busy ? activity_.value(id, "Working…") : p->running() ? "Ready" : "Starts when you open or type";
+    if (!busy && lastTurn_.contains(id)) st += " · " + lastTurn_[id];
     st += " · " + ClaudeProcess::modelLabel(p->model());
   } else if (RelaySession* s = relay_->session(id)) {
     busy = s->working;
@@ -834,12 +836,38 @@ void ChatPanel::wire(ClaudeProcess* p) {
   });
   connect(p, &ClaudeProcess::toolUse, this, [this, p](const QString& name, const QJsonObject& input) {
     QString what = describeTool(name, input);
+    markTiming(p->id(), &TurnTiming::firstTool);
+    if (name == "cad_edit") markTiming(p->id(), &TurnTiming::firstEdit);
+    timing_[p->id()].tools++;
     activity_[p->id()] = what + "…";
     addStep(p->id(), what);
     updateProgress();
   });
   connect(p, &ClaudeProcess::delta, this, [this, p]() {
+    markTiming(p->id(), &TurnTiming::firstText);
     if (activity_.value(p->id()) != "Writing…") { activity_[p->id()] = "Writing…"; updateProgress(); }
+  });
+  // Thinking: the status line shows the end of the latest thought, so a long think isn't a
+  // frozen "Thinking…".
+  connect(p, &ClaudeProcess::thinking, this, [this, p](const QString& t) {
+    QString& th = timing_[p->id()].thought;
+    th = (th + t).right(400);
+    QString tail = th.simplified();
+    int cut = std::max(tail.lastIndexOf(". ", tail.size() - 3), tail.lastIndexOf("\n"));
+    if (cut > 0 && tail.size() - cut > 20) tail = tail.mid(cut + 2);
+    if (tail.size() > 80) tail = "…" + tail.right(80);
+    activity_[p->id()] = "Thinking: " + tail;
+    updateProgress();
+  });
+  // A tool call is being written: say so right away (a big cad_edit takes a while to stream).
+  connect(p, &ClaudeProcess::toolStarting, this, [this, p](const QString& name) {
+    QString what = name == "cad_edit" ? "Preparing an edit"
+                 : name == "cad_reply" ? "Writing a reply"
+                 : name.startsWith("cad_") ? describeTool(name, {})
+                 : name.startsWith("mcp__") ? describeTool(name, {})   // "kicad: get board info"
+                 : "Using " + name;
+    activity_[p->id()] = what + "…";
+    updateProgress();
   });
   connect(p, &ClaudeProcess::toolError, this, [this, p](const QString& t) { addStep(p->id(), t.left(300), true); });
   connect(p, &ClaudeProcess::error, this, [this, p](const QString& t) {
@@ -849,9 +877,11 @@ void ChatPanel::wire(ClaudeProcess* p) {
   connect(p, &ClaudeProcess::busyChanged, this, [this, p](bool busy) {
     if (busy) {
       turnStart_[p->id()] = QDateTime::currentMSecsSinceEpoch();
+      timing_[p->id()] = {};
       activity_[p->id()] = "Thinking…";
       progressTimer_->start();
     } else {
+      finishTiming(p);
       activity_.remove(p->id());
       turnStart_.remove(p->id());
       bool any = false;
@@ -1180,6 +1210,41 @@ QString ChatPanel::describeTool(const QString& name, const QJsonObject& in) cons
     return server + ": " + tool.replace('_', ' ');
   }
   return name;
+}
+
+void ChatPanel::markTiming(const QString& sid, qint64 TurnTiming::*field) {
+  TurnTiming& t = timing_[sid];
+  qint64 t0 = turnStart_.value(sid, 0);
+  if (t.*field < 0 && t0) t.*field = QDateTime::currentMSecsSinceEpoch() - t0;
+}
+
+// The turn ended: show how long it took in the status line, and log it to turns.log (next to
+// the settings) so prompt speed can be compared over time.
+void ChatPanel::finishTiming(ClaudeProcess* p) {
+  QString sid = p->id();
+  qint64 t0 = turnStart_.value(sid, 0);
+  if (!t0) return;
+  TurnTiming t = timing_.take(sid);
+  auto sec = [](qint64 ms) { return QString::number(ms / 1000.0, 'f', ms < 10000 ? 1 : 0) + " s"; };
+  qint64 total = QDateTime::currentMSecsSinceEpoch() - t0;
+  QStringList parts{"last turn " + sec(total)};
+  if (t.firstEdit >= 0) parts << "first edit " + sec(t.firstEdit);
+  else if (t.firstText >= 0) parts << "first text " + sec(t.firstText);
+  if (t.tools) parts << QString("%1 tool%2").arg(t.tools).arg(t.tools == 1 ? "" : "s");
+  lastTurn_[sid] = parts.join(", ");
+
+  QString dir = qEnvironmentVariableIsSet("CAD_MARKUP_PROFILE") ? qEnvironmentVariable("CAD_MARKUP_PROFILE")
+                                                                 : QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+  QDir().mkpath(dir);
+  QFile f(dir + "/turns.log");
+  if (f.size() > 512 * 1024) f.remove();
+  auto ms = [](qint64 v) { return v < 0 ? QString("-") : QString::number(v); };
+  if (f.open(QIODevice::Append | QIODevice::Text))
+    f.write(QString("%1  model=%2 total_ms=%3 first_text_ms=%4 first_tool_ms=%5 first_edit_ms=%6 tools=%7\n")
+                .arg(QDateTime::currentDateTime().toString(Qt::ISODate), p->model().isEmpty() ? "default" : p->model(), ms(total),
+                     ms(t.firstText), ms(t.firstTool), ms(t.firstEdit))
+                .arg(t.tools)
+                .toUtf8());
 }
 
 void ChatPanel::updateProgress() {

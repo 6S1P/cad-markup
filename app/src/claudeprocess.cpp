@@ -173,8 +173,13 @@ void ClaudeProcess::onLine(const QByteArray& line) {
     if (ev["subtype"].toString() == "init" && !started_) { started_ = true; emit startedChanged(); }
   } else if (type == "stream_event") {
     QJsonObject e = ev["event"].toObject();
-    if (e["type"].toString() == "content_block_delta" && e["delta"].toObject()["type"].toString() == "text_delta")
-      emit delta(e["delta"].toObject()["text"].toString());
+    QString et = e["type"].toString();
+    QJsonObject d = e["delta"].toObject();
+    if (et == "content_block_delta" && d["type"].toString() == "text_delta") emit delta(d["text"].toString());
+    else if (et == "content_block_delta" && d["type"].toString() == "thinking_delta") emit thinking(d["thinking"].toString());
+    // A tool call starts streaming: its input can take many seconds to write (a big cad_edit).
+    else if (et == "content_block_start" && e["content_block"].toObject()["type"].toString() == "tool_use")
+      emit toolStarting(e["content_block"].toObject()["name"].toString().replace("mcp__cad__", ""));
   } else if (type == "assistant") {
     for (const auto& b : ev["message"].toObject()["content"].toArray()) {
       QJsonObject o = b.toObject();
