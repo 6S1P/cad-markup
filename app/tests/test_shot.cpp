@@ -159,6 +159,8 @@ int main(int argc, char** argv) {
     QFile lf(log);
     QString args = lf.open(QIODevice::ReadOnly) ? QString::fromUtf8(lf.readAll()) : QString();
     check(args.contains("\"--model\",\"haiku\""), "progress: Claude Code started with --model haiku");
+    check(args.contains("[The model now") && args.contains("Upright wall") && args.contains("Parameters:"),
+          "progress: the message carries the model summary (no cad_read needed)");
   }
   // Agent speed: while Claude is still writing a tool call, the status says so (not a frozen
   // "Thinking…"); after a turn, the status and turns.log say how long it took.
