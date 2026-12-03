@@ -1218,23 +1218,16 @@ void MainWindow::importBoard(const QString& board, std::function<void(QString)> 
   kicad::exportStep(board, this, [=](kicad::Export ex) {
     if (!ex.error.isEmpty()) return fail(ex.error);
     status_->setText("Loading " + name + "…");
-    // Loaded in the helper first (a crash there doesn't take the app down); its report gives
-    // the board's size, to place it beside what is there.
-    stepcheck::checkLater(ex.step, this, [=](QString bad, json report) {
+    // Loaded in the helper first (a crash there doesn't take the app down).
+    stepcheck::checkLater(ex.step, this, [=](QString bad, json) {
       if (!bad.isEmpty()) return fail(bad);
       const json& doc = model_->doc();
       json parts = doc.contains("parts") && doc["parts"].is_array() ? doc["parts"] : json::array();
       if (parts.empty() && !doc.value("features", json::array()).empty())
         parts.push_back({{"id", "part1"}, {"name", "Part 1"}});  // what was there becomes the first part
+      // No placement: the board sits at KiCad's own coordinates (as kicad-cli exports it), so
+      // boards drawn to line up in KiCad line up here too.
       json part = {{"id", partIdFor(name, parts)}, {"name", name.toStdString()}};
-      BuildPtr last = model_->last();
-      if (last && last->body && report.contains("bbox")) {
-        const json& bb = report["bbox"];
-        double gap = 10;
-        double x = last->bbox[1].x + gap - bb["min"][0].get<double>();
-        double y = last->bbox[0].y - bb["min"][1].get<double>();
-        part["at"] = {std::round(x * 10) / 10, std::round(y * 10) / 10, 0};
-      }
       parts.push_back(part);
       json feature = {{"type", "import"}, {"name", name.toStdString()}, {"part", part["id"]},
                       {"file", QDir::fromNativeSeparators(ex.step).toStdString()},

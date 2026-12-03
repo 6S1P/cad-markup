@@ -22,8 +22,8 @@ Two ways in:
 
 Drop a `.kicad_pcb` on the window, use Import / Open, start the app with one
 (`cadmarkup board.kicad_pcb`), or ask Claude ("bring in the main board", `cad_open` with the
-path). Each board becomes its **own part**, named after the file and placed beside what is
-there, in KiCad's colors with tracks, pads and silkscreen, so you (and Claude) can design an
+path). Each board becomes its **own part**, named after the file and placed at KiCad's own
+coordinates (boards laid out to line up in KiCad line up here too), in KiCad's colors with tracks, pads and silkscreen, so you (and Claude) can design an
 enclosure, bracket or panel around it. Several boards make an assembly; move them with
 right-click → *Move or turn…*.
 
