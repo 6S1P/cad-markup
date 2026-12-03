@@ -1,5 +1,8 @@
 // OpenCascade implementation of the Kernel interface. This is the ONLY file that may
 // include OCCT headers; everything else talks to kernel.h.
+// OCCT turns a crash inside it (access violation, ...) into a Standard_Failure only at an
+// OCC_CATCH_SIGNALS point; on MinGW that is a setjmp, enabled by this define (see guarded()).
+#define OCC_CONVERT_SIGNALS
 #include "kernel.h"
 
 #include <algorithm>
@@ -51,6 +54,8 @@
 #include <STEPControl_Writer.hxx>
 #include <ShapeFix_Face.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
+#include <OSD.hxx>
+#include <Standard_ErrorHandler.hxx>
 #include <Standard_Failure.hxx>
 #include <StepBasic_Product.hxx>
 #include <StepData_StepModel.hxx>
@@ -129,10 +134,13 @@ std::string describe(const Standard_Failure& e) {
   return msg + " (" + type + ")";
 }
 
-// Runs f and turns OCCT exceptions into KernelError("<what> failed: ...").
+// Runs f and turns OCCT exceptions into KernelError("<what> failed: ..."), including a crash
+// inside OCCT (OSD::SetSignal in the kernel constructor makes it one): a bad fillet then fails
+// as a feature instead of closing the app, which runs the engine in its own process.
 template <class F>
 auto guarded(const char* what, F&& f) -> decltype(f()) {
   try {
+    OCC_CATCH_SIGNALS
     return f();
   } catch (const KernelError&) {
     throw;
@@ -484,6 +492,8 @@ public:
     // OCCT prints progress and statistics to stdout by default; the CLI uses stdout
     // for its JSON report, and errors reach us as exceptions anyway.
     Message::DefaultMessenger()->RemovePrinters(STANDARD_TYPE(Message_PrinterOStream));
+    // Crashes inside OCCT become exceptions (caught in guarded()); no floating-point traps.
+    OSD::SetSignal(false);
   }
 
   std::string name() const override { return "OpenCascade"; }
