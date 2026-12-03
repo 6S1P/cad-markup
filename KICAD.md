@@ -123,7 +123,7 @@ the menu entry on screen (it's in the code paths I ran, but menus don't show in 
   move one with right-click → Move or turn…, or ask Claude.
 - Checked: MainBoard, ChargeBoard, DepthBoard imported through `cad_open`, no `at` on any part
   (screenshot).
-- PR: (link below once open)
+- PR: https://github.com/6S1P/cad-markup/pull/34
 
 ## Status: all five steps are done
 
