@@ -57,6 +57,8 @@ public:
 
 signals:
   void delta(const QString& text);
+  void thinking(const QString& text);       // streamed thinking, when the model shows it
+  void toolStarting(const QString& name);   // Claude started writing a tool call (its input isn't complete yet)
   void text(const QString& text);
   void tool(const QString& summary);
   void toolUse(const QString& name, const QJsonObject& input);  // the same, with the tool's input

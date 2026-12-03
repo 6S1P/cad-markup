@@ -116,6 +116,12 @@ private:
   QTimer* progressTimer_ = nullptr;     // ticks while Claude works, for the elapsed time
   QMap<QString, QString> activity_;     // session -> what it is doing now
   QMap<QString, qint64> turnStart_;     // session -> when the current turn started (ms since epoch)
+  // Per-turn timing (docs/AGENT_SPEED.md): ms after the turn started, -1 = not yet.
+  struct TurnTiming { qint64 firstText = -1, firstTool = -1, firstEdit = -1; int tools = 0; QString thought; };
+  QMap<QString, TurnTiming> timing_;    // session -> the current turn
+  QMap<QString, QString> lastTurn_;     // session -> "last turn 42 s, first edit 12 s, 7 tools"
+  void markTiming(const QString& sessionId, qint64 TurnTiming::*field);
+  void finishTiming(ClaudeProcess* p);
   QLabel* statusDot_;
   QStackedWidget* pages_;
   QMap<QString, Page> pageMap_;

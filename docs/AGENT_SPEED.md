@@ -12,12 +12,14 @@ but make each step cheap and get the first step on screen fast.
 - Playbook: "Build step by step" section (first edit within one or two tool calls, one feature
   per edit, fixes as visible steps, short progress notes, no re-reading what is in context,
   cad_view only when needed).
+- **Show the agent working right away.** Text already streamed; now the status line also
+  follows thinking ("Thinking: …") and says "Preparing an edit…" the moment a tool call
+  starts streaming, instead of sitting on "Thinking…" while a big cad_edit is written.
+- **Measure.** Each turn logs model, total, first text / tool / cad_edit (ms) and tool count to
+  `turns.log`; the status line shows "last turn 42 s, first edit 12 s, 7 tools".
 
 ## To do
-1. **Show the agent working right away.** Stream thinking and partial text into the chat
-   (Claude Code already sends partial messages), plus a status line ("Planning the bracket…").
-2. **Measure.** Per prompt, log time to first text, first tool call, first cad_edit, and the
-   number of tool calls. Show it in a debug view.
+1. Use `turns.log` from real sessions to pick what to do next (below).
 3. **Highlight each step** in the viewer: flash the faces of the feature that just changed.
 4. **Steps in the chat**: "Step 3: added 4× M3 holes", each clickable to show that state.
 5. **Model per job**: a fast model (Sonnet) for edits and build steps, Opus only for planning

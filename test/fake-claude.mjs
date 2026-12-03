@@ -23,7 +23,15 @@ rl.on('line', (line) => {
   const j = JSON.parse(line);
   if (j.type === 'user') {
     const text = j.message.content.filter(c => c.type === 'text').map(c => c.text).join(' ');
-    if (text.includes('edit please')) {
+    if (text.includes('think please')) {
+      // Thinks, then starts writing a cad_edit and is slow to finish it (a big edit streaming).
+      const ev = (event) => out({ type: 'stream_event', event });
+      ev({ type: 'message_start', message: { id: 'm5' } });
+      ev({ type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } });
+      ev({ type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'The user wants a bracket. I will sketch the base plate first.' } });
+      ev({ type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'tu4', name: 'mcp__cad__cad_edit', input: {} } });
+      setTimeout(() => { say('Done.'); result(); }, 9000);
+    } else if (text.includes('edit please')) {
       // A CAD tool call, like Claude editing the model; "slow" keeps the turn open for a while.
       out({ type: 'assistant', message: { id: 'm3', role: 'assistant', content: [{ type: 'tool_use', id: 'tu2', name: 'mcp__cad__cad_edit',
         input: { ops: [{ op: 'set', id: 'wall', path: 'depth', value: 5 }], summary: 'thicker wall' } }] } });

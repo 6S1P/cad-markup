@@ -160,6 +160,46 @@ int main(int argc, char** argv) {
     QString args = lf.open(QIODevice::ReadOnly) ? QString::fromUtf8(lf.readAll()) : QString();
     check(args.contains("\"--model\",\"haiku\""), "progress: Claude Code started with --model haiku");
   }
+  // Agent speed: while Claude is still writing a tool call, the status says so (not a frozen
+  // "Thinking…"); after a turn, the status and turns.log say how long it took.
+  {
+    QString base = tmp.filePath("preparing");
+    QProcess p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-preparing"));
+    env.insert("CAD_MARKUP_CLAUDE", QDir(examples.filePath("../../test")).absoluteFilePath("fake-claude.mjs"));
+    env.insert("CAD_MARKUP_DEMO_SEND", "think please");
+    p.setProcessEnvironment(env);
+    p.start(exe, {examples.filePath("bracket.cad.json"), "--shot", base + ".png", "--light"});
+    bool done = p.waitForFinished(90000);
+    if (!done) p.kill();
+    check(done && p.exitCode() == 0, "preparing: app ran and quit");
+    QFile rf(base + "-report.json");
+    QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+    QString st = rep["chatStatus"].toString();
+    check(st.contains("Preparing an edit"), "preparing: status says an edit is being written (" + st + ")");
+  }
+  {
+    QString base = tmp.filePath("timing");
+    QString profile = tmp.filePath("profile-timing");
+    QProcess p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("CAD_MARKUP_PROFILE", profile);
+    env.insert("CAD_MARKUP_CLAUDE", QDir(examples.filePath("../../test")).absoluteFilePath("fake-claude.mjs"));
+    env.insert("CAD_MARKUP_DEMO_SEND", "edit please");
+    p.setProcessEnvironment(env);
+    p.start(exe, {examples.filePath("bracket.cad.json"), "--shot", base + ".png", "--light"});
+    bool done = p.waitForFinished(90000);
+    if (!done) p.kill();
+    check(done && p.exitCode() == 0, "timing: app ran and quit");
+    QFile rf(base + "-report.json");
+    QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+    QString st = rep["chatStatus"].toString();
+    check(st.contains("last turn") && st.contains("first edit") && st.contains("1 tool"), "timing: status shows the last turn (" + st + ")");
+    QFile lf(profile + "/turns.log");
+    QString line = lf.open(QIODevice::ReadOnly) ? QString::fromUtf8(lf.readAll()) : QString();
+    check(line.contains("first_edit_ms=") && line.contains("tools=1"), "timing: turns.log has the turn (" + line.trimmed() + ")");
+  }
   // The Sketchbook: a sheet drawn with its tools (CAD_MARKUP_DEMO_SHEET), shown in the stage.
   {
     QString base = tmp.filePath("sheet");
