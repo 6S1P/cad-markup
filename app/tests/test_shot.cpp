@@ -248,6 +248,23 @@ int main(int argc, char** argv) {
       check(rep["editExternalApplied"].toBool(), "feature external: outside edit applied");
     }
   }
+  // A non-picking editor also opens after the file-load timer and keeps its sketch dropdown alive.
+  {
+    QString base = tmp.filePath("feature-extrude");
+    QProcess p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-feature-extrude"));
+    env.remove("CAD_MARKUP_DEMO_SEND");
+    p.setProcessEnvironment(env);
+    QString fixture = QDir(examples.filePath("../../app/tests")).absoluteFilePath("edit_feature.cad.json");
+    p.start(exe, {fixture, "--shot", base + ".png", "--edit", "base", "--light"});
+    bool done = p.waitForFinished(90000);
+    if (!done) p.kill();
+    check(done && p.exitCode() == 0, "feature extrude: app ran and quit");
+    QFile rf(base + "-report.json");
+    QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+    check(rep["editFeature"].toString() == "base", "feature extrude: typed panel is open for the base feature");
+  }
   if (failures) {
     tmp.setAutoRemove(false);
     std::printf("kept the images in %s\n", qPrintable(QDir::toNativeSeparators(tmp.path())));

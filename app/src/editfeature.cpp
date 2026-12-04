@@ -389,6 +389,9 @@ QLineEdit* EditFeaturePanel::addText(const QString& path, const QString& label, 
 
 QComboBox* EditFeaturePanel::addCombo(const QString& path, const QString& label, const QStringList& values, const QString& current) {
   auto* combo = new QComboBox(form_);
+  combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+  combo->setMinimumContentsLength(8);
+  combo->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
   for (const QString& value : values) combo->addItem(value, value);
   int index = combo->findData(current);
   if (index < 0) {
@@ -434,7 +437,8 @@ void EditFeaturePanel::addSketchFields(const QString& path) {
     if (id == id_) break;
     if (f.value("type", "") == "sketch") ids << id;
   }
-  const QString current = QString::fromStdString(valueAt(feature_, path).value("", std::string()));
+  const json currentValue = valueAt(feature_, path);
+  const QString current = currentValue.is_string() ? QString::fromStdString(currentValue.get<std::string>()) : QString();
   auto* combo = addCombo(path, "Sketch", ids, current);
   for (int i = 0; i < combo->count(); ++i) {
     const QString id = combo->itemData(i).toString();

@@ -1379,6 +1379,7 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       json selected = json::array();
       for (const QString& id : tree_->selectedIds()) selected.push_back(id.toStdString());
       report["selected"] = selected;
+      report["editFeature"] = editId_.toStdString();
       if (BuildPtr b = model_->last()) {
         int errors = 0;
         for (const auto& f : b->features) errors += f.status == "error";

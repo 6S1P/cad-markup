@@ -47,7 +47,7 @@ int main(int argc, char** argv) {
   if (!file.isEmpty()) QTimer::singleShot(0, &w, [&w, file]() { w.openFile(file); });
   else if (shot.isEmpty()) QTimer::singleShot(0, &w, &MainWindow::checkRecovery);
   if (!edit.isEmpty()) QTimer::singleShot(0, &w, [&w, edit, editPick]() {
-    w.model()->built().then(&w, [&w, edit, editPick](BuildPtr) { w.openEditFeature(edit, editPick); });
+    w.openEditFeature(edit, editPick);
   });
   if (shot.isEmpty()) QTimer::singleShot(300, &w, &MainWindow::showWhatsNew);
   if (!shot.isEmpty()) w.runShot(shot, demo);
