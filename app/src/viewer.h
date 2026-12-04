@@ -98,7 +98,7 @@ public:
 
 signals:
   void picked(const QList<Pick>& picks);
-  void bodyRequested(const QString& featureId);  // double-click on a face of this feature
+  void bodyRequested(const QString& featureId, bool wholeBody);  // double-click a face; Alt selects its whole body
   void hoverPartChanged(const QString& partId);  // the part under the mouse ("" = none)
   void partMenuRequested(const QString& partId, const QPoint& globalPos);  // right-click without dragging
   void markClicked(int uid);

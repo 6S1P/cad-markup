@@ -265,6 +265,46 @@ int main(int argc, char** argv) {
     QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
     check(rep["editFeature"].toString() == "base", "feature extrude: typed panel is open for the base feature");
   }
+  // Finishing one field must leave another field's debounced preview alive.
+  {
+    QString base = tmp.filePath("feature-debounce");
+    QProcess p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-feature-debounce"));
+    env.insert("CAD_MARKUP_DEMO_DEBOUNCE", "1");
+    env.remove("CAD_MARKUP_DEMO_SEND");
+    p.setProcessEnvironment(env);
+    QString fixture = QDir(examples.filePath("../../app/tests")).absoluteFilePath("edit_feature.cad.json");
+    p.start(exe, {fixture, "--shot", base + ".png", "--edit", "top_fillet", "--light"});
+    bool done = p.waitForFinished(90000);
+    if (!done) p.kill();
+    check(done && p.exitCode() == 0, "feature debounce: app ran and quit");
+    QFile rf(base + "-report.json");
+    QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+    check(rep["editName"].toString() == "Debounced fillet" && rep["editRadius"].toDouble() == 1.25,
+          "feature debounce: the second pending field is previewed after the first field finishes");
+  }
+  // Alt+double-click retains the assembly whole-body selection while plain double-click edits.
+  {
+    QString base = tmp.filePath("body-double-click");
+    QProcess p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-body-double-click"));
+    env.insert("CAD_MARKUP_DEMO_DOUBLE_CLICK", "body");
+    env.remove("CAD_MARKUP_DEMO_SEND");
+    p.setProcessEnvironment(env);
+    p.start(exe, {examples.filePath("box_and_lid.cad.json"), "--shot", base + ".png", "--light"});
+    bool done = p.waitForFinished(90000);
+    if (!done) p.kill();
+    check(done && p.exitCode() == 0, "Alt double-click: app ran and quit");
+    QFile rf(base + "-report.json");
+    QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+    QJsonArray picks = rep["picks"].toArray();
+    check(picks.size() == 1 && picks[0].toObject()["kind"].toString() == "body",
+          "Alt double-click: the whole assembly part is selected");
+    check(rep["editFeature"].toString().isEmpty(),
+          "Alt double-click: body selection does not open the feature editor");
+  }
   // Folder labels select every feature below them, including nested folders, for model highlighting.
   {
     QString base = tmp.filePath("folder-selection");

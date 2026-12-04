@@ -358,6 +358,7 @@ void EditFeaturePanel::setSelection(const QString& rule, const QStringList& rows
 
 QLineEdit* EditFeaturePanel::addText(const QString& path, const QString& label, bool numeric) {
   auto* edit = new QLineEdit(showValue(valueAt(feature_, path)), form_);
+  edit->setObjectName("edit:" + path);
   auto* evaluated = new QLabel(form_);
   evaluated->setObjectName("panelHint");
   evaluated->setMinimumWidth(42);
@@ -495,8 +496,8 @@ void EditFeaturePanel::updateEvaluated(const QString& path) {
 }
 
 void EditFeaturePanel::emitNow(const QString& path, const json& value) {
-  debounce_.stop();
   pending_.remove(path);
+  if (pending_.isEmpty()) debounce_.stop();
   if (path.isEmpty()) return;
   const QString shown = showValue(value);
   if (originals_.value(path) == shown) return;

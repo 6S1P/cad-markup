@@ -268,7 +268,20 @@ void MainWindow::buildUi() {
     if (!owners.isEmpty()) showProperties(owners.first());
     chat_->selectionChanged();
   });
-  connect(viewer_, &Viewer::bodyRequested, this, [this](const QString& featureId) { openEditFeature(featureId); });
+  connect(viewer_, &Viewer::bodyRequested, this, [this](const QString& featureId, bool wholeBody) {
+    if (!wholeBody) { openEditFeature(featureId); return; }
+    const json& doc = model_->doc();
+    const bool hasParts = doc.contains("parts") && doc["parts"].is_array() && !doc["parts"].empty();
+    auto partOf = [&](const json& f) {
+      std::string p = f.value("part", std::string());
+      return p.empty() && hasParts ? doc["parts"][0].value("id", std::string()) : p;
+    };
+    std::string part;
+    for (const auto& f : doc["features"]) if (f.value("id", "") == featureId.toStdString()) part = partOf(f);
+    QStringList ids;
+    for (const auto& f : doc["features"]) if (!hasParts || partOf(f) == part) ids << QString::fromStdString(f.value("id", ""));
+    viewer_->selectBody(QString::fromStdString(part), ids);
+  });
   // Assemblies: hovering a part lights up its tree row; right-click it to hide it or see through it.
   connect(viewer_, &Viewer::hoverPartChanged, tree_, &FeatureTree::setHoverPart);
   connect(viewer_, &Viewer::partMenuRequested, this, [this](const QString& id, const QPoint& at) {
@@ -1297,6 +1310,16 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
     }
     // CAD_MARKUP_DEMO_SEND: also send a message (with a test stand-in for Claude Code).
     int wait = 600;
+    if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_DEBOUNCE") && !editId_.isEmpty()) {
+      auto* name = editPanel_->findChild<QLineEdit*>("edit:name");
+      auto* radius = editPanel_->findChild<QLineEdit*>("edit:r");
+      if (name && radius) {
+        name->setText("Debounced fillet");
+        radius->setText("1.25");
+        emit name->editingFinished();
+        wait = 1200;
+      }
+    }
     if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_SEND")) {
       chat_->sendText(qEnvironmentVariable("CAD_MARKUP_DEMO_SEND"));
       wait = 5000;
@@ -1307,7 +1330,7 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
             if (b->text() == "Allow" && b->isVisible()) { b->click(); break; }
         });
     }
-    QTimer::singleShot(wait, this, [this, path]() {
+    QTimer::singleShot(wait, this, [this, path, snap]() {
       // CAD_MARKUP_DEMO_EDIT with a send: click the first mark row of the sent message, which
       // shows its marks on the model again.
       if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_EDIT"))
@@ -1349,6 +1372,16 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
           QApplication::sendEvent(viewer_, &move);
         } else {
           partAction(item.section('=', 1), item.section('=', 0, 0));
+        }
+      }
+      if (qEnvironmentVariable("CAD_MARKUP_DEMO_DOUBLE_CLICK") == "body") {
+        QPointF s = snap(QPointF(0.5, 0.5));
+        QPointF at(viewer_->width() * s.x(), viewer_->height() * s.y());
+        for (QEvent::Type type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease,
+                                  QEvent::MouseButtonDblClick, QEvent::MouseButtonRelease}) {
+          QMouseEvent e(type, at, viewer_->mapToGlobal(at), Qt::LeftButton,
+                        type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::AltModifier);
+          QApplication::sendEvent(viewer_, &e);
         }
       }
       QApplication::processEvents();
@@ -1397,6 +1430,16 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       for (const QString& id : tree_->selectedIds()) selected.push_back(id.toStdString());
       report["selected"] = selected;
       report["editFeature"] = editId_.toStdString();
+      json viewerPicks = json::array();
+      for (const Pick& p : viewer_->picks()) viewerPicks.push_back({{"kind", p.kind.toStdString()}, {"feature", p.feature.toStdString()}});
+      report["picks"] = viewerPicks;
+      if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_DEBOUNCE")) {
+        for (const auto& f : model_->doc().value("features", json::array())) {
+          if (f.value("id", "") != editId_.toStdString()) continue;
+          report["editName"] = f.value("name", "");
+          report["editRadius"] = f.value("r", 0.0);
+        }
+      }
       json hiddenParts = json::array(), transparentParts = json::array();
       for (const QString& id : viewer_->hiddenParts()) hiddenParts.push_back(id.toStdString());
       for (const QString& id : viewer_->transparentParts()) transparentParts.push_back(id.toStdString());

@@ -161,7 +161,7 @@ QString Viewer::hint() const {
   if (tool_ == "erase") return "Click a mark to delete it";
   if (pickMode_ == "edge") return "Click an edge to add or remove it · middle rotate · right pan · wheel zoom";
   if (pickMode_ == "face") return "Click a face to add or remove it · middle rotate · right pan · wheel zoom";
-  return "Click select (Ctrl adds) · double-click a face to edit its feature · middle rotate · right pan · wheel zoom";
+  return "Click select (Ctrl adds) · double-click edits · Alt+double-click selects part · middle rotate · right pan · wheel zoom";
 }
 
 void Viewer::setTool(const QString& tool) {

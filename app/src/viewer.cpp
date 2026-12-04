@@ -219,8 +219,11 @@ void Viewer::clickSelect(const QPointF& at, Qt::KeyboardModifiers mods) {
 }
 
 void Viewer::mouseDoubleClickEvent(QMouseEvent* e) {
-  // Double-click a face: select the whole body (its part).
-  if (e->button() != Qt::LeftButton || tool_ != "select" || !pickMode_.isEmpty() || ctx_.IsNull()) { QWidget::mouseDoubleClickEvent(e); return; }
+  if (e->button() == Qt::LeftButton && tool_ == "select" && !pickMode_.isEmpty()) {
+    leftDown_ = false;
+    return;
+  }
+  if (e->button() != Qt::LeftButton || tool_ != "select" || ctx_.IsNull()) { QWidget::mouseDoubleClickEvent(e); return; }
   leftDown_ = false;
   Graphic3d_Vec2i p = pos(e->position());
   ctx_->MoveTo(p.x(), p.y(), view_, false);
@@ -232,7 +235,8 @@ void Viewer::mouseDoubleClickEvent(QMouseEvent* e) {
     int ei = edgeMap_.FindIndex(s);
     if (ei > 0 && !edgeMap_(ei).IsEmpty()) f = faceMap_.FindIndex(edgeMap_(ei).First()) - 1;
   }
-  if (result_ && f >= 0 && size_t(f) < result_->faceOwner.size()) emit bodyRequested(QString::fromStdString(result_->faceOwner[f]));
+  if (result_ && f >= 0 && size_t(f) < result_->faceOwner.size())
+    emit bodyRequested(QString::fromStdString(result_->faceOwner[f]), e->modifiers() & Qt::AltModifier);
 }
 
 void Viewer::selectBody(const QString& partId, const QStringList& featureIds) {

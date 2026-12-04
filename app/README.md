@@ -126,7 +126,8 @@ as a skill and in the MCP server later).
   the card if the page shows one. The message is sent again once you're in. No terminal.
 - Mouse (like SolidWorks): the left button only selects, it never turns the view. Click
   picks an edge when close to one, else the face (its feature is selected in the tree);
-  Ctrl/Shift+click adds or removes; double-click a face to edit the feature that owns it.
+  Ctrl/Shift+click adds or removes; double-click a face to edit the feature that owns it;
+  Alt+double-click selects the whole part/body for moving, hiding or transparency.
   Middle-drag rotates about the point under the cursor, Ctrl+middle or right-drag pans,
   wheel zooms at the cursor (a notch goes ~3x as far as before). Ctrl+1–8 standard views,
   F fit, X x-ray; Section and Edges in View.
@@ -160,8 +161,9 @@ Fillet and chamfer editing picks edges, and shell editing picks faces, on the bo
 before that feature. Click to add or remove; the list shows the resolved items and ×/Delete
 removes one. Original geometric rules are preserved with `near` additions and `exclude` entries,
 never converted to raw `ids`. Uncheck **Pick on the pre-feature body** to see the full rebuilt
-model with later features. Selected items and hover use different highlight colors. Normal
-picking and markup are restored when the editor closes.
+model with later features. Double-clicking while picking is just one pick; it never opens another
+editor. Selected items and hover use different highlight colors. Normal picking and markup are
+restored when the editor closes.
 
 ## Build (Windows, MSYS2)
 Same toolchain as the engine (see `engine/README.md`), plus Qt 6:
