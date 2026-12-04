@@ -53,6 +53,20 @@ void AppModel::redo() {
   changed("Redo " + label);
 }
 
+void AppModel::cancelPreview(const QString& group, bool dirtyBefore) {
+  if (history_.canUndo() && history_.nextUndo()->group == group.toStdString()) {
+    history_.discardLast();
+  } else {
+    history_.closeGroup();
+  }
+  ++version_;
+  dirty_ = dirtyBefore;
+  emit docChanged("Cancel edit");
+  emit historyChanged();
+  emit dirtyChanged(dirty_);
+  scheduleRebuild();
+}
+
 void AppModel::revertOne(const cad::Change& change, size_t opIndex) {
   cad::Change copy = change;  // `change` may live in the history we are about to modify
   history_.revertOne(copy, opIndex);
@@ -114,6 +128,7 @@ void AppModel::scheduleRebuild() {
       r->faceLook = rr.faceLook;
       r->features = rr.features;
       r->parts = rr.parts;
+      r->before = rr.before;
       r->params = rr.parameters;
       r->rebuilt = rr.rebuilt;
       r->reused = rr.reused;

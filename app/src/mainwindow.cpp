@@ -42,12 +42,14 @@
 
 #include "chatpanel.h"
 #include "docops.h"
+#include "editfeature.h"
 #include "kicad.h"
 #include "stepcheck.h"
 #include "markup.h"
 #include "panels.h"
 #include "relay.h"
 #include "sheet.h"
+#include "selectors.h"
 #include "sketchbook.h"
 #include "theme.h"
 #include "updater.h"
@@ -90,6 +92,16 @@ std::string partIdFor(const QString& name, const json& parts) {
   for (int i = 2; used(id); ++i) id = base + "_" + std::to_string(i);
   return id;
 }
+
+struct PickSnapshot {
+  QString id;
+  quint64 version = 0;
+  BuildPtr display;
+  QVector<int> indices;
+  QString rule;
+  QStringList rows;
+  QString error;
+};
 }  // namespace
 
 MainWindow::MainWindow() {
@@ -145,6 +157,10 @@ void MainWindow::buildUi() {
   viewer_->setMarkup(markup_);
   tree_ = new FeatureTree(this);
   props_ = new PropertyPanel(this);
+  editPanel_ = new EditFeaturePanel(this);
+  propertyStack_ = new QStackedWidget(this);
+  propertyStack_->addWidget(props_);
+  propertyStack_->addWidget(editPanel_);
   params_ = new ParamsPanel(this);
   chat_ = new ChatPanel(this, relay_, markup_);
   chat_->setObjectName("sidePanel");
@@ -189,6 +205,25 @@ void MainWindow::buildUi() {
   auto edits = [this](const OpList& ops, const QString& label) { edit(ops.ops, label); };
   connect(tree_, &FeatureTree::editOps, this, edits);
   connect(props_, &PropertyPanel::editOps, this, edits);
+  connect(editPanel_, &EditFeaturePanel::editOps, this, [this](const OpList& ops, const QString&) {
+    if (!editId_.isEmpty()) edit(ops.ops, "Edit " + ownerLabel(editId_), editGroup_);
+  });
+  connect(editPanel_, &EditFeaturePanel::accepted, this, &MainWindow::acceptEdit);
+  connect(editPanel_, &EditFeaturePanel::cancelled, this, &MainWindow::cancelEdit);
+  connect(editPanel_, &EditFeaturePanel::editSketchRequested, this, [this](const QString& id) { openEditFeature(id); });
+  connect(editPanel_, &EditFeaturePanel::pickDisplayRequested, this, &MainWindow::setEditPickDisplay);
+  connect(editPanel_, &EditFeaturePanel::removePickRequested, this, [this](int row) {
+    if (row >= 0 && row < editSelectionIds_.size()) toggleEditPick(editSelectionIds_[row]);
+  });
+  connect(editPanel_, &EditFeaturePanel::hoverPickRequested, this, [this](int row) {
+    if (!editId_.isEmpty() && row >= 0 && row < editSelectionIds_.size()) {
+      QList<int> selected;
+      for (int index : editSelectionIds_) selected << index;
+      if (!selected.contains(editSelectionIds_[row])) selected << editSelectionIds_[row];
+      if (editPanel_->pickKind() == "edge") viewer_->highlightFaces({}, selected);
+      else viewer_->highlightFaces(selected);
+    }
+  });
   connect(params_, &ParamsPanel::editOps, this, edits);
   connect(tree_, &FeatureTree::removeMesh, this, [this](const QString& id) {
     json meshes = json::array();
@@ -203,6 +238,7 @@ void MainWindow::buildUi() {
     treeCount_->setText(parts.join(" · "));
   });
   connect(tree_, &FeatureTree::openSheet, this, &MainWindow::openSheet);
+  connect(tree_, &FeatureTree::editFeatureRequested, this, [this](const QString& id) { openEditFeature(id); });
   connect(tree_, &FeatureTree::partAction, this, &MainWindow::partAction);
   connect(tree_, &FeatureTree::newSheet, this, &MainWindow::newSheet);
   connect(tree_, &FeatureTree::removeSheet, this, [this](const QString& id) {
@@ -221,26 +257,18 @@ void MainWindow::buildUi() {
     chat_->selectionChanged();
   });
   connect(viewer_, &Viewer::picked, this, [this](const QList<Pick>& picks) {
+    if (!editId_.isEmpty() && editPrePick_ && !editPanel_->pickKind().isEmpty()) {
+      for (const Pick& p : picks)
+        if (p.kind == editPanel_->pickKind()) { toggleEditPick(p.index); break; }
+      return;
+    }
     QStringList owners;
     for (const Pick& p : picks) if (p.kind != "mesh" && p.kind != "body" && !p.feature.isEmpty() && !owners.contains(p.feature)) owners << p.feature;
     tree_->selectIds(owners);
     if (!owners.isEmpty()) showProperties(owners.first());
     chat_->selectionChanged();
   });
-  // Double-click on the model: the whole body (the part that face belongs to).
-  connect(viewer_, &Viewer::bodyRequested, this, [this](const QString& featureId) {
-    const json& doc = model_->doc();
-    const bool hasParts = doc.contains("parts") && doc["parts"].is_array() && !doc["parts"].empty();
-    auto partOf = [&](const json& f) {
-      std::string p = f.value("part", std::string());
-      return p.empty() && hasParts ? doc["parts"][0].value("id", std::string()) : p;
-    };
-    std::string part;
-    for (const auto& f : doc["features"]) if (f.value("id", "") == featureId.toStdString()) part = partOf(f);
-    QStringList ids;
-    for (const auto& f : doc["features"]) if (!hasParts || partOf(f) == part) ids << QString::fromStdString(f.value("id", ""));
-    viewer_->selectBody(QString::fromStdString(part), ids);
-  });
+  connect(viewer_, &Viewer::bodyRequested, this, [this](const QString& featureId) { openEditFeature(featureId); });
   // Assemblies: hovering a part lights up its tree row; right-click it to hide it or see through it.
   connect(viewer_, &Viewer::hoverPartChanged, tree_, &FeatureTree::setHoverPart);
   connect(viewer_, &Viewer::partMenuRequested, this, [this](const QString& id, const QPoint& at) {
@@ -414,9 +442,13 @@ void MainWindow::buildMenu(QMenu* m) {
       if (viewer_->cancelDrafting()) return;
       if (!markup_->isEmpty()) { markup_->remove(markup_->marks().back().uid); return; }
     }
+    if (!editId_.isEmpty()) closeEditForExternal("Edit closed before undo");
     model_->undo();
   });
-  redoAct_ = add(editM, "Redo", QKeySequence::Redo, [this]() { model_->redo(); });
+  redoAct_ = add(editM, "Redo", QKeySequence::Redo, [this]() {
+    if (!editId_.isEmpty()) closeEditForExternal("Edit closed before redo");
+    model_->redo();
+  });
   undoAct_->setEnabled(false);
   redoAct_->setEnabled(false);
   editM->addSeparator();
@@ -487,11 +519,12 @@ QWidget* MainWindow::buildLeftPanel() {
   v->addLayout(head);
 
   auto* split = new QSplitter(Qt::Vertical, panel);
+  leftSplit_ = split;
   split->setChildrenCollapsible(false);
   split->addWidget(tree_);
   details_ = new QTabWidget(panel);
   details_->setDocumentMode(true);
-  details_->addTab(props_, "Properties");
+  details_->addTab(propertyStack_, "Properties");
   details_->addTab(params_, "Parameters");
   details_->setVisible(QSettings().value("details", false).toBool());
   split->addWidget(details_);
@@ -705,6 +738,8 @@ void MainWindow::applyTheme(bool dark) {
 }
 
 QString MainWindow::edit(const std::vector<json>& opsIn, const QString& label, const QString& group) {
+  if (!editId_.isEmpty() && group != editGroup_ && !closingEdit_)
+    closeEditForExternal(QString("%1 was changed outside the editor; edit closed").arg(ownerLabel(editId_)));
   std::vector<json> ops = opsIn;
   for (json& op : ops) {  // the tree's "suppress / unsuppress" toggles the current value
     if (op.value("value", json()) == "__toggle__") {
@@ -790,7 +825,13 @@ void MainWindow::onRebuilt(BuildPtr r) {
   if (wasWelcome && stageStack_->currentWidget() == viewArea_) QTimer::singleShot(150, viewer_, &Viewer::fit);
   tree_->refresh(model_->doc(), r, aiChanged_);
   params_->refresh(model_->doc(), r);
-  showProperties(props_->featureId());
+  if (!editId_.isEmpty()) {
+    editPanel_->setBuild(r);
+    editPanel_->setStatus(r->status(editId_.toStdString()));
+    refreshEditSelection(r);
+  } else {
+    showProperties(props_->featureId());
+  }
   if (flash_.pending && r->version == model_->version()) {
     bool lostMaterial = previous && previous->body && r->volume < previous->volume - 1e-6;
     viewer_->flashChanges(flash_.added, flash_.modified, lostMaterial ? previous : nullptr);
@@ -809,6 +850,7 @@ void MainWindow::onRebuilt(BuildPtr r) {
 }
 
 void MainWindow::showProperties(const QString& id) {
+  if (!editId_.isEmpty()) return;
   if (id.isEmpty()) { props_->clear(); return; }
   for (const auto& f : model_->doc()["features"]) {
     if (QString::fromStdString(f.value("id", "")) == id) {
@@ -818,6 +860,251 @@ void MainWindow::showProperties(const QString& id) {
     }
   }
   props_->clear();
+}
+
+void MainWindow::openEditFeature(const QString& id, int pick) {
+  if (id.isEmpty()) return;
+  json feature;
+  for (const auto& f : model_->doc().value("features", json::array()))
+    if (f.value("id", "") == id.toStdString()) { feature = f; break; }
+  if (feature.is_null()) { noteStatus("That feature no longer exists"); return; }
+  if (!editId_.isEmpty() && editId_ != id) {
+    QMessageBox box(QMessageBox::Question, "Edit another feature",
+                    "Keep the current feature edit, discard it, or stay here?", QMessageBox::NoButton, this);
+    QPushButton* apply = box.addButton("Apply", QMessageBox::AcceptRole);
+    box.addButton("Discard", QMessageBox::DestructiveRole);
+    box.addButton(QMessageBox::Cancel);
+    box.exec();
+    if (box.clickedButton() == apply) acceptEdit();
+    else if (box.buttonRole(box.clickedButton()) == QMessageBox::DestructiveRole) cancelEdit();
+    else return;
+  }
+  if (!editId_.isEmpty()) {
+    if (pick >= 0) toggleEditPick(pick);
+    return;
+  }
+  editId_ = id;
+  editGroup_ = QString("edit:%1:%2").arg(id).arg(++editCounter_);
+  editHistoryStart_ = model_->history().size();
+  editDirtyBefore_ = model_->dirty();
+  editEdgesBefore_ = edgesAct_->isChecked();
+  editDetailsBefore_ = details_->isVisible();
+  editToolBefore_ = viewer_->tool();
+  editLeftState_ = leftSplit_->saveState();
+  leftSplit_->setSizes({170, 530});
+  pendingEditPick_ = pick;
+  editFullAfterPick_ = pick >= 0;
+  editPrePick_ = true;
+  editSelectionIds_.clear();
+  closingEdit_ = false;
+  editPanel_->showFeature(feature, model_->doc(), model_->last());
+  editPanel_->setStatus(model_->last() ? model_->last()->status(id.toStdString()) : nullptr);
+  propertyStack_->setCurrentWidget(editPanel_);
+  detailsAct_->setChecked(true);
+  details_->setCurrentWidget(propertyStack_);
+  tree_->selectIds({id});
+  setTool("select");
+  viewer_->setPickMode(editPanel_->pickKind());
+  if (editPanel_->pickKind() == "edge") edgesAct_->setChecked(true);
+  updateStage(true);
+  if (model_->last() && model_->last()->version == model_->version()) refreshEditSelection(model_->last());
+  else model_->built().then(this, [this](BuildPtr b) { if (!editId_.isEmpty()) refreshEditSelection(b); });
+}
+
+void MainWindow::acceptEdit() {
+  if (editId_.isEmpty()) return;
+  editPanel_->flush();
+  model_->history().closeGroup();
+  finishEditUi();
+  updateUndo();
+}
+
+void MainWindow::cancelEdit() {
+  if (editId_.isEmpty()) return;
+  closingEdit_ = true;
+  editPanel_->discardPending();
+  const QString group = editGroup_;
+  const bool dirty = editDirtyBefore_;
+  model_->cancelPreview(group, dirty);
+  finishEditUi();
+}
+
+void MainWindow::finishEditUi() {
+  closingEdit_ = true;
+  editId_.clear();
+  editGroup_.clear();
+  editSelectionIds_.clear();
+  pendingEditPick_ = -1;
+  editSelectionBusy_ = false;
+  viewer_->setPickMode({});
+  edgesAct_->setChecked(editEdgesBefore_);
+  propertyStack_->setCurrentWidget(props_);
+  leftSplit_->restoreState(editLeftState_);
+  detailsAct_->setChecked(editDetailsBefore_);
+  setTool(editToolBefore_.isEmpty() ? "select" : editToolBefore_);
+  if (model_->last()) viewer_->showResult(model_->last());
+  showProperties(tree_->selectedIds().value(0));
+  closingEdit_ = false;
+}
+
+void MainWindow::closeEditForExternal(const QString& reason) {
+  noteStatus(reason);
+  acceptEdit();
+}
+
+void MainWindow::refreshEditSelection(BuildPtr build) {
+  if (editId_.isEmpty() || !build || editPanel_->pickKind().isEmpty()) return;
+  const QString id = editId_;
+  const QString kind = editPanel_->pickKind();
+  json selector;
+  for (const auto& f : model_->doc().value("features", json::array()))
+    if (f.value("id", "") == id.toStdString()) {
+      selector = f.value(kind == "edge" ? "edges" : "faces", json::array());
+      break;
+    }
+  editSelectionBusy_ = true;
+  model_->onKernel<PickSnapshot>([id, kind, selector](cad::Kernel& k, BuildPtr b) -> PickSnapshot {
+    PickSnapshot out;
+    out.id = id;
+    if (!b) { out.error = "The model has not been built yet"; return out; }
+    out.version = b->version;
+    auto before = b->before.find(id.toStdString());
+    if (before == b->before.end() || !before->second.body) { out.error = "There is no solid before this feature"; return out; }
+    const cad::State& state = before->second;
+    try {
+      std::vector<std::string> warnings;
+      const std::vector<int> picked = kind == "edge" ? cad::selectEdges(k, state, selector, b->params, &warnings)
+                                                      : cad::selectFaces(k, state, selector, b->params, &warnings);
+      auto display = std::make_shared<BuildResult>();
+      display->version = b->version;
+      display->body = state.body;
+      display->faceOwner = state.faceOwner;
+      display->faceLook = state.faceLook;
+      display->features = b->features;
+      display->params = b->params;
+      display->faceCount = int(k.faces(state.body).size());
+      k.edges(state.body);
+      display->volume = k.volume(state.body);
+      display->bbox = k.bounds(state.body);
+      out.display = std::move(display);
+      out.rule = QString("rule: %1 · %2 %3 selected")
+                     .arg(QString::fromStdString(selector.dump()))
+                     .arg(picked.size())
+                     .arg(kind == "edge" ? "edges" : "faces");
+      if (!warnings.empty()) out.rule += "\n" + QString::fromStdString(warnings.front());
+      if (kind == "edge") {
+        const auto& infos = k.edges(state.body);
+        for (int index : picked) {
+          if (index < 0 || size_t(index) >= infos.size()) continue;
+          const cad::EdgeInfo& e = infos[size_t(index)];
+          out.indices << index;
+          if (e.kind == cad::CurveKind::Line) {
+            const double ax = std::abs(e.dir.x), ay = std::abs(e.dir.y), az = std::abs(e.dir.z);
+            const QString axis = ax >= ay && ax >= az ? "x" : ay >= az ? "y" : "z";
+            out.rows << QString("Edge %1: line along %2, %3 mm").arg(index).arg(axis).arg(e.length, 0, 'g', 5);
+          } else if (e.kind == cad::CurveKind::Circle) {
+            out.rows << QString("Edge %1: circle r %2, %3 mm").arg(index).arg(e.radius, 0, 'g', 5).arg(e.length, 0, 'g', 5);
+          } else out.rows << QString("Edge %1: curve, %2 mm").arg(index).arg(e.length, 0, 'g', 5);
+        }
+      } else {
+        const auto& infos = k.faces(state.body);
+        for (int index : picked) {
+          if (index < 0 || size_t(index) >= infos.size()) continue;
+          const cad::FaceInfo& f = infos[size_t(index)];
+          out.indices << index;
+          if (f.kind == cad::SurfaceKind::Plane) {
+            const double ax = std::abs(f.normal.x), ay = std::abs(f.normal.y), az = std::abs(f.normal.z);
+            const QString axis = ax >= ay && ax >= az ? (f.normal.x < 0 ? "-x" : "+x") : ay >= az ? (f.normal.y < 0 ? "-y" : "+y") : (f.normal.z < 0 ? "-z" : "+z");
+            out.rows << QString("Face %1: plane %2, %3 mm²").arg(index).arg(axis).arg(f.area, 0, 'g', 5);
+          } else if (f.kind == cad::SurfaceKind::Cylinder) out.rows << QString("Face %1: cylinder r %2, %3 mm²").arg(index).arg(f.radius, 0, 'g', 5).arg(f.area, 0, 'g', 5);
+          else out.rows << QString("Face %1: surface, %2 mm²").arg(index).arg(f.area, 0, 'g', 5);
+        }
+      }
+    } catch (const std::exception& e) {
+      out.error = e.what();
+    }
+    return out;
+  }).then(this, [this](const PickSnapshot& snap) {
+    if (editId_ != snap.id) return;
+    if (snap.version == model_->version()) editSelectionBusy_ = false;
+    if (snap.version != model_->version()) return;
+    if (!snap.error.isEmpty()) {
+      editPanel_->setSelection(snap.error, {});
+      editSelectionIds_.clear();
+      return;
+    }
+    editSelectionIds_ = snap.indices;
+    editPanel_->setSelection(snap.rule, snap.rows);
+    if (snap.display && editPrePick_) viewer_->showResult(snap.display);
+    QList<int> selected;
+    for (int index : editSelectionIds_) selected << index;
+    if (editPrePick_) {
+      if (editPanel_->pickKind() == "edge") viewer_->highlightFaces({}, selected);
+      else viewer_->highlightFaces(selected);
+    }
+    if (pendingEditPick_ >= 0) {
+      const int pick = pendingEditPick_;
+      pendingEditPick_ = -1;
+      toggleEditPick(pick);
+    }
+  });
+}
+
+void MainWindow::toggleEditPick(int index) {
+  if (editId_.isEmpty() || editPanel_->pickKind().isEmpty() || index < 0) return;
+  if (model_->busy()) { noteStatus("Wait for the rebuild, then pick again"); return; }
+  BuildPtr b = model_->last();
+  if (!b || b->version != model_->version()) return;
+  const QString id = editId_;
+  const QString kind = editPanel_->pickKind();
+  const bool add = !editSelectionIds_.contains(index);
+  json selector;
+  for (const auto& f : model_->doc().value("features", json::array()))
+    if (f.value("id", "") == id.toStdString()) {
+      selector = f.value(kind == "edge" ? "edges" : "faces", json::array());
+      break;
+    }
+  model_->onKernel<json>([id, kind, selector, index, add](cad::Kernel& k, BuildPtr b) -> json {
+    json out = {{"id", id.toStdString()}, {"version", b ? b->version : 0}};
+    if (!b) { out["error"] = "The model has not been built yet"; return out; }
+    auto before = b->before.find(id.toStdString());
+    if (before == b->before.end() || !before->second.body) { out["error"] = "There is no solid before this feature"; return out; }
+    try {
+      out["selector"] = kind == "edge" ? cad::toggleEdge(k, selector, before->second, index, add, b->params)
+                                       : cad::toggleFace(k, selector, before->second, index, add, b->params);
+    } catch (const std::exception& e) {
+      out["error"] = e.what();
+    }
+    return out;
+  }).then(this, [this, index, add](const json& result) {
+    if (editId_.isEmpty() || QString::fromStdString(result.value("id", "")) != editId_ || result.value("version", quint64(0)) != model_->version()) return;
+    if (result.contains("error")) { noteStatus(QString::fromStdString(result["error"].get<std::string>())); return; }
+    const json& next = result["selector"];
+    if (next.is_null() || (next.is_array() && next.empty())) {
+      noteStatus(QString("Select at least one %1").arg(editPanel_->pickKind()));
+      return;
+    }
+    const QString path = editPanel_->pickKind() == "edge" ? "edges" : "faces";
+    const QString error = edit({{{"op", "set"}, {"id", editId_.toStdString()}, {"path", path.toStdString()}, {"value", next}}}, "Edit " + ownerLabel(editId_), editGroup_);
+    if (!error.isEmpty()) return;
+    if (add) editSelectionIds_ << index;
+    else editSelectionIds_.removeAll(index);
+    if (editFullAfterPick_) {
+      editFullAfterPick_ = false;
+      model_->built().then(this, [this](BuildPtr) { if (!editId_.isEmpty()) editPanel_->setPickDisplay(false); });
+    }
+  });
+}
+
+void MainWindow::setEditPickDisplay(bool on) {
+  if (editId_.isEmpty()) return;
+  editPrePick_ = on;
+  viewer_->setPickMode(on ? editPanel_->pickKind() : QString());
+  if (on) refreshEditSelection(model_->last());
+  else {
+    editSelectionBusy_ = false;
+    if (model_->last()) viewer_->showResult(model_->last());
+  }
 }
 
 QString MainWindow::ownerLabel(const QString& id) const {
@@ -900,7 +1187,7 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
   waited->start();
   auto whenLoaded = std::make_shared<std::function<void(std::function<void()>)>>();
   *whenLoaded = [this, waited, whenLoaded](std::function<void()> then) {
-    if ((checkingSteps_ || boardImports_ > 0 || model_->busy()) && waited->elapsed() < 10 * 60 * 1000)
+    if ((checkingSteps_ || boardImports_ > 0 || model_->busy() || editSelectionBusy_) && waited->elapsed() < 10 * 60 * 1000)
       QTimer::singleShot(250, this, [whenLoaded, then]() { (*whenLoaded)(then); });
     else
       then();
@@ -1116,6 +1403,7 @@ void MainWindow::newFile() {
 }
 
 void MainWindow::startPlate() {
+  if (!editId_.isEmpty()) cancelEdit();
   aiChanged_.clear();
   model_->load(plateDocument(), {});
   updateTitle();
@@ -1132,6 +1420,7 @@ void MainWindow::open() {
 }
 
 bool MainWindow::openFile(const QString& path) {
+  if (!editId_.isEmpty()) cancelEdit();
   if (isModelFile(path)) return importPath(path);
   QFile f(path);
   if (!f.open(QIODevice::ReadOnly)) { QMessageBox::warning(this, "Open", "Cannot open " + path); return false; }
@@ -1168,6 +1457,7 @@ void MainWindow::importModel() {
 // STEP becomes an "import" feature (the start of the solid, editable further); STL is a
 // reference mesh (shown for markup only).
 bool MainWindow::importPath(const QString& path) {
+  if (!editId_.isEmpty()) cancelEdit();
   if (kicad::isBoard(path)) {
     importBoard(path);
     return true;  // goes on in the background
@@ -1422,6 +1712,7 @@ bool MainWindow::saveTo(const QString& path) {
 }
 
 bool MainWindow::maybeSave() {
+  if (!editId_.isEmpty()) cancelEdit();
   if (!model_->dirty()) return true;
   auto r = QMessageBox::question(this, "Unsaved changes", "Save changes to this part first?",
                                  QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);

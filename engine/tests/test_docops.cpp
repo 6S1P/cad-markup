@@ -131,6 +131,10 @@ TEST_CASE("history: an edge selector set undoes and redoes exactly") {
   CHECK(h.doc()["features"][2]["edges"] == original);
   h.redo();
   CHECK(h.doc()["features"][2]["edges"] == edited);
+  h.discardLast();
+  CHECK(h.doc() == sample());
+  CHECK_FALSE(h.canRedo());
+  CHECK_FALSE(h.canUndo());
 }
 
 TEST_CASE("meshes: add, change, remove reference meshes, each undoable") {

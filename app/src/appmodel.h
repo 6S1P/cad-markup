@@ -24,6 +24,7 @@ struct BuildResult {
   std::vector<cad::FaceLookPtr> faceLook;  // per face: color / component name from an import, or null
   std::vector<cad::FeatureStatus> features;
   std::vector<cad::PartResult> parts;  // assemblies: one per part (empty = a single part)
+  std::map<std::string, cad::State> before;  // pre-feature bodies and owners for edit picking
   std::map<std::string, double> params;
   QString error;  // the whole document failed (bad parameters, unreadable)
   double volume = 0;
@@ -52,6 +53,7 @@ public:
   const cad::Change& apply(const std::vector<cad::json>& ops, const QString& label, const QString& group = {});
   void undo();
   void redo();
+  void cancelPreview(const QString& group, bool dirtyBefore);
   void revertOne(const cad::Change& change, size_t opIndex);
   void load(cad::json doc, const QString& path);  // new/open: clears history
 

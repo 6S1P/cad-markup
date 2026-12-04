@@ -14,6 +14,7 @@
 class Viewer;
 class FeatureTree;
 class PropertyPanel;
+class EditFeaturePanel;
 class ParamsPanel;
 class ChatPanel;
 class Relay;
@@ -77,6 +78,7 @@ public:
   void newSheet();
   void showModel() { updateStage(true); }  // leaves a sheet for the 3D view
   bool selectFeatureNumber(int n);
+  void openEditFeature(const QString& id, int pick = -1);
   void partAction(const QString& id, const QString& action);  // assembly parts (see FeatureTree::partAction)         // the #n in the tree
 
 protected:
@@ -115,6 +117,13 @@ private:
   void updateStage(bool toModel = false);
   void updateUndo();
   void showProperties(const QString& id);
+  void acceptEdit();
+  void cancelEdit();
+  void finishEditUi();
+  void closeEditForExternal(const QString& reason);
+  void refreshEditSelection(BuildPtr build);
+  void toggleEditPick(int index);
+  void setEditPickDisplay(bool on);
   void setTool(const QString& tool);
   void autosave();
   QString autosavePath() const;
@@ -128,10 +137,13 @@ private:
   Viewer* viewer_;
   FeatureTree* tree_;
   PropertyPanel* props_;
+  EditFeaturePanel* editPanel_ = nullptr;
+  QStackedWidget* propertyStack_ = nullptr;
   ParamsPanel* params_;
   ChatPanel* chat_;
   Relay* relay_;
   QSplitter* split_;
+  QSplitter* leftSplit_ = nullptr;
   QStackedWidget* stageStack_;
   QWidget* welcome_;
   QWidget* viewArea_;
@@ -176,4 +188,15 @@ private:
   int boardImports_ = 0;          // KiCad boards being exported / checked (screenshot runs wait)
   bool checkingSteps_ = false;   // a STEP file is being tested in the helper (screenshot runs wait)
   bool updating_ = false;         // quitting for an update: no save prompt, keep the autosave
+
+  QString editId_, editGroup_, editToolBefore_;
+  QByteArray editLeftState_;
+  size_t editHistoryStart_ = 0;
+  int editCounter_ = 0;
+  int pendingEditPick_ = -1;
+  bool editDirtyBefore_ = false, editEdgesBefore_ = true, editDetailsBefore_ = false;
+  bool closingEdit_ = false;
+  bool editSelectionBusy_ = false;
+  bool editPrePick_ = true, editFullAfterPick_ = false;
+  QVector<int> editSelectionIds_;
 };

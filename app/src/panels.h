@@ -36,6 +36,7 @@ public:
 
 signals:
   void selectionIds(const QStringList& ids);
+  void editFeatureRequested(const QString& id);
   void editOps(const OpList& ops, const QString& label);
   void removeMesh(const QString& id);
   void openSheet(const QString& id);

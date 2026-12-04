@@ -49,6 +49,8 @@ public:
   void setXray(bool on);
   void setSection(bool on);
   void setEdges(bool on);
+  // "edge" / "face" restricts picking for Edit Feature; empty restores normal picking.
+  void setPickMode(const QString& kind);
   bool xray() const { return xray_; }
   bool section() const { return section_; }
   QList<Pick> picks() const { return picks_; }
@@ -156,6 +158,7 @@ private:
   QList<Pick> picks_;
   QTimer flashTimer_;
   bool xray_ = false, section_ = false, edges_ = true, dark_ = false, firstFit_ = true;
+  QString pickMode_;
   int drawnW_ = -1, drawnH_ = -1;  // window size the view last drew at (see paintEvent)
 
   // Reference meshes.

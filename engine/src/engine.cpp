@@ -80,6 +80,7 @@ RebuildResult Engine::rebuild(const Document& doc) {
     State& st = states[partId];
     std::string& key = keys[partId];
     if (key.empty()) key = hashKey("cadengine v1 part " + partId);
+    res.before[f.id] = st;
     FeatureStatus fs;
     fs.id = f.id;
     fs.type = f.type;

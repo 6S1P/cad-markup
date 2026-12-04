@@ -229,7 +229,7 @@ FeatureTree::FeatureTree(QWidget* parent) : QTreeWidget(parent) {
   setSelectionMode(QAbstractItemView::ExtendedSelection);
   setDragDropMode(QAbstractItemView::InternalMove);
   setDefaultDropAction(Qt::MoveAction);
-  setEditTriggers(QAbstractItemView::EditKeyPressed | QAbstractItemView::SelectedClicked);
+  setEditTriggers(QAbstractItemView::EditKeyPressed);
   setIconSize(QSize(16, 16));
   connect(this, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* it) {
     if (!it) return;
@@ -245,6 +245,9 @@ FeatureTree::FeatureTree(QWidget* parent) : QTreeWidget(parent) {
   });
   connect(this, &QTreeWidget::itemSelectionChanged, this, [this]() {
     if (!refreshing_) emit selectionIds(selectedIds());
+  });
+  connect(this, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* it, int) {
+    if (it && it->data(0, KindRole).toString() == "feature") emit editFeatureRequested(it->data(0, IdRole).toString());
   });
   connect(this, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem* it, int) {
     if (refreshing_) return;
@@ -594,6 +597,7 @@ void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
   }
   if (!id.isEmpty()) {
     std::string sid = id.toStdString();
+    if (it->data(0, KindRole).toString() == "feature") m.addAction("Edit feature", [this, id]() { emit editFeatureRequested(id); });
     m.addAction("Rename", [this, it]() { editItem(it, 0); });
     bool suppressed = it->foreground(0).color() == palette().color(QPalette::Disabled, QPalette::Text) && it->icon(0).cacheKey();
     m.addAction("Suppress / unsuppress", [this, sid, suppressed]() {

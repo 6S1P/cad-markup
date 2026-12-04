@@ -186,7 +186,7 @@ Aspect_VKeyMouse Viewer::buttons(Qt::MouseButtons b) const {
 void Viewer::mousePressEvent(QMouseEvent* e) {
   setFocus();
   // On a mark's badge (any tool but erase): drag to move the mark, click to go to its note.
-  if (e->button() == Qt::LeftButton && markup_ && tool_ != "erase" && !drafting_) {
+  if (e->button() == Qt::LeftButton && markup_ && pickMode_.isEmpty() && tool_ != "erase" && !drafting_) {
     int point = -1;
     if (int uid = markAt(e->position(), &point)) {
       dragUid_ = uid;
@@ -210,7 +210,7 @@ void Viewer::clickSelect(const QPointF& at, Qt::KeyboardModifiers mods) {
   if (ctx_.IsNull() || view_.IsNull()) return;
   Graphic3d_Vec2i p = pos(at);
   ctx_->MoveTo(p.x(), p.y(), view_, false);
-  const bool add = mods & (Qt::ControlModifier | Qt::ShiftModifier);
+  const bool add = !pickMode_.isEmpty() || (mods & (Qt::ControlModifier | Qt::ShiftModifier));
   if (ctx_->HasDetected()) ctx_->SelectDetected(add ? AIS_SelectionScheme_XOR : AIS_SelectionScheme_Replace);
   else if (!add) ctx_->ClearSelected(false);
   ctx_->UpdateCurrentViewer();
@@ -220,7 +220,7 @@ void Viewer::clickSelect(const QPointF& at, Qt::KeyboardModifiers mods) {
 
 void Viewer::mouseDoubleClickEvent(QMouseEvent* e) {
   // Double-click a face: select the whole body (its part).
-  if (e->button() != Qt::LeftButton || tool_ != "select" || ctx_.IsNull()) { QWidget::mouseDoubleClickEvent(e); return; }
+  if (e->button() != Qt::LeftButton || tool_ != "select" || !pickMode_.isEmpty() || ctx_.IsNull()) { QWidget::mouseDoubleClickEvent(e); return; }
   leftDown_ = false;
   Graphic3d_Vec2i p = pos(e->position());
   ctx_->MoveTo(p.x(), p.y(), view_, false);
@@ -354,8 +354,8 @@ void Viewer::showResult(BuildPtr result) {
     shape_->SetMaterial(Graphic3d_NameOfMaterial_Satin);
     // Display with a selection mode: one shown with -1 is never registered for picking.
     ctx_->Display(shape_, AIS_Shaded, AIS_Shape::SelectionMode(TopAbs_FACE), false);
-    ctx_->Activate(shape_, AIS_Shape::SelectionMode(TopAbs_EDGE));
-    ctx_->Activate(shape_, AIS_Shape::SelectionMode(TopAbs_FACE));
+    if (pickMode_ != "face") ctx_->Activate(shape_, AIS_Shape::SelectionMode(TopAbs_EDGE));
+    if (pickMode_ != "edge") ctx_->Activate(shape_, AIS_Shape::SelectionMode(TopAbs_FACE));
     restyle();
     if (section_) setSection(true);
     if (firstFit_) { firstFit_ = false; view_->FitAll(0.08, false); }
@@ -483,6 +483,19 @@ void Viewer::showAllParts() {
   restyle();
 }
 void Viewer::setEdges(bool on) { edges_ = on; restyle(); }
+
+void Viewer::setPickMode(const QString& kind) {
+  pickMode_ = kind;
+  if (ctx_.IsNull() || shape_.IsNull()) return;
+  ctx_->ClearSelected(false);
+  if (kind == "face") ctx_->Deactivate(shape_, AIS_Shape::SelectionMode(TopAbs_EDGE));
+  else ctx_->Activate(shape_, AIS_Shape::SelectionMode(TopAbs_EDGE));
+  if (kind == "edge") ctx_->Deactivate(shape_, AIS_Shape::SelectionMode(TopAbs_FACE));
+  else ctx_->Activate(shape_, AIS_Shape::SelectionMode(TopAbs_FACE));
+  ctx_->UpdateCurrentViewer();
+  emit hintChanged(hint());
+  update();
+}
 
 void Viewer::setSection(bool on) {
   section_ = on;

@@ -23,6 +23,7 @@ add_executable(cadmarkup WIN32
   src/markup.cpp
   src/theme.cpp
   src/panels.cpp
+  src/editfeature.cpp
   src/mainwindow.cpp
   src/relay.cpp
   src/chatpanel.cpp

@@ -276,6 +276,14 @@ void History::redo() {
   lastGroupOpen_ = false;
 }
 
+void History::discardLast() {
+  if (undo_.empty()) return;
+  applyOps(doc_, undo_.back().inverse);
+  undo_.pop_back();
+  redo_.clear();
+  lastGroupOpen_ = false;
+}
+
 const Change& History::revertOne(const Change& change, size_t opIndex) {
   if (opIndex >= change.ops.size()) throw DocError("no such line in that change");
   // inverse is stored in reverse order of ops
