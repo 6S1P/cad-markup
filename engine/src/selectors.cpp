@@ -170,8 +170,9 @@ json roundedPoint(Vec3 p) {
 
 void keepNear(std::vector<int>& picked, const json& sel, const Params& params,
               const std::function<double(int, Vec3)>& distance,
-              const std::function<Vec3(int)>& pointOf, const char* kind,
-              std::vector<std::string>* warnings, json& fixedRoot, const std::string& path) {
+              const std::function<Vec3(int)>& pointOf,
+              const std::function<const std::array<Vec3, 2>&(int)>& boundsOf, const char* kind,
+              bool allowEmpty, std::vector<std::string>* warnings, json& fixedRoot, const std::string& path) {
   const json& points = sel["near"];
   if (!points.is_array() || points.empty()) {
     throw FeatureError("selector \"near\" must be a non-empty array of [x, y, z] points");
@@ -186,23 +187,42 @@ void keepNear(std::vector<int>& picked, const json& sel, const Params& params,
                evalValue(p[2], params, "selector near")};
     int nearest = -1, tied = -1;
     double best = 1e300;
-    for (int i : picked) {
-      double d = distance(i, point);
-      if (d < best - 1e-6) {
-        best = d;
-        nearest = i;
-        tied = -1;
-      } else if (std::fabs(d - best) <= 1e-6 && i != nearest) {
-        tied = i;
+    for (int pass = 0; pass < 2; ++pass) {
+      nearest = -1;
+      tied = -1;
+      best = 1e300;
+      for (int i : picked) {
+        if (pass == 0) {
+          const auto& b = boundsOf(i);
+          if (point.x < b[0].x - tol || point.x > b[1].x + tol ||
+              point.y < b[0].y - tol || point.y > b[1].y + tol ||
+              point.z < b[0].z - tol || point.z > b[1].z + tol) continue;
+        }
+        double d = distance(i, point);
+        if (d < best - 1e-6) {
+          best = d;
+          nearest = i;
+          tied = -1;
+        } else if (std::fabs(d - best) <= 1e-6 && i != nearest) {
+          tied = i;
+        }
       }
+      if (nearest >= 0 && best <= tol) break;
+      if (picked.empty()) break;
     }
-    if (nearest < 0) continue;  // the caller reports an empty match (or an empty exclude)
+    if (nearest < 0) continue;
     if (best > tol) {
+      if (allowEmpty) {
+        if (warnings) warnings->push_back("exclude point " + pointText(point) + " no longer matches " +
+                                          std::string(std::string(kind) == "face" ? "a face" : "an edge") +
+                                          " (nearest " + fmt(best) + " mm); it was ignored");
+        continue;
+      }
       Vec3 midpoint = pointOf(nearest);
       FeatureError error("near point " + pointText(point) + ": nearest " + kind + " is " + fmt(best) +
                              " mm away (tol " + fmt(tol) + ")",
-                         "nearest " + std::string(kind) + " " + std::to_string(nearest) + " has midpoint " +
-                             pointText(midpoint) + "; move the near point there");
+                         "nearest " + std::string(kind) + " is now " + kind + " " + std::to_string(nearest) +
+                             " at " + pointText(midpoint) + ": use it?");
       json fixed = sel;
       fixed["near"][pi] = roundedPoint(midpoint);
       fixedRoot[json::json_pointer(path)] = fixed;
@@ -296,7 +316,8 @@ std::vector<int> selectFacesImpl(Kernel& k, const State& st, const json& sel, co
   if (sel.contains("ids")) keepIds(picked, sel["ids"], faces.size());
   if (sel.contains("near")) {
     keepNear(picked, sel, params, [&](int i, Vec3 p) { return k.distanceToFace(st.body, i, p); },
-             [&](int i) { return faces[i].centroid; }, "face", warnings, fixedRoot, path);
+             [&](int i) { return faces[i].centroid; }, [&](int i) -> const std::array<Vec3, 2>& { return faces[i].bounds; },
+             "face", allowEmpty, warnings, fixedRoot, path);
   }
   if (sel.contains("at")) keepAt(picked, sel["at"], [&](int i) { return faces[i].centroid; });
   if (sel.contains("exclude")) {
@@ -377,7 +398,8 @@ std::vector<int> selectEdgesImpl(Kernel& k, const State& st, const json& sel, co
   if (sel.contains("ids")) keepIds(picked, sel["ids"], edges.size());
   if (sel.contains("near")) {
     keepNear(picked, sel, params, [&](int i, Vec3 p) { return k.distanceToEdge(st.body, i, p); },
-             [&](int i) { return edges[i].mid; }, "edge", warnings, fixedRoot, path);
+             [&](int i) { return edges[i].mid; }, [&](int i) -> const std::array<Vec3, 2>& { return edges[i].bounds; },
+             "edge", allowEmpty, warnings, fixedRoot, path);
   }
   if (sel.contains("at")) keepAt(picked, sel["at"], [&](int i) { return edges[i].mid; });
   if (sel.contains("exclude")) {
@@ -425,8 +447,10 @@ bool matchesOne(Kernel& k, const State& st, const json& sel, int index, bool fac
   return std::find(picked.begin(), picked.end(), index) != picked.end();
 }
 
-bool nearPointMatches(Kernel& k, const State& st, const json& point, int index, bool face, const Params& params) {
+bool nearPointMatches(Kernel& k, const State& st, const json& point, int index, bool face, const Params& params,
+                      const json& tol = json()) {
   json sel = {{"near", json::array({point})}};
+  if (!tol.is_null()) sel["tol"] = tol;
   return matchesOne(k, st, sel, index, face, params);
 }
 
@@ -491,7 +515,7 @@ bool stripExcludedPoints(json& sel, Kernel& k, const State& st, int index, bool 
   if (sel.contains("near") && sel["near"].is_array()) {
     json keep = json::array();
     for (const auto& point : sel["near"]) {
-      if (nearPointMatches(k, st, point, index, face, params)) changed = true;
+      if (nearPointMatches(k, st, point, index, face, params, sel.value("tol", json()))) changed = true;
       else keep.push_back(point);
     }
     if (keep.empty()) {
@@ -512,7 +536,7 @@ bool stripNearFromRule(json& rule, Kernel& k, const State& st, int index, bool f
   bool changed = false;
   json keep = json::array();
   for (const auto& point : rule["near"]) {
-    if (nearPointMatches(k, st, point, index, face, params)) changed = true;
+    if (nearPointMatches(k, st, point, index, face, params, rule.value("tol", json()))) changed = true;
     else keep.push_back(point);
   }
   if (!changed) return false;
@@ -540,15 +564,36 @@ json togglePicked(Kernel& k, const json& selector, const State& st, int index, b
       bool changed = false;
       if (stripExcludedPoints(rule["exclude"], k, st, index, face, params, changed)) rule.erase("exclude");
     }
-    if (!matchesOne(k, st, rules, index, face, params)) appendUnionPoint(rules, point);
+    json fixed = rules;
+    std::vector<int> selected = face ? selectFacesImpl(k, st, rules, params, true, nullptr, fixed, "")
+                                     : selectEdgesImpl(k, st, rules, params, true, nullptr, fixed, "");
+    if (std::find(selected.begin(), selected.end(), index) == selected.end()) appendUnionPoint(rules, point);
     return rules;
   }
 
-  for (auto& rule : rules) {
-    if (!matchesOne(k, st, rule, index, face, params)) continue;
-    stripNearFromRule(rule, k, st, index, face, params);
-    // A geometric rule can still include the item after its explicit near point is gone.
-    if (!rule.empty() && matchesOne(k, st, rule, index, face, params)) appendExcludePoint(rule, point);
+  std::vector<bool> matched;
+  matched.reserve(rules.size());
+  for (const auto& rule : rules) {
+    json fixed = rule;
+    std::vector<int> picked = face ? selectFacesImpl(k, st, rule, params, true, nullptr, fixed, "")
+                                   : selectEdgesImpl(k, st, rule, params, true, nullptr, fixed, "");
+    matched.push_back(std::find(picked.begin(), picked.end(), index) != picked.end());
+  }
+  for (size_t i = 0; i < rules.size(); ++i) {
+    auto& rule = rules[i];
+    if (!matched[i]) continue;
+    const bool nearChanged = stripNearFromRule(rule, k, st, index, face, params);
+    bool stillMatches = !rule.empty();
+    if (nearChanged && rule.contains("near")) {
+      stillMatches = false;
+      for (const auto& p : rule["near"]) {
+        if (nearPointMatches(k, st, p, index, face, params, rule.value("tol", json()))) {
+          stillMatches = true;
+          break;
+        }
+      }
+    }
+    if (stillMatches) appendExcludePoint(rule, point);
   }
   for (size_t i = 0; i < rules.size();) {
     if (rules[i].is_object() && rules[i].empty()) rules.erase(i);

@@ -67,6 +67,7 @@ struct FaceInfo {
   double radius = 0;
   Vec3 centroid;
   double area = 0;
+  std::array<Vec3, 2> bounds{};
 };
 
 struct EdgeInfo {
@@ -76,6 +77,7 @@ struct EdgeInfo {
   double radius = 0;
   Vec3 mid;         // middle point of the edge
   double length = 0;
+  std::array<Vec3, 2> bounds{};
   std::vector<int> faces;  // indices of the faces this edge borders
   bool seam = false;       // seam of a closed surface or a degenerate edge: rules never pick it
 };

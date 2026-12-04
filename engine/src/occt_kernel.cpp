@@ -906,6 +906,15 @@ private:
     return OpResult{wrap(result), source};
   }
 
+  static std::array<Vec3, 2> infoBounds(const TopoDS_Shape& shape) {
+    Bnd_Box box;
+    BRepBndLib::Add(shape, box);
+    if (box.IsVoid()) return {};
+    double x0, y0, z0, x1, y1, z1;
+    box.Get(x0, y0, z0, x1, y1, z1);
+    return {Vec3{x0, y0, z0}, Vec3{x1, y1, z1}};
+  }
+
   static void fillInfo(const ShapeData& d) {
     if (d.infoDone) return;
     d.index();
@@ -913,6 +922,7 @@ private:
       for (int i = 1; i <= d.faceMap.Extent(); ++i) {
         const TopoDS_Face& f = TopoDS::Face(d.faceMap(i));
         FaceInfo info;
+        info.bounds = infoBounds(f);
         GProp_GProps g;
         BRepGProp::SurfaceProperties(f, g);
         info.area = g.Mass();
@@ -969,6 +979,7 @@ private:
       for (int i = 1; i <= d.edgeFaces.Extent(); ++i) {
         const TopoDS_Edge& e = TopoDS::Edge(d.edgeFaces.FindKey(i));
         EdgeInfo info;
+        info.bounds = infoBounds(e);
         for (const TopoDS_Shape& f : d.edgeFaces(i)) {
           int k = d.faceMap.FindIndex(f) - 1;
           if (std::find(info.faces.begin(), info.faces.end(), k) == info.faces.end()) info.faces.push_back(k);

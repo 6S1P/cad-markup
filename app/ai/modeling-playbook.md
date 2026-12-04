@@ -103,7 +103,8 @@ Keep them. When you change a rule, keep the user's `exclude` and `near` parts un
 asks otherwise. Clicked edits use a canonical union: the original rule (with any
 `exclude.near` points) followed by `{"near": [...added points]}`. These are absolute world
 points, not fragile `ids`; if an upstream change moves the geometry, use the nearest-distance
-error and its suggested point fix rather than discarding the user's selection.
+error and its explicitly confirmed point fix rather than discarding the user's selection. A stale
+point inside `exclude` only warns and is ignored; never move it onto another edge automatically.
 
 ## KiCad boards (PCB assemblies)
 A KiCad board comes in with cad_open and the board's path (.kicad_pcb): it becomes its own part

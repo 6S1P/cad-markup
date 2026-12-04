@@ -2,6 +2,7 @@
 #include <doctest/doctest.h>
 
 #include <cmath>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -552,6 +553,7 @@ TEST_CASE("selectors: near picks exact edges and faces, with a useful tolerance 
   } catch (const FeatureError& e) {
     CHECK(std::string(e.what()).find("near point [0, 20, 10.2]") != std::string::npos);
     CHECK(std::string(e.what()).find("0.2 mm away (tol 0.1)") != std::string::npos);
+    CHECK(std::string(e.suggestion).find("nearest edge is now edge") != std::string::npos);
     CHECK(e.fix["value"]["near"][0][2].get<double>() == doctest::Approx(10));
   }
 
@@ -649,6 +651,53 @@ TEST_CASE("selectors: canonical near and exclude survive an upstream width chang
       }
     }
   }
+}
+
+TEST_CASE("selectors: a stale exclude point warns and is ignored without a fix") {
+  Engine e(kernel());
+  auto r = build(e, doc(std::string("[") + kBox + R"(,
+    {"id": "round", "type": "fillet", "edges": {"feature": "base", "at": "+z",
+      "exclude": {"near": [[0, -25, 10], [0, 20, 10]]}}, "r": 1}])",
+                        R"({"w": 60, "h": 50, "t": 10})"));
+  const auto& round = status(r, "round");
+  CHECK(round.status == "ok");
+  CHECK(round.warning.find("exclude point [0, 20, 10] no longer matches an edge") != std::string::npos);
+  CHECK(round.warning.find("nearest 5 mm") != std::string::npos);
+  CHECK(round.fix.is_null());
+  int rounded = 0;
+  for (const auto& owner : r.faceOwner) if (owner == "round") ++rounded;
+  CHECK(rounded == 3);
+
+  State st;
+  st.body = r.before.at("round").body;
+  st.faceOwner = r.before.at("round").faceOwner;
+  int edge = selectEdges(kernel(), st, json::parse(R"({"near": [[0, 25, 10]]})"), {}).at(0);
+  json selector = json::parse(R"({"feature": "base", "at": "+z", "exclude": {"near": [[0, 20, 10]]}})");
+  CHECK_NOTHROW(toggleEdge(kernel(), selector, st, edge, false));
+}
+
+TEST_CASE("selectors: near stays correct on a hole grid") {
+  Engine e(kernel());
+  auto r = build(e, doc(R"([
+    {"id": "s", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 70, "height": 70}]},
+    {"id": "plate", "type": "extrude", "sketch": "s", "depth": 5},
+    {"id": "drill", "type": "hole", "plane": {"face": {"feature": "plate", "normal": "+z"}},
+     "points": [[-27.5, -27.5]], "d": 2.4, "through": true},
+    {"id": "grid", "type": "linear_pattern", "features": ["drill"], "direction": "x", "count": 12, "spacing": 5,
+     "direction2": "y", "count2": 12, "spacing2": 5}])"));
+  State st;
+  st.body = r.body;
+  st.faceOwner = r.faceOwner;
+  REQUIRE(kernel().edges(st.body).size() > 400);
+  const auto started = std::chrono::steady_clock::now();
+  auto picked = selectEdges(kernel(), st, json::parse(R"({"near": [[-26.3, -27.5, 5]]})"), {});
+  const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+  std::fprintf(stderr, "near on %zu edges: %.3f ms\n", kernel().edges(st.body).size(), ms);
+  REQUIRE(picked.size() == 1);
+  const auto& edge = kernel().edges(st.body)[picked[0]];
+  CHECK(edge.kind == CurveKind::Circle);
+  CHECK(edge.radius == doctest::Approx(1.2));
+  CHECK(edge.mid.z == doctest::Approx(5));
 }
 
 TEST_CASE("toggleEdge: add, remove, re-add, and preserve geometric rules") {

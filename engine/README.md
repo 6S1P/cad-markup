@@ -274,9 +274,12 @@ A selector is an object; all its keys must match. An array of selectors is a uni
 `at` and `exclude` are applied after the other keys: `{"feature": "boss", "type":
 "circle", "at": "+z"}` is the top rim of the boss even if the boss is not the highest
 thing in the model. Seam edges of round faces are never selected (except by `ids`).
-Each `near` point selects one nearest item. A point farther than `tol` is an error naming the
-point, nearest distance and tolerance; an exact-distance tie chooses the lower index and warns.
-An exclusion that removes nothing warns, and one that removes everything is an error.
+Each `near` point selects one nearest item. Outside an exclusion, a point farther than `tol` is an
+error naming the point, nearest distance and tolerance; its suggested fix explicitly asks to use
+the different nearest item. Inside `exclude`, a stale point instead warns with its nearest distance
+and is ignored, without a fix, so other exclusions and the feature still work. An exact-distance tie
+chooses the lower index and warns. An exclusion that removes nothing warns, and one that removes
+everything is an error.
 
 If a selector matches nothing, the error lists what exists, e.g. `12 edges: 4x line
 parallel x; 4x line parallel y; 4x line parallel z`.
@@ -293,10 +296,10 @@ Examples:
   `[{"feature": "base", "at": "+z", "exclude": {"near": [[0, -20, 10]]}}, {"near": [[30, 0, 0]]}]`
 
 `near` points are absolute world coordinates, rounded to 0.001 mm by clicked edits. They do not
-move when an upstream sketch changes. The original rule still does most of the work; if a point
-no longer lies within `tol`, the error gives the nearest distance and the suggested fix moves it
-to the nearest current midpoint. This keeps manual additions and exclusions visible and fixable
-instead of silently selecting a different edge.
+move when an upstream sketch changes. The original rule still does most of the work. A stale manual
+addition reports the nearest current midpoint and asks before using that different edge. A stale
+exclusion is only a warning and is never moved automatically. This keeps manual additions and
+exclusions visible instead of silently changing which edges are rounded.
 
 ## How rebuilds work
 
