@@ -176,12 +176,14 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
     rows_->addRow("", button);
   };
   auto op = [this, &value]() {
-    std::string fallback = "add";
-    if (build_) {
-      auto before = build_->before.find(id_.toStdString());
-      if (before != build_->before.end() && !before->second.body) fallback = "new";
+    bool hasEarlierBody = false;
+    for (const auto& f : doc_.value("features", json::array())) {
+      if (f.value("id", "") == id_.toStdString()) break;
+      const std::string type = f.value("type", "");
+      if ((type == "extrude" || type == "revolve" || type == "import") &&
+          !f.value("suppressed", false) && f.value("op", "") != "cut") hasEarlierBody = true;
     }
-    addCombo("op", "Operation", {"new", "add", "cut"}, QString::fromStdString(value("op", fallback).get<std::string>()));
+    addCombo("op", "Operation", {"new", "add", "cut"}, QString::fromStdString(value("op", hasEarlierBody ? "add" : "new").get<std::string>()));
   };
 
   addText("name", "Name");

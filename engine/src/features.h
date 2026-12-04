@@ -30,7 +30,7 @@ struct SketchData {
   Shape region;
 };
 
-// Everything one step of the rebuild hands to the next. Cheap to copy (shared handles).
+// Everything one step hands to the next. Geometry handles are shared; face metadata is copied.
 struct State {
   Shape body;                          // null until the first solid exists
   std::vector<std::string> faceOwner;  // feature id per face of `body`

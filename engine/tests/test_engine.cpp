@@ -208,6 +208,22 @@ TEST_CASE("shell: open top box") {
   CHECK(sh == 6);  // 5 inner walls + the rim
 }
 
+TEST_CASE("pre-feature states are retained only for picking features") {
+  Engine e(kernel());
+  auto r = e.rebuild(doc(std::string("[") + kBox + R"(,
+    {"id": "round", "type": "fillet", "edges": {"parallel": "z"}, "r": 1},
+    {"id": "bevel", "type": "chamfer", "edges": {"parallel": "z"}, "d": 1},
+    {"id": "hollow", "type": "shell", "faces": {"normal": "+z"}, "thickness": 1}])",
+                         kBoxParams));
+  INFO(report(r));
+  CHECK(r.before.size() == 3);
+  CHECK(r.before.count("round") == 1);
+  CHECK(r.before.count("bevel") == 1);
+  CHECK(r.before.count("hollow") == 1);
+  CHECK(r.before.count("s1") == 0);
+  CHECK(r.before.count("base") == 0);
+}
+
 TEST_CASE("revolve: washer") {
   Engine e(kernel());
   auto r = build(e, doc(R"([

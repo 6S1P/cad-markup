@@ -128,7 +128,7 @@ void AppModel::scheduleRebuild() {
       r->faceLook = rr.faceLook;
       r->features = rr.features;
       r->parts = rr.parts;
-      r->before = rr.before;
+      r->before = std::move(rr.before);
       r->params = rr.parameters;
       r->rebuilt = rr.rebuilt;
       r->reused = rr.reused;
