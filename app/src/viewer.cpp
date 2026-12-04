@@ -370,35 +370,53 @@ void Viewer::restyle() {
   shape_->ClearCustomAspects();
   shape_->Attributes()->SetFaceBoundaryDraw(edges_);
   shape_->Attributes()->SetFaceBoundaryAspect(new Prs3d_LineAspect(dark_ ? Quantity_Color(0.05, 0.05, 0.06, Quantity_TOC_sRGB) : Quantity_Color(0.15, 0.15, 0.16, Quantity_TOC_sRGB), Aspect_TOL_SOLID, 1.0));
-  // Per face: the imported color (a STEP file's, e.g. a KiCad board) and the state of its
-  // assembly part, hidden or see-through (view only, not saved in the file). Faces that look
-  // the same share one drawer: one per face would make a board with 15,000 faces slow to draw.
-  hiddenFaces_.clear();
-  hasComponents_ = false;
-  if (result_) {
-    const bool partStates = !hiddenParts_.isEmpty() || !transparentParts_.isEmpty();
-    std::map<std::pair<const cad::FaceLook*, int>, Handle(AIS_ColoredDrawer)> drawers;
-    AIS_DataMapOfShapeDrawer& aspects = shape_->ChangeCustomAspectsMap();
-    for (size_t i = 0; i < result_->faceOwner.size() && int(i) < faceMap_.Extent(); ++i) {
-      const cad::FaceLook* look = i < result_->faceLook.size() ? result_->faceLook[i].get() : nullptr;
-      if (look && !look->component.empty()) hasComponents_ = true;
-      if (look && !look->colored) look = nullptr;
-      int state = 0;
-      if (partStates) {
-        const QString part = partMap_.value(QString::fromStdString(result_->faceOwner[i]));
-        state = hiddenParts_.contains(part) ? 1 : transparentParts_.contains(part) ? 2 : 0;
-      }
-      if (state == 1) hiddenFaces_.insert(int(i));
-      if (!look && state == 0) continue;
-      const TopoDS_Shape& face = faceMap_(int(i) + 1);
-      auto& d = drawers[{look, state}];
-      if (!d.IsNull()) { aspects.Bind(face, d); continue; }
+  restylePartStates(false);
+}
+
+void Viewer::restylePartStates(bool onlyChanged) {
+  if (shape_.IsNull() || !result_) return;
+  if (onlyChanged && facePartStates_.size() != int(result_->faceOwner.size())) { restyle(); return; }
+  // Faces with the same imported look and part state share one drawer. A visibility action
+  // leaves unchanged face aspects alone instead of rebuilding the whole map.
+  const bool partStates = !hiddenParts_.isEmpty() || !transparentParts_.isEmpty();
+  bool changed = !onlyChanged;
+  std::map<std::pair<const cad::FaceLook*, int>, Handle(AIS_ColoredDrawer)> drawers;
+  AIS_DataMapOfShapeDrawer& aspects = shape_->ChangeCustomAspectsMap();
+  if (!onlyChanged) {
+    hiddenFaces_.clear();
+    hasComponents_ = false;
+    facePartStates_.clear();
+    facePartStates_.reserve(int(result_->faceOwner.size()));
+  }
+  for (size_t i = 0; i < result_->faceOwner.size() && int(i) < faceMap_.Extent(); ++i) {
+    const cad::FaceLook* look = i < result_->faceLook.size() ? result_->faceLook[i].get() : nullptr;
+    if (!onlyChanged && look && !look->component.empty()) hasComponents_ = true;
+    if (look && !look->colored) look = nullptr;
+    int state = 0;
+    if (partStates) {
+      const QString part = partMap_.value(QString::fromStdString(result_->faceOwner[i]));
+      state = hiddenParts_.contains(part) ? 1 : transparentParts_.contains(part) ? 2 : 0;
+    }
+    if (onlyChanged && facePartStates_[int(i)] == state) continue;
+    changed = true;
+    if (state == 1) hiddenFaces_.insert(int(i));
+    else hiddenFaces_.remove(int(i));
+    const TopoDS_Shape& face = faceMap_(int(i) + 1);
+    if (onlyChanged) aspects.UnBind(face);
+    if (onlyChanged) facePartStates_[int(i)] = state;
+    else facePartStates_.push_back(state);
+    if (!look && state == 0) continue;
+    auto& d = drawers[{look, state}];
+    if (d.IsNull()) {
       d = shape_->CustomAspects(face);
       if (look) shape_->SetCustomColor(face, Quantity_Color(look->r, look->g, look->b, Quantity_TOC_RGB));
       if (state == 1) d->SetHidden(true);
       if (state == 2) shape_->SetCustomTransparency(face, 0.75);
+    } else {
+      aspects.Bind(face, d);
     }
   }
+  if (!changed) return;
   shape_->SetTransparency(xray_ ? 0.65 : 0.0);  // after the custom aspects, so x-ray reaches them too
   ctx_->Redisplay(shape_, false);
   view_->Invalidate();
@@ -465,22 +483,25 @@ int Viewer::faceAt(const QPointF& at) {
 }
 
 void Viewer::setPartHidden(const QString& id, bool on) {
+  if (hiddenParts_.contains(id) == on) return;
   if (on) { hiddenParts_.insert(id); transparentParts_.remove(id); }
   else hiddenParts_.remove(id);
   if (on && !ctx_.IsNull()) ctx_->ClearSelected(false);  // nothing hidden stays selected
-  restyle();
+  restylePartStates(true);
 }
 
 void Viewer::setPartTransparent(const QString& id, bool on) {
+  if (transparentParts_.contains(id) == on) return;
   if (on) { transparentParts_.insert(id); hiddenParts_.remove(id); }
   else transparentParts_.remove(id);
-  restyle();
+  restylePartStates(true);
 }
 
 void Viewer::showAllParts() {
+  if (hiddenParts_.isEmpty() && transparentParts_.isEmpty()) return;
   hiddenParts_.clear();
   transparentParts_.clear();
-  restyle();
+  restylePartStates(true);
 }
 void Viewer::setEdges(bool on) { edges_ = on; restyle(); }
 
@@ -555,9 +576,11 @@ void Viewer::OnSelectionChanged(const Handle(AIS_InteractiveContext)& ctx, const
 
 void Viewer::highlightFeatures(const QStringList& ids) {
   QList<int> faces;
+  QSet<QString> selected;
+  for (const QString& id : ids) selected.insert(id);
   if (result_) {
     for (size_t i = 0; i < result_->faceOwner.size(); ++i) {
-      if (ids.contains(QString::fromStdString(result_->faceOwner[i]))) faces.push_back(int(i));
+      if (selected.contains(QString::fromStdString(result_->faceOwner[i]))) faces.push_back(int(i));
     }
   }
   highlightFaces(faces);
@@ -565,6 +588,9 @@ void Viewer::highlightFeatures(const QStringList& ids) {
 
 void Viewer::highlightFaces(const QList<int>& faces, const QList<int>& edges) {
   if (ctx_.IsNull() || shape_.IsNull()) return;
+  QSet<int> selectedFaces, selectedEdges;
+  for (int face : faces) selectedFaces.insert(face);
+  for (int edge : edges) selectedEdges.insert(edge);
   ctx_->ClearSelected(false);
   AIS_NListOfEntityOwner owners;
   ctx_->MainSelector()->ActiveOwners(owners);
@@ -574,7 +600,7 @@ void Viewer::highlightFaces(const QList<int>& faces, const QList<int>& edges) {
     const TopoDS_Shape& s = bo->Shape();
     int fi = s.ShapeType() == TopAbs_FACE ? faceMap_.FindIndex(s) - 1 : -1;
     int ei = s.ShapeType() == TopAbs_EDGE ? edgeMap_.FindIndex(s) - 1 : -1;
-    if ((fi >= 0 && faces.contains(fi)) || (ei >= 0 && edges.contains(ei))) ctx_->AddOrRemoveSelected(bo, false);
+    if ((fi >= 0 && selectedFaces.contains(fi)) || (ei >= 0 && selectedEdges.contains(ei))) ctx_->AddOrRemoveSelected(bo, false);
   }
   ctx_->UpdateCurrentViewer();
   update();

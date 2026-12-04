@@ -235,7 +235,26 @@ FeatureTree::FeatureTree(QWidget* parent) : QTreeWidget(parent) {
     if (!it) return;
     const QString kind = it->data(0, KindRole).toString();
     if (kind == "sheet") emit openSheet(it->data(0, IdRole).toString());
-    if (kind == "folder") { toggleCollapsed(it->data(0, HeaderKeyRole).toString()); return; }
+    if (kind == "folder") {
+      int x = viewport()->mapFromGlobal(QCursor::pos()).x();
+      if (x < 6 + kIndent * it->data(0, DepthRole).toInt() + 24) {
+        toggleCollapsed(it->data(0, HeaderKeyRole).toString());
+      } else {
+        const QString part = it->data(0, PartRole).toString(), path = it->data(0, FolderRole).toString();
+        const json parts = lastDoc_.value("parts", json::array());
+        QStringList ids;
+        for (const auto& f : lastDoc_.value("features", json::array())) {
+          std::string fpart = f.value("part", std::string());
+          if (fpart.empty() && !parts.empty()) fpart = parts[0].value("id", "");
+          const QString folder = QString::fromStdString(f.value("folder", std::string()));
+          if (QString::fromStdString(fpart) == part && (folder == path || folder.startsWith(path + "/")))
+            ids << QString::fromStdString(f.value("id", ""));
+        }
+        selectIds(ids);
+        emit selectionIds(ids);
+      }
+      return;
+    }
     if (kind == "part") {
       // The chevron opens / closes the part; the rest of the row highlights it.
       int x = viewport()->mapFromGlobal(QCursor::pos()).x();
@@ -362,7 +381,7 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
       fr->setData(0, PartRole, curPart);
       fr->setData(0, CollapsedRole, collapsed_.contains(key));
       fr->setData(0, TypeRole, QString::number(folderCount(curPart, path)));
-      fr->setToolTip(0, QString("Folder \"%1\" (only groups the tree; the build order stays as numbered).\nClick to open or close · right-click to rename or remove.").arg(path));
+      fr->setToolTip(0, QString("Folder \"%1\" (only groups the tree; the build order stays as numbered).\nClick to highlight its features on the model · chevron opens or closes · right-click to rename or remove.").arg(path));
       fr->setFlags(Qt::ItemIsEnabled);
       ancestors << key;
     }

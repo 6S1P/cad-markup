@@ -1323,6 +1323,23 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
         for (QLabel* l : chat_->findChildren<QLabel*>())
           if (l->text().contains("(" + url + ")")) { emit l->linkActivated(url); break; }
       }
+      // CAD_MARKUP_DEMO_FOLDER=name: click a folder label (not its chevron) to select its features.
+      const QString folder = qEnvironmentVariable("CAD_MARKUP_DEMO_FOLDER");
+      if (!folder.isEmpty()) {
+        for (int i = 0; i < tree_->topLevelItemCount(); ++i) {
+          QTreeWidgetItem* it = tree_->topLevelItem(i);
+          if (it->text(0) != folder || !it->toolTip(0).startsWith("Folder \"")) continue;
+          tree_->scrollToItem(it);
+          QApplication::processEvents();
+          QPointF at(tree_->visualItemRect(it).left() + 100, tree_->visualItemRect(it).center().y());
+          for (QEvent::Type type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+            QMouseEvent click(type, at, tree_->viewport()->mapToGlobal(at.toPoint()), Qt::LeftButton,
+                              type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(tree_->viewport(), &click);
+          }
+          break;
+        }
+      }
       // CAD_MARKUP_DEMO_PARTS="hide=bezel;transparent=acrylic_window;hover": part view states, and
       // a mouse move over the middle of the view (hovering lights up that part's tree row).
       for (const QString& item : qEnvironmentVariable("CAD_MARKUP_DEMO_PARTS").split(';', Qt::SkipEmptyParts)) {
@@ -1380,6 +1397,11 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       for (const QString& id : tree_->selectedIds()) selected.push_back(id.toStdString());
       report["selected"] = selected;
       report["editFeature"] = editId_.toStdString();
+      json hiddenParts = json::array(), transparentParts = json::array();
+      for (const QString& id : viewer_->hiddenParts()) hiddenParts.push_back(id.toStdString());
+      for (const QString& id : viewer_->transparentParts()) transparentParts.push_back(id.toStdString());
+      report["hiddenParts"] = hiddenParts;
+      report["transparentParts"] = transparentParts;
       if (BuildPtr b = model_->last()) {
         int errors = 0;
         for (const auto& f : b->features) errors += f.status == "error";

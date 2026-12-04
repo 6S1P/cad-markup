@@ -127,6 +127,7 @@ private:
   };
   void init();
   void restyle();
+  void restylePartStates(bool onlyChanged);
   Graphic3d_Vec2i pos(const QPointF& p) const;
   Aspect_VKeyFlags flags(Qt::KeyboardModifiers m) const;
   Aspect_VKeyMouse buttons(Qt::MouseButtons b) const;
@@ -185,6 +186,7 @@ private:
   QHash<QString, QString> partMap_;               // feature id -> part id
   QSet<QString> hiddenParts_, transparentParts_;
   QSet<int> hiddenFaces_;                         // faces of hidden parts (not pickable)
+  QVector<int> facePartStates_;                   // last drawn state: visible, hidden, transparent
   QString hoverPart_;
   bool hasComponents_ = false;  // the build has imported components with names
   QString componentOf(int face) const;

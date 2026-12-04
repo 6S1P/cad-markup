@@ -130,7 +130,8 @@ as a skill and in the MCP server later).
   Middle-drag rotates about the point under the cursor, Ctrl+middle or right-drag pans,
   wheel zooms at the cursor (a notch goes ~3x as far as before). Ctrl+1–8 standard views,
   F fit, X x-ray; Section and Edges in View.
-- **Folders:** click a part's chevron to fold it. Right-click features → *Move to folder…*
+- **Folders:** click a folder label to highlight all its features, including nested folders; click
+  a part or folder chevron to fold it. Right-click features → *Move to folder…*
   ("Bezel/Boss ears" nests); right-click a folder to rename or remove it (its features stay).
   A folder is a feature's `"folder"` field: display only, it never changes the build order,
   the geometry or the rebuild. Claude uses folders too.
