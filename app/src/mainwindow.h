@@ -112,6 +112,7 @@ private:
   void addRecent(const QString& path);
   void refreshRecent();
   void updateTitle();
+  void runEditPerfCheck(const QString& path);
   void onRebuilt(BuildPtr r);
   void syncMeshes();
   void updateStage(bool toModel = false);
@@ -200,4 +201,8 @@ private:
   bool editSelectionBusy_ = false;
   bool editPrePick_ = true, editFullAfterPick_ = false;
   QVector<int> editSelectionIds_;
+  BuildPtr editPreDisplay_;
+  cad::Shape editPreShape_;
+  QString editPreDisplayId_;
+  cad::json editPerfReport_;
 };

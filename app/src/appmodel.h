@@ -48,6 +48,9 @@ public:
   quint64 version() const { return version_; }
   BuildPtr last() const { return last_; }
   bool busy() const { return busy_; }
+  quint64 rebuildCount() const { return rebuildCount_; }
+  quint64 coalescedCount() const { return coalescedCount_; }
+  quint64 droppedResultCount() const { return droppedResultCount_; }
 
   // Edits. Throw cad::DocError (with a readable message) if the change is invalid.
   const cad::Change& apply(const std::vector<cad::json>& ops, const QString& label, const QString& group = {});
@@ -86,6 +89,7 @@ private:
   QString path_;
   bool dirty_ = false;
   bool busy_ = false, again_ = false;
+  quint64 rebuildCount_ = 0, coalescedCount_ = 0, droppedResultCount_ = 0;
   BuildPtr last_;
   QThreadPool pool_;  // one thread: all kernel work
   std::unique_ptr<cad::Kernel> kernel_;

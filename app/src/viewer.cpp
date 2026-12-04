@@ -1,5 +1,7 @@
 ﻿#include "viewer.h"
 
+#include <QDebug>
+#include <QElapsedTimer>
 #include <QLineF>
 #include <map>
 #include <QMouseEvent>
@@ -340,8 +342,21 @@ void Viewer::wheelEvent(QWheelEvent* e) {
 }
 
 void Viewer::showResult(BuildPtr result) {
+  QElapsedTimer timing;
+  timing.start();
+  const int faces = result ? result->faceCount : 0;
+  const bool sameShape = result && result_ && result->body == result_->body &&
+                         result->faceOwner == result_->faceOwner && result->faceLook == result_->faceLook;
   result_ = result;
+  if (sameShape && !shape_.IsNull()) {
+    ++skippedDisplayCount_;
+    picks_.clear();
+    emit picked(picks_);
+    qInfo().noquote() << QString("[perf] Viewer::showResult faces=%1 skipped unchanged shape (%2 ms)").arg(faces).arg(timing.elapsed());
+    return;
+  }
   if (ctx_.IsNull()) return;
+  ++displayCount_;
   if (!shape_.IsNull()) { ctx_->Remove(shape_, false); shape_.Nullify(); }
   faceMap_.Clear();
   edgeMap_.Clear();
@@ -367,6 +382,7 @@ void Viewer::showResult(BuildPtr result) {
   emit picked(picks_);
   view_->Invalidate();
   update();
+  qInfo().noquote() << QString("[perf] Viewer::showResult faces=%1 %2 ms").arg(faces).arg(timing.elapsed());
 }
 
 void Viewer::restyle() {

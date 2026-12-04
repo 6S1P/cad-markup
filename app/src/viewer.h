@@ -93,6 +93,9 @@ public:
   bool cancelDrafting();              // drops a mark being drawn; false if there was none
   QString hint() const;
   bool hasGeometry() const;
+  BuildPtr displayedResult() const { return result_; }
+  quint64 displayCount() const { return displayCount_; }
+  quint64 skippedDisplayCount() const { return skippedDisplayCount_; }
 
   QPaintEngine* paintEngine() const override { return nullptr; }
 
@@ -154,6 +157,7 @@ private:
   Handle(AIS_Shape) ghost_;
   Handle(Graphic3d_ClipPlane) clip_;
   BuildPtr result_;
+  quint64 displayCount_ = 0, skippedDisplayCount_ = 0;
   TopTools_IndexedMapOfShape faceMap_;
   TopTools_IndexedDataMapOfShapeListOfShape edgeMap_;
   QList<Pick> picks_;

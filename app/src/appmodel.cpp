@@ -2,6 +2,7 @@
 
 #include <QFutureWatcher>
 #include <QPromise>
+#include <QDebug>
 
 bool BuildResult::ok() const {
   if (!error.isEmpty()) return false;
@@ -91,7 +92,8 @@ void AppModel::changed(const QString& label) {
 }
 
 void AppModel::scheduleRebuild() {
-  if (busy_) { again_ = true; return; }
+  if (busy_) { again_ = true; ++coalescedCount_; return; }
+  ++rebuildCount_;
   busy_ = true;
   emit busyChanged(true);
   cad::json doc = history_.doc();
@@ -104,7 +106,11 @@ void AppModel::scheduleRebuild() {
     watcher->deleteLater();
     last_ = r;
     busy_ = false;
-    emit rebuilt(r);
+    const bool latest = r->version == version_;
+    if (!latest) ++droppedResultCount_;
+    qInfo().noquote() << QString("[perf] rebuild finished version=%1 current=%2 queued=%3 engine_ms=%4%5")
+                             .arg(r->version).arg(version_).arg(again_).arg(r->ms).arg(latest ? "" : " (stale display dropped)");
+    if (latest) emit rebuilt(r);
     for (auto it = waiters_.begin(); it != waiters_.end();) {
       if ((*it)->version <= r->version) {
         (*it)->promise.addResult(r);

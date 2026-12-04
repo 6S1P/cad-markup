@@ -8,6 +8,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
+#include <QDebug>
 #include <QFormLayout>
 #include <QInputDialog>
 #include <set>
@@ -97,6 +98,7 @@ struct PickSnapshot {
   QString id, group;
   quint64 version = 0;
   BuildPtr display;
+  cad::Shape preShape;
   QVector<int> indices;
   QString rule;
   QStringList rows;
@@ -833,7 +835,9 @@ void MainWindow::onRebuilt(BuildPtr r) {
     }
     viewer_->setPartMap(partOf);
   }
-  viewer_->showResult(r);
+  const bool pickingPreBody = !editId_.isEmpty() && editPrePick_ && !editPanel_->pickKind().isEmpty();
+  if (!pickingPreBody) viewer_->showResult(r);
+  else qInfo().noquote() << QString("[perf] onRebuilt version=%1 full display deferred during pre-feature picking").arg(r->version);
   syncMeshes();
   if (wasWelcome && stageStack_->currentWidget() == viewArea_) QTimer::singleShot(150, viewer_, &Viewer::fit);
   tree_->refresh(model_->doc(), r, aiChanged_);
@@ -910,6 +914,9 @@ void MainWindow::openEditFeature(const QString& id, int pick) {
   editFullAfterPick_ = pick >= 0;
   editPrePick_ = true;
   editSelectionIds_.clear();
+  editPreDisplay_.reset();
+  editPreShape_.reset();
+  editPreDisplayId_.clear();
   closingEdit_ = false;
   editPanel_->showFeature(feature, model_->doc(), model_->last());
   editPanel_->setStatus(model_->last() ? model_->last()->status(id.toStdString()) : nullptr);
@@ -957,6 +964,9 @@ void MainWindow::finishEditUi() {
   detailsAct_->setChecked(editDetailsBefore_);
   setTool(editToolBefore_.isEmpty() ? "select" : editToolBefore_);
   if (model_->last()) viewer_->showResult(model_->last());
+  editPreDisplay_.reset();
+  editPreShape_.reset();
+  editPreDisplayId_.clear();
   showProperties(tree_->selectedIds().value(0));
   closingEdit_ = false;
 }
@@ -968,6 +978,8 @@ void MainWindow::closeEditForExternal(const QString& reason) {
 
 void MainWindow::refreshEditSelection(BuildPtr build) {
   if (editId_.isEmpty() || !build || editPanel_->pickKind().isEmpty()) return;
+  QElapsedTimer timing;
+  timing.start();
   const QString id = editId_;
   const QString group = editGroup_;
   const QString kind = editPanel_->pickKind();
@@ -977,8 +989,39 @@ void MainWindow::refreshEditSelection(BuildPtr build) {
       selector = f.value(kind == "edge" ? "edges" : "faces", json::array());
       break;
     }
+  int added = 0, excluded = 0;
+  std::function<void(const json&, bool)> countPoints = [&](const json& node, bool inExclude) {
+    if (node.is_array()) {
+      for (const auto& child : node) countPoints(child, inExclude);
+      return;
+    }
+    if (!node.is_object()) return;
+    for (auto it = node.begin(); it != node.end(); ++it) {
+      if (it.key() == "exclude") countPoints(it.value(), true);
+      else if (it.key() == "near" && it.value().is_array()) (inExclude ? excluded : added) += int(it.value().size());
+    }
+  };
+  countPoints(selector, false);
+  json primary = selector.is_array() && !selector.empty() ? selector[0] : selector;
+  QString description = kind == "edge" ? "geometric edge rules" : "geometric face rules";
+  if (primary.is_object() && primary.contains("feature")) {
+    const QString feature = QString::fromStdString(primary.value("feature", ""));
+    const int number = tree_->numberOf(feature);
+    const QString at = QString::fromStdString(primary.value("at", ""));
+    const QString normal = QString::fromStdString(primary.value("normal", ""));
+    const QString direction = !at.isEmpty() ? at : normal;
+    const QString item = kind == "edge" ? "edges" : "faces";
+    const QString where = direction == "+z" ? "top" : direction == "-z" ? "bottom" : direction.isEmpty() ? "" : direction + " ";
+    description = QString("%1%2 of #%3").arg(where, item).arg(number > 0 ? number : 0);
+  } else if (primary.is_object() && primary.contains("near")) {
+    description = kind == "edge" ? "clicked edges" : "clicked faces";
+  }
+  const QString selectionSummary = QString("Rule: %1 · %2 excluded · %3 added").arg(description).arg(excluded).arg(added);
   editSelectionBusy_ = true;
-  model_->onKernel<PickSnapshot>([id, group, kind, selector](cad::Kernel& k, BuildPtr b) -> PickSnapshot {
+  const bool showPreBody = editPrePick_;
+  const cad::Shape cachedShape = editPreShape_;
+  const QString cachedId = editPreDisplayId_;
+  model_->onKernel<PickSnapshot>([id, group, kind, selector, selectionSummary, showPreBody, cachedShape, cachedId](cad::Kernel& k, BuildPtr b) -> PickSnapshot {
     PickSnapshot out;
     out.id = id;
     out.group = group;
@@ -987,24 +1030,27 @@ void MainWindow::refreshEditSelection(BuildPtr build) {
     auto before = b->before.find(id.toStdString());
     if (before == b->before.end() || !before->second.body) { out.error = "There is no solid before this feature"; return out; }
     const cad::State& state = before->second;
+    out.preShape = state.body;
     try {
       std::vector<std::string> warnings;
       const std::vector<int> picked = kind == "edge" ? cad::selectEdges(k, state, selector, b->params, &warnings)
                                                       : cad::selectFaces(k, state, selector, b->params, &warnings);
-      auto display = std::make_shared<BuildResult>();
-      display->version = b->version;
-      display->body = state.body;
-      display->faceOwner = state.faceOwner;
-      display->faceLook = state.faceLook;
-      display->features = b->features;
-      display->params = b->params;
-      display->faceCount = int(k.faces(state.body).size());
-      k.edges(state.body);
-      display->volume = k.volume(state.body);
-      display->bbox = k.bounds(state.body);
-      out.display = std::move(display);
-      out.rule = QString("rule: %1 · %2 %3 selected")
-                     .arg(QString::fromStdString(selector.dump()))
+      if (showPreBody && (cachedId != id || cachedShape != state.body)) {
+        auto display = std::make_shared<BuildResult>();
+        display->version = b->version;
+        display->body = state.body;
+        display->faceOwner = state.faceOwner;
+        display->faceLook = state.faceLook;
+        display->features = b->features;
+        display->params = b->params;
+        display->faceCount = int(k.faces(state.body).size());
+        k.edges(state.body);
+        display->volume = k.volume(state.body);
+        display->bbox = k.bounds(state.body);
+        out.display = std::move(display);
+      }
+      out.rule = QString("%1 · %2 %3 selected")
+                     .arg(selectionSummary)
                      .arg(picked.size())
                      .arg(kind == "edge" ? "edges" : "faces");
       if (!warnings.empty()) out.rule += "\n" + QString::fromStdString(warnings.front());
@@ -1040,7 +1086,7 @@ void MainWindow::refreshEditSelection(BuildPtr build) {
       out.error = e.what();
     }
     return out;
-  }).then(this, [this](const PickSnapshot& snap) {
+  }).then(this, [this, timing](const PickSnapshot& snap) {
     if (editId_ != snap.id || editGroup_ != snap.group) return;
     if (snap.version == model_->version()) editSelectionBusy_ = false;
     if (snap.version != model_->version()) return;
@@ -1051,7 +1097,18 @@ void MainWindow::refreshEditSelection(BuildPtr build) {
     }
     editSelectionIds_ = snap.indices;
     editPanel_->setSelection(snap.rule, snap.rows);
-    if (snap.display && editPrePick_) viewer_->showResult(snap.display);
+    if (editPrePick_) {
+      if (snap.display) {
+        editPreDisplay_ = snap.display;
+        editPreShape_ = snap.preShape;
+        editPreDisplayId_ = snap.id;
+      }
+      BuildPtr current = viewer_->displayedResult();
+      if (editPreDisplay_ && editPreDisplayId_ == snap.id &&
+          (!current || current->body != editPreShape_)) viewer_->showResult(editPreDisplay_);
+    }
+    qInfo().noquote() << QString("[perf] refreshEditSelection version=%1 new_pre_display=%2 total_%3_ms")
+                             .arg(snap.version).arg(bool(snap.display)).arg(timing.elapsed());
     QList<int> selected;
     for (int index : editSelectionIds_) selected << index;
     if (editPrePick_) {
@@ -1191,6 +1248,122 @@ QImage MainWindow::viewShot() {
   return viewer_->grabView(int(viewer_->width() * scale), int(viewer_->height() * scale));
 }
 
+void MainWindow::runEditPerfCheck(const QString& path) {
+  editPerfReport_ = {{"radii", json::array()}, {"picks", json::array()}, {"accepted", false}, {"maxUiGapMs", 0}};
+  auto heartbeatClock = std::make_shared<QElapsedTimer>();
+  heartbeatClock->start();
+  auto* heartbeat = new QTimer(this);
+  connect(heartbeat, &QTimer::timeout, this, [this, heartbeatClock]() {
+    const qint64 gap = heartbeatClock->restart();
+    editPerfReport_["maxUiGapMs"] = std::max<qint64>(editPerfReport_["maxUiGapMs"].get<qint64>(), gap);
+  });
+  heartbeat->start(50);
+
+  auto waitStart = std::make_shared<QElapsedTimer>();
+  waitStart->start();
+  auto whenIdle = std::make_shared<std::function<void(std::function<void()>)>>();
+  *whenIdle = [this, whenIdle, waitStart, path](std::function<void()> then) {
+    const bool current = model_->last() && model_->last()->version == model_->version();
+    if (current && !model_->busy() && !editSelectionBusy_) { QTimer::singleShot(0, this, then); return; }
+    if (waitStart->elapsed() > 10 * 60 * 1000) {
+      editPerfReport_["error"] = "timed out waiting for the edit preview";
+      runShot(path, false);
+      return;
+    }
+    QTimer::singleShot(50, this, [whenIdle, then]() { (*whenIdle)(then); });
+  };
+  auto record = [this](const char* group, const QString& action, qint64 started, quint64 rebuilds,
+                       quint64 displays, quint64 dropped) {
+    json step = {{"action", action.toStdString()}, {"ms", static_cast<double>(started)},
+                 {"rebuilds", model_->rebuildCount() - rebuilds},
+                 {"displays", viewer_->displayCount() - displays},
+                 {"droppedResults", model_->droppedResultCount() - dropped},
+                 {"engineMs", model_->last() ? model_->last()->ms : 0}};
+    editPerfReport_[group].push_back(step);
+    qInfo().noquote() << "[perf] edit step " << QString::fromStdString(step.dump());
+  };
+
+  auto finish = [this, path, heartbeat, heartbeatClock, record](quint64 rebuilds, quint64 displays, quint64 dropped) {
+    QElapsedTimer elapsed;
+    elapsed.start();
+    acceptEdit();
+    record("accept", "accept", elapsed.elapsed(), rebuilds, displays, dropped);
+    editPerfReport_["accepted"] = editId_.isEmpty();
+    editPerfReport_["maxUiGapMs"] = std::max<qint64>(editPerfReport_["maxUiGapMs"].get<qint64>(), heartbeatClock->elapsed());
+    heartbeat->stop();
+    heartbeat->deleteLater();
+    QTimer::singleShot(0, this, [this, path]() { runShot(path, false); });
+  };
+  auto radiusStep = std::make_shared<std::function<void(int)>>();
+  auto pickStep = std::make_shared<std::function<void(int)>>();
+  auto burstStep = std::make_shared<std::function<void()>>();
+  *pickStep = [this, whenIdle, record, finish, pickStep, path](int step) {
+    if (step == 2) {
+      finish(model_->rebuildCount(), viewer_->displayCount(), model_->droppedResultCount());
+      return;
+    }
+    const int index = editSelectionIds_.value(step == 0 ? 0 : 1, -1);
+    if (index < 0) {
+      editPerfReport_["error"] = "not enough selected edges for the performance scenario";
+      runShot(path, false);
+      return;
+    }
+    QElapsedTimer elapsed;
+    elapsed.start();
+    const quint64 rebuilds = model_->rebuildCount(), displays = viewer_->displayCount(), dropped = model_->droppedResultCount();
+    const quint64 version = model_->version();
+    toggleEditPick(index);
+    auto changed = std::make_shared<std::function<void()>>();
+    *changed = [this, whenIdle, record, pickStep, elapsed, rebuilds, displays, dropped, version, index, step, changed]() {
+      if (model_->version() == version) { QTimer::singleShot(25, this, *changed); return; }
+      (*whenIdle)([this, record, pickStep, elapsed, rebuilds, displays, dropped, index, step]() {
+        record("picks", QString("toggle edge %1").arg(index), elapsed.elapsed(), rebuilds, displays, dropped);
+        (*pickStep)(step + 1);
+      });
+    };
+    QTimer::singleShot(25, this, *changed);
+  };
+  *burstStep = [this, whenIdle, record, pickStep, path]() {
+    auto* radius = editPanel_->findChild<QLineEdit*>("edit:r");
+    if (!radius) {
+      editPerfReport_["error"] = "radius field not found for burst";
+      runShot(path, false);
+      return;
+    }
+    QElapsedTimer elapsed;
+    elapsed.start();
+    const quint64 rebuilds = model_->rebuildCount(), displays = viewer_->displayCount(), dropped = model_->droppedResultCount();
+    for (double value : {0.25, 0.35, 0.45}) {
+      radius->setText(QString::number(value));
+      editPanel_->flush();
+    }
+    (*whenIdle)([this, record, pickStep, elapsed, rebuilds, displays, dropped]() {
+      record("burst", "three rapid radius edits", elapsed.elapsed(), rebuilds, displays, dropped);
+      (*pickStep)(0);
+    });
+  };
+  *radiusStep = [this, whenIdle, record, radiusStep, burstStep, path](int step) {
+    if (step == 3) { (*burstStep)(); return; }
+    auto* radius = editPanel_->findChild<QLineEdit*>("edit:r");
+    if (!radius) {
+      editPerfReport_["error"] = "radius field not found";
+      runShot(path, false);
+      return;
+    }
+    QElapsedTimer elapsed;
+    elapsed.start();
+    const quint64 rebuilds = model_->rebuildCount(), displays = viewer_->displayCount(), dropped = model_->droppedResultCount();
+    const double value = 0.2 + step * 0.1;
+    radius->setText(QString::number(value));
+    editPanel_->flush();
+    (*whenIdle)([this, record, radiusStep, elapsed, rebuilds, displays, dropped, step, value]() {
+      record("radii", QString("radius %1").arg(value), elapsed.elapsed(), rebuilds, displays, dropped);
+      (*radiusStep)(step + 1);
+    });
+  };
+  (*radiusStep)(0);
+}
+
 void MainWindow::runShot(const QString& path, bool demoMarks) {
   // --demo on an empty part: the part appears while the welcome screen is up (as when
   // Claude builds the first features), then the marks are drawn on it.
@@ -1210,6 +1383,12 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
     else
       then();
   };
+  if (qEnvironmentVariable("CAD_MARKUP_DEMO_EDIT_PERF") == "session" && editPerfReport_.is_null()) {
+    QTimer::singleShot(start, this, [this, whenLoaded, path]() {
+      (*whenLoaded)([this, path]() { runEditPerfCheck(path); });
+    });
+    return;
+  }
   QTimer::singleShot(start, this, [this, whenLoaded, path, demoMarks, start]() {
    (*whenLoaded)([this, path, demoMarks, start]() {
    QTimer::singleShot(model_->last() && model_->last()->ms > 2000 ? start : 0, this, [this, path, demoMarks]() {
@@ -1385,7 +1564,6 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
         }
       }
       QApplication::processEvents();
-      // What the window really shows (the 3D view as drawn, not re-rendered offscreen),
       // captured even when other windows cover it.
       QString screenPath = path;
       screenPath.replace(QRegularExpression(R"(\.png$)", QRegularExpression::CaseInsensitiveOption), "");
@@ -1440,6 +1618,7 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
           report["editRadius"] = f.value("r", 0.0);
         }
       }
+      if (!editPerfReport_.is_null()) report["editPerf"] = editPerfReport_;
       json hiddenParts = json::array(), transparentParts = json::array();
       for (const QString& id : viewer_->hiddenParts()) hiddenParts.push_back(id.toStdString());
       for (const QString& id : viewer_->transparentParts()) transparentParts.push_back(id.toStdString());
