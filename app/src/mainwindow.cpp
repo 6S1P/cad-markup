@@ -94,7 +94,7 @@ std::string partIdFor(const QString& name, const json& parts) {
 }
 
 struct PickSnapshot {
-  QString id;
+  QString id, group;
   quint64 version = 0;
   BuildPtr display;
   QVector<int> indices;
@@ -886,6 +886,7 @@ void MainWindow::openEditFeature(const QString& id, int pick) {
   editId_ = id;
   editGroup_ = QString("edit:%1:%2").arg(id).arg(++editCounter_);
   editHistoryStart_ = model_->history().size();
+  editDocBefore_ = model_->doc();
   editDirtyBefore_ = model_->dirty();
   editEdgesBefore_ = edgesAct_->isChecked();
   editDetailsBefore_ = details_->isVisible();
@@ -955,6 +956,7 @@ void MainWindow::closeEditForExternal(const QString& reason) {
 void MainWindow::refreshEditSelection(BuildPtr build) {
   if (editId_.isEmpty() || !build || editPanel_->pickKind().isEmpty()) return;
   const QString id = editId_;
+  const QString group = editGroup_;
   const QString kind = editPanel_->pickKind();
   json selector;
   for (const auto& f : model_->doc().value("features", json::array()))
@@ -963,9 +965,10 @@ void MainWindow::refreshEditSelection(BuildPtr build) {
       break;
     }
   editSelectionBusy_ = true;
-  model_->onKernel<PickSnapshot>([id, kind, selector](cad::Kernel& k, BuildPtr b) -> PickSnapshot {
+  model_->onKernel<PickSnapshot>([id, group, kind, selector](cad::Kernel& k, BuildPtr b) -> PickSnapshot {
     PickSnapshot out;
     out.id = id;
+    out.group = group;
     if (!b) { out.error = "The model has not been built yet"; return out; }
     out.version = b->version;
     auto before = b->before.find(id.toStdString());
@@ -1025,7 +1028,7 @@ void MainWindow::refreshEditSelection(BuildPtr build) {
     }
     return out;
   }).then(this, [this](const PickSnapshot& snap) {
-    if (editId_ != snap.id) return;
+    if (editId_ != snap.id || editGroup_ != snap.group) return;
     if (snap.version == model_->version()) editSelectionBusy_ = false;
     if (snap.version != model_->version()) return;
     if (!snap.error.isEmpty()) {
@@ -1056,6 +1059,7 @@ void MainWindow::toggleEditPick(int index) {
   BuildPtr b = model_->last();
   if (!b || b->version != model_->version()) return;
   const QString id = editId_;
+  const QString group = editGroup_;
   const QString kind = editPanel_->pickKind();
   const bool add = !editSelectionIds_.contains(index);
   json selector;
@@ -1064,8 +1068,8 @@ void MainWindow::toggleEditPick(int index) {
       selector = f.value(kind == "edge" ? "edges" : "faces", json::array());
       break;
     }
-  model_->onKernel<json>([id, kind, selector, index, add](cad::Kernel& k, BuildPtr b) -> json {
-    json out = {{"id", id.toStdString()}, {"version", b ? b->version : 0}};
+  model_->onKernel<json>([id, group, kind, selector, index, add](cad::Kernel& k, BuildPtr b) -> json {
+    json out = {{"id", id.toStdString()}, {"group", group.toStdString()}, {"version", b ? b->version : 0}};
     if (!b) { out["error"] = "The model has not been built yet"; return out; }
     auto before = b->before.find(id.toStdString());
     if (before == b->before.end() || !before->second.body) { out["error"] = "There is no solid before this feature"; return out; }
@@ -1076,8 +1080,9 @@ void MainWindow::toggleEditPick(int index) {
       out["error"] = e.what();
     }
     return out;
-  }).then(this, [this, index, add](const json& result) {
-    if (editId_.isEmpty() || QString::fromStdString(result.value("id", "")) != editId_ || result.value("version", quint64(0)) != model_->version()) return;
+  }).then(this, [this, index, add, group](const json& result) {
+    if (editId_.isEmpty() || QString::fromStdString(result.value("id", "")) != editId_ ||
+        QString::fromStdString(result.value("group", "")) != editGroup_ || result.value("version", quint64(0)) != model_->version()) return;
     if (result.contains("error")) { noteStatus(QString::fromStdString(result["error"].get<std::string>())); return; }
     const json& next = result["selector"];
     if (next.is_null() || (next.is_array() && next.empty())) {
@@ -1091,7 +1096,7 @@ void MainWindow::toggleEditPick(int index) {
     else editSelectionIds_.removeAll(index);
     if (editFullAfterPick_) {
       editFullAfterPick_ = false;
-      model_->built().then(this, [this](BuildPtr) { if (!editId_.isEmpty()) editPanel_->setPickDisplay(false); });
+      model_->built().then(this, [this, group](BuildPtr) { if (editGroup_ == group) editPanel_->setPickDisplay(false); });
     }
   });
 }
@@ -1380,6 +1385,29 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
         report["features"] = int(b->features.size());
         report["errors"] = errors;
         report["faces"] = b->faceCount;
+      }
+      // Screenshot tests can exercise the real edit-session lifecycle after the images are captured.
+      const QString sessionCheck = qEnvironmentVariable("CAD_MARKUP_DEMO_EDIT_SESSION");
+      if (!sessionCheck.isEmpty() && !editId_.isEmpty()) {
+        const json original = editDocBefore_, edited = model_->doc();
+        const size_t start = editHistoryStart_;
+        const bool dirty = editDirtyBefore_;
+        if (sessionCheck == "cancel") {
+          cancelEdit();
+          report["editCancelExact"] = model_->doc() == original && model_->history().size() == start &&
+                                      !model_->history().canRedo() && model_->dirty() == dirty;
+        } else if (sessionCheck == "accept") {
+          acceptEdit();
+          const bool oneStep = model_->history().size() == start + 1;
+          model_->undo();
+          const bool undoExact = model_->doc() == original;
+          model_->redo();
+          report["editAcceptUndoRedo"] = oneStep && undoExact && model_->doc() == edited;
+        } else if (sessionCheck == "external") {
+          edit({{{"op", "set"}, {"id", "base"}, {"path", "depth"}, {"value", 12}}}, "AI: outside edit", "ai-outside-test");
+          report["editExternalClosed"] = editId_.isEmpty() && model_->history().size() == start + 2;
+          report["editExternalApplied"] = model_->doc() != edited;
+        }
       }
       QFile rf(screenPath + "-report.json");
       if (rf.open(QIODevice::WriteOnly)) rf.write(QByteArray::fromStdString(report.dump(2)));

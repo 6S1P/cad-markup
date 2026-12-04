@@ -190,6 +190,7 @@ private:
   bool updating_ = false;         // quitting for an update: no save prompt, keep the autosave
 
   QString editId_, editGroup_, editToolBefore_;
+  cad::json editDocBefore_;
   QByteArray editLeftState_;
   size_t editHistoryStart_ = 0;
   int editCounter_ = 0;

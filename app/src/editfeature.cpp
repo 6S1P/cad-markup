@@ -176,7 +176,12 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
     rows_->addRow("", button);
   };
   auto op = [this, &value]() {
-    addCombo("op", "Operation", {"new", "add", "cut"}, QString::fromStdString(value("op", "add").get<std::string>()));
+    std::string fallback = "add";
+    if (build_) {
+      auto before = build_->before.find(id_.toStdString());
+      if (before != build_->before.end() && !before->second.body) fallback = "new";
+    }
+    addCombo("op", "Operation", {"new", "add", "cut"}, QString::fromStdString(value("op", fallback).get<std::string>()));
   };
 
   addText("name", "Name");
@@ -193,7 +198,8 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
       edits_["depth"]->setText("10");
       originals_["depth"] = "10";
     }
-    auto* direction = addCombo("direction", "Direction", {"normal", "reverse", "both"}, QString::fromStdString(value("direction", "normal").get<std::string>()));
+    std::string defaultDirection = feature_.value("op", "") == "cut" ? (feature_.value("through_all", false) ? "both" : "reverse") : "normal";
+    auto* direction = addCombo("direction", "Direction", {"normal", "reverse", "both"}, QString::fromStdString(value("direction", defaultDirection).get<std::string>()));
     direction->setItemText(0, "Normal");
     direction->setItemText(1, "Reverse");
     direction->setItemText(2, "Both");

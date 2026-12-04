@@ -224,6 +224,30 @@ int main(int argc, char** argv) {
     QJsonArray vr = rep["viewRect"].toArray();
     check(!screen.isNull(), "sheet: -screen.png written");
   }
+  // Edit Feature: a real clicked selector edit, then exact cancel, one-step accept + undo/redo,
+  // or an outside edit. The app writes these checks after capturing the images.
+  for (const QString& action : {QString("cancel"), QString("accept"), QString("external")}) {
+    QString base = tmp.filePath("feature-" + action);
+    QProcess p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-feature-" + action));
+    env.insert("CAD_MARKUP_DEMO_EDIT_SESSION", action);
+    env.remove("CAD_MARKUP_DEMO_SEND");
+    p.setProcessEnvironment(env);
+    QString fixture = QDir(examples.filePath("../../app/tests")).absoluteFilePath("edit_feature.cad.json");
+    p.start(exe, {fixture, "--shot", base + ".png", "--edit", "top_fillet", "--edit-pick", "3", "--light"});
+    bool done = p.waitForFinished(90000);
+    if (!done) p.kill();
+    check(done && p.exitCode() == 0, "feature " + action + ": app ran and quit");
+    QFile rf(base + "-report.json");
+    QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+    if (action == "cancel") check(rep["editCancelExact"].toBool(), "feature cancel: document, history, redo and dirty state restored exactly");
+    if (action == "accept") check(rep["editAcceptUndoRedo"].toBool(), "feature accept: one undo step, exact undo and redo");
+    if (action == "external") {
+      check(rep["editExternalClosed"].toBool(), "feature external: session closed before the outside edit");
+      check(rep["editExternalApplied"].toBool(), "feature external: outside edit applied");
+    }
+  }
   if (failures) {
     tmp.setAutoRemove(false);
     std::printf("kept the images in %s\n", qPrintable(QDir::toNativeSeparators(tmp.path())));
