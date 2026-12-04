@@ -98,6 +98,13 @@ feature: "id" · type: plane|cylinder|cone (faces), line|circle (edges) · norma
 assembly's first-level part by name).
 Use cad_select to check a selector before using it in a fillet or chamfer.
 
+### Selectors the user made by clicking (`near` / `exclude`)
+Keep them. When you change a rule, keep the user's `exclude` and `near` parts unless the user
+asks otherwise. Clicked edits use a canonical union: the original rule (with any
+`exclude.near` points) followed by `{"near": [...added points]}`. These are absolute world
+points, not fragile `ids`; if an upstream change moves the geometry, use the nearest-distance
+error and its suggested point fix rather than discarding the user's selection.
+
 ## KiCad boards (PCB assemblies)
 A KiCad board comes in with cad_open and the board's path (.kicad_pcb): it becomes its own part
 named after the file, in KiCad's colors, with tracks, pads and silkscreen. It stays linked:
