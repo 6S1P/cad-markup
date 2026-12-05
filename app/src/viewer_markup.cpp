@@ -126,7 +126,7 @@ QStringList Viewer::showMeshes(const QList<MeshRef>& meshes) {
   return failed;
 }
 
-bool Viewer::hasGeometry() const { return !shape_.IsNull() || !meshes_.isEmpty(); }
+bool Viewer::hasGeometry() const { return hasBodyPresentation() || !meshes_.isEmpty(); }
 
 double Viewer::modelSize() const {
   Bnd_Box box;
@@ -278,7 +278,7 @@ bool Viewer::surfaceAt(const QPointF& p, Hit& hit) {
     hit.normal = gp_Dir(n);
     hit.owner.clear();
     hit.face = -1;
-    if (bo->Selectable() == shape_) {
+    if (isBodyPresentation(bo->Selectable())) {
       const TopoDS_Shape& s = bo->Shape();
       int f = s.ShapeType() == TopAbs_FACE ? faceMap_.FindIndex(s) - 1 : -1;
       if (f < 0 && s.ShapeType() == TopAbs_EDGE) {

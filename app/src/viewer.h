@@ -132,6 +132,10 @@ private:
   void init();
   void restyle();
   void restylePartStates(bool onlyChanged, const QSet<QString>& affectedParts = {});
+  bool hasBodyPresentation() const;
+  bool isBodyPresentation(const Handle(SelectMgr_SelectableObject)& object) const;
+  Handle(AIS_ColoredShape) partPresentation(const QString& part) const;
+  QList<Handle(AIS_ColoredShape)> presentations() const;
   Graphic3d_Vec2i pos(const QPointF& p) const;
   Aspect_VKeyFlags flags(Qt::KeyboardModifiers m) const;
   Aspect_VKeyMouse buttons(Qt::MouseButtons b) const;
@@ -155,6 +159,8 @@ private:
   Handle(V3d_View) view_;
   Handle(AIS_InteractiveContext) ctx_;
   Handle(AIS_ColoredShape) shape_;
+  QHash<QString, Handle(AIS_ColoredShape)> partShapes_;
+  QHash<QString, QString> displayedPartMap_;
   Handle(AIS_Shape) ghost_;
   Handle(Graphic3d_ClipPlane) clip_;
   BuildPtr result_;
