@@ -96,6 +96,7 @@ public:
   BuildPtr displayedResult() const { return result_; }
   quint64 displayCount() const { return displayCount_; }
   quint64 skippedDisplayCount() const { return skippedDisplayCount_; }
+  cad::json visibilityStats() const;
 
   QPaintEngine* paintEngine() const override { return nullptr; }
 
@@ -130,7 +131,7 @@ private:
   };
   void init();
   void restyle();
-  void restylePartStates(bool onlyChanged);
+  void restylePartStates(bool onlyChanged, const QSet<QString>& affectedParts = {});
   Graphic3d_Vec2i pos(const QPointF& p) const;
   Aspect_VKeyFlags flags(Qt::KeyboardModifiers m) const;
   Aspect_VKeyMouse buttons(Qt::MouseButtons b) const;
@@ -191,6 +192,9 @@ private:
   QSet<QString> hiddenParts_, transparentParts_;
   QSet<int> hiddenFaces_;                         // faces of hidden parts (not pickable)
   QVector<int> facePartStates_;                   // last drawn state: visible, hidden, transparent
+  QHash<QString, QVector<int>> partFaces_;         // global face indices for each assembly part
+  quint64 visibilityUpdates_ = 0, visibilityConsidered_ = 0, visibilityChanged_ = 0;
+  qint64 visibilityRestyleMs_ = 0, visibilityRedisplayMs_ = 0, visibilityClearSelectionMs_ = 0;
   QString hoverPart_;
   bool hasComponents_ = false;  // the build has imported components with names
   QString componentOf(int face) const;

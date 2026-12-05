@@ -32,12 +32,13 @@ static void checkPreviewSteps(const QJsonArray& steps, const QString& name) {
 
 int main(int argc, char** argv) {
   QCoreApplication app(argc, argv);
-  if (argc < 3) {
-    std::printf("usage: test_edit_perf <cadmarkup.exe> <large fixture>\n");
+  if (argc < 4) {
+    std::printf("usage: test_edit_perf <cadmarkup.exe> <large edit fixture> <large visibility fixture>\n");
     return 2;
   }
   const QString exe = QString::fromLocal8Bit(argv[1]);
   const QString fixture = QString::fromLocal8Bit(argv[2]);
+  const QString visibilityFixture = QString::fromLocal8Bit(argv[3]);
   QTemporaryDir tmp;
   const QString base = tmp.filePath("large-edit");
   QProcess p;
@@ -75,6 +76,38 @@ int main(int argc, char** argv) {
   check(accept.size() == 1 && accept[0].toObject()["displays"].toInt() <= 1,
         "large edit: accept displays the final body at most once");
   std::printf("large edit: maximum UI event gap %lld ms\n", static_cast<long long>(perf["maxUiGapMs"].toDouble()));
+
+  const QString visibilityBase = tmp.filePath("large-visibility");
+  QProcess visibilityProcess;
+  visibilityProcess.setProcessChannelMode(QProcess::ForwardedChannels);
+  QProcessEnvironment visibilityEnv = QProcessEnvironment::systemEnvironment();
+  visibilityEnv.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-visibility"));
+  visibilityEnv.insert("CAD_MARKUP_DEMO_PARTS", "hide=lid;show=lid;transparent=lid;opaque=lid;hide=heavy;show=heavy");
+  visibilityEnv.remove("CAD_MARKUP_DEMO_SEND");
+  visibilityEnv.remove("CAD_MARKUP_DEMO_EDIT_PERF");
+  visibilityProcess.setProcessEnvironment(visibilityEnv);
+  visibilityProcess.start(exe, {visibilityFixture, "--shot", visibilityBase + ".png", "--light"});
+  const bool visibilityDone = visibilityProcess.waitForFinished(15 * 60 * 1000);
+  if (!visibilityDone) visibilityProcess.kill();
+  check(visibilityDone && visibilityProcess.exitCode() == 0, "large visibility: app ran and quit");
+  check(QFileInfo(visibilityBase + ".png").size() > 1000, "large visibility: offscreen screenshot written");
+  check(QFileInfo(visibilityBase + "-screen.png").size() > 1000, "large visibility: real-window screenshot written");
+  QFile visibilityFile(visibilityBase + "-report.json");
+  const QJsonObject visibilityReport = visibilityFile.open(QIODevice::ReadOnly)
+                                           ? QJsonDocument::fromJson(visibilityFile.readAll()).object()
+                                           : QJsonObject();
+  const QJsonObject visibility = visibilityReport["visibilityPerf"].toObject();
+  check(visibilityReport["faces"].toInt() == 10590, "large visibility: synthetic assembly face count");
+  check(visibility["updates"].toInt() == 6, "large visibility: all six state changes were applied");
+  check(visibility["considered"].toInt() == 21192,
+        "large visibility: only faces in affected parts are examined");
+  check(visibility["changed"].toInt() == 21192, "large visibility: every examined face changed state");
+  check(visibilityReport["hiddenParts"].toArray().isEmpty() && visibilityReport["transparentParts"].toArray().isEmpty(),
+        "large visibility: hide/show and transparency restore both parts");
+  std::printf("large visibility: restyle %lld ms, redisplay %lld ms, clear selection %lld ms\n",
+              static_cast<long long>(visibility["restyleMs"].toDouble()),
+              static_cast<long long>(visibility["redisplayMs"].toDouble()),
+              static_cast<long long>(visibility["clearSelectionMs"].toDouble()));
   if (failures) {
     tmp.setAutoRemove(false);
     std::printf("kept the images and report in %s\n", qPrintable(QDir::toNativeSeparators(tmp.path())));

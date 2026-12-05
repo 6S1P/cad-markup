@@ -1619,6 +1619,7 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
         }
       }
       if (!editPerfReport_.is_null()) report["editPerf"] = editPerfReport_;
+      report["visibilityPerf"] = viewer_->visibilityStats();
       json hiddenParts = json::array(), transparentParts = json::array();
       for (const QString& id : viewer_->hiddenParts()) hiddenParts.push_back(id.toStdString());
       for (const QString& id : viewer_->transparentParts()) transparentParts.push_back(id.toStdString());

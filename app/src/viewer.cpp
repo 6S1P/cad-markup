@@ -393,9 +393,12 @@ void Viewer::restyle() {
   restylePartStates(false);
 }
 
-void Viewer::restylePartStates(bool onlyChanged) {
+void Viewer::restylePartStates(bool onlyChanged, const QSet<QString>& affectedParts) {
   if (shape_.IsNull() || !result_) return;
   if (onlyChanged && facePartStates_.size() != int(result_->faceOwner.size())) { restyle(); return; }
+  QElapsedTimer timing;
+  if (onlyChanged) timing.start();
+  int considered = 0, changedFaces = 0;
   // Faces with the same imported look and part state share one drawer. A visibility action
   // leaves unchanged face aspects alone instead of rebuilding the whole map.
   const bool partStates = !hiddenParts_.isEmpty() || !transparentParts_.isEmpty();
@@ -407,25 +410,28 @@ void Viewer::restylePartStates(bool onlyChanged) {
     hasComponents_ = false;
     facePartStates_.clear();
     facePartStates_.reserve(int(result_->faceOwner.size()));
+    partFaces_.clear();
   }
-  for (size_t i = 0; i < result_->faceOwner.size() && int(i) < faceMap_.Extent(); ++i) {
+  auto updateFace = [&](int index) {
+    const size_t i = size_t(index);
+    ++considered;
     const cad::FaceLook* look = i < result_->faceLook.size() ? result_->faceLook[i].get() : nullptr;
     if (!onlyChanged && look && !look->component.empty()) hasComponents_ = true;
     if (look && !look->colored) look = nullptr;
+    const QString part = partMap_.value(QString::fromStdString(result_->faceOwner[i]));
+    if (!onlyChanged) partFaces_[part].push_back(index);
     int state = 0;
-    if (partStates) {
-      const QString part = partMap_.value(QString::fromStdString(result_->faceOwner[i]));
-      state = hiddenParts_.contains(part) ? 1 : transparentParts_.contains(part) ? 2 : 0;
-    }
-    if (onlyChanged && facePartStates_[int(i)] == state) continue;
+    if (partStates) state = hiddenParts_.contains(part) ? 1 : transparentParts_.contains(part) ? 2 : 0;
+    if (onlyChanged && facePartStates_[int(i)] == state) return;
     changed = true;
+    ++changedFaces;
     if (state == 1) hiddenFaces_.insert(int(i));
     else hiddenFaces_.remove(int(i));
     const TopoDS_Shape& face = faceMap_(int(i) + 1);
     if (onlyChanged) aspects.UnBind(face);
     if (onlyChanged) facePartStates_[int(i)] = state;
     else facePartStates_.push_back(state);
-    if (!look && state == 0) continue;
+    if (!look && state == 0) return;
     auto& d = drawers[{look, state}];
     if (d.IsNull()) {
       d = shape_->CustomAspects(face);
@@ -435,10 +441,28 @@ void Viewer::restylePartStates(bool onlyChanged) {
     } else {
       aspects.Bind(face, d);
     }
+  };
+  if (onlyChanged && !affectedParts.isEmpty()) {
+    for (const QString& part : affectedParts)
+      for (int index : partFaces_.value(part)) updateFace(index);
+  } else {
+    const int count = std::min(int(result_->faceOwner.size()), faceMap_.Extent());
+    for (int i = 0; i < count; ++i) updateFace(i);
   }
   if (!changed) return;
   shape_->SetTransparency(xray_ ? 0.65 : 0.0);  // after the custom aspects, so x-ray reaches them too
+  const qint64 restyleMs = onlyChanged ? timing.elapsed() : 0;
   ctx_->Redisplay(shape_, false);
+  if (onlyChanged) {
+    const qint64 totalMs = timing.elapsed();
+    ++visibilityUpdates_;
+    visibilityConsidered_ += considered;
+    visibilityChanged_ += changedFaces;
+    visibilityRestyleMs_ += restyleMs;
+    visibilityRedisplayMs_ += totalMs - restyleMs;
+    qInfo().noquote() << QString("[perf] visibility considered=%1 changed=%2 restyle_ms=%3 redisplay_ms=%4 total_ms=%5")
+                             .arg(considered).arg(changedFaces).arg(restyleMs).arg(totalMs - restyleMs).arg(totalMs);
+  }
   view_->Invalidate();
   update();
 }
@@ -506,23 +530,37 @@ void Viewer::setPartHidden(const QString& id, bool on) {
   if (hiddenParts_.contains(id) == on) return;
   if (on) { hiddenParts_.insert(id); transparentParts_.remove(id); }
   else hiddenParts_.remove(id);
-  if (on && !ctx_.IsNull()) ctx_->ClearSelected(false);  // nothing hidden stays selected
-  restylePartStates(true);
+  if (on && !ctx_.IsNull()) {
+    QElapsedTimer timing;
+    timing.start();
+    ctx_->ClearSelected(false);  // nothing hidden stays selected
+    visibilityClearSelectionMs_ += timing.elapsed();
+  }
+  restylePartStates(true, {id});
 }
 
 void Viewer::setPartTransparent(const QString& id, bool on) {
   if (transparentParts_.contains(id) == on) return;
   if (on) { transparentParts_.insert(id); hiddenParts_.remove(id); }
   else transparentParts_.remove(id);
-  restylePartStates(true);
+  restylePartStates(true, {id});
 }
 
 void Viewer::showAllParts() {
   if (hiddenParts_.isEmpty() && transparentParts_.isEmpty()) return;
+  QSet<QString> affected = hiddenParts_;
+  affected.unite(transparentParts_);
   hiddenParts_.clear();
   transparentParts_.clear();
-  restylePartStates(true);
+  restylePartStates(true, affected);
 }
+
+cad::json Viewer::visibilityStats() const {
+  return {{"updates", visibilityUpdates_}, {"considered", visibilityConsidered_},
+          {"changed", visibilityChanged_}, {"restyleMs", visibilityRestyleMs_},
+          {"redisplayMs", visibilityRedisplayMs_}, {"clearSelectionMs", visibilityClearSelectionMs_}};
+}
+
 void Viewer::setEdges(bool on) { edges_ = on; restyle(); }
 
 void Viewer::setPickMode(const QString& kind) {
