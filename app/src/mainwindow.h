@@ -12,6 +12,7 @@
 #include "appmodel.h"
 
 class Viewer;
+class SketchEditor;
 class FeatureTree;
 class PropertyPanel;
 class EditFeaturePanel;
@@ -136,6 +137,7 @@ private:
   AppModel* model_;
   Markup* markup_;
   Viewer* viewer_;
+  SketchEditor* sketchEditor_ = nullptr;
   FeatureTree* tree_;
   PropertyPanel* props_;
   EditFeaturePanel* editPanel_ = nullptr;

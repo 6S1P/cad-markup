@@ -5,6 +5,7 @@
 #include <QLineF>
 #include <map>
 #include <QMouseEvent>
+#include <QPainter>
 #include <QToolTip>
 #include <QWheelEvent>
 
@@ -27,6 +28,7 @@
 #include <gp_Pln.hxx>
 
 #include "occt_access.h"
+#include "sketcheditor.h"
 
 namespace {
 const Quantity_Color kBody(0.72, 0.73, 0.76, Quantity_TOC_sRGB);
@@ -161,6 +163,7 @@ void Viewer::resizeEvent(QResizeEvent*) {
 
 void Viewer::handleViewRedraw(const Handle(AIS_InteractiveContext)& ctx, const Handle(V3d_View)& view) {
   AIS_ViewController::handleViewRedraw(ctx, view);
+  emit viewChanged();
   if (myToAskNextFrame) update();  // animations (smooth rotation, etc.)
 }
 
@@ -755,6 +758,11 @@ QImage Viewer::grabView(int width, int height) {
       dst[x * 3 + 1] = p[1];
       dst[x * 3 + 2] = bgr ? p[0] : p[2];
     }
+  }
+  QPainter painter(&img);
+  for (SketchEditor* editor : window()->findChildren<SketchEditor*>()) {
+    if (!editor->isVisible()) continue;
+    editor->render(painter, img.size());
   }
   return img;
 }

@@ -33,6 +33,7 @@ add_executable(cadmarkup WIN32
   src/kicad.cpp
   src/updater.cpp
   src/sketchbook.cpp
+  src/sketcheditor.cpp
   src/featurelinks.cpp
   app.qrc
   app.rc)

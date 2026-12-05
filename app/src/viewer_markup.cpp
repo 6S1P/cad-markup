@@ -314,6 +314,21 @@ QPointF Viewer::toScreen(const P3& p) const {
   return QPointF(x / r, y / r);
 }
 
+QPointF Viewer::sketchPoint(const QPointF& p, const cad::Frame& frame) const {
+  Graphic3d_Vec2i px = pos(p);
+  double x, y, z, vx, vy, vz;
+  view_->ConvertWithProj(px.x(), px.y(), x, y, z, vx, vy, vz);
+  const gp_Pnt origin(frame.origin.x, frame.origin.y, frame.origin.z);
+  const gp_Vec n(frame.normal.x, frame.normal.y, frame.normal.z), v(vx, vy, vz);
+  const double d = v.Dot(n);
+  if (std::abs(d) < 1e-12) return {};
+  const double t = gp_Vec(gp_Pnt(x, y, z), origin).Dot(n) / d;
+  const gp_Pnt world = gp_Pnt(x, y, z).Translated(v * t);
+  const gp_Vec delta(origin, world);
+  return {delta.Dot(gp_Vec(frame.xdir.x, frame.xdir.y, frame.xdir.z)),
+          delta.Dot(gp_Vec(frame.ydir.x, frame.ydir.y, frame.ydir.z))};
+}
+
 int Viewer::markAt(const QPointF& p, int* point) const {
   if (!markup_ || view_.IsNull()) return 0;
   int best = 0, bestPoint = -1;

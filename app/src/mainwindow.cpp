@@ -52,6 +52,7 @@
 #include "sheet.h"
 #include "selectors.h"
 #include "sketchbook.h"
+#include "sketcheditor.h"
 #include "theme.h"
 #include "updater.h"
 #include "viewer.h"
@@ -157,6 +158,7 @@ void MainWindow::buildUi() {
   relay_ = new Relay(this);
   viewer_ = new Viewer(this);
   viewer_->setMarkup(markup_);
+  sketchEditor_ = new SketchEditor(viewer_);
   tree_ = new FeatureTree(this);
   props_ = new PropertyPanel(this);
   editPanel_ = new EditFeaturePanel(this);
@@ -208,6 +210,9 @@ void MainWindow::buildUi() {
   connect(tree_, &FeatureTree::editOps, this, edits);
   connect(props_, &PropertyPanel::editOps, this, edits);
   connect(editPanel_, &EditFeaturePanel::editOps, this, [this](const OpList& ops, const QString&) {
+    if (!editId_.isEmpty()) edit(ops.ops, "Edit " + ownerLabel(editId_), editGroup_);
+  });
+  connect(sketchEditor_, &SketchEditor::editOps, this, [this](const OpList& ops, const QString&) {
     if (!editId_.isEmpty()) edit(ops.ops, "Edit " + ownerLabel(editId_), editGroup_);
   });
   connect(editPanel_, &EditFeaturePanel::accepted, this, &MainWindow::acceptEdit);
@@ -843,6 +848,9 @@ void MainWindow::onRebuilt(BuildPtr r) {
   tree_->refresh(model_->doc(), r, aiChanged_);
   params_->refresh(model_->doc(), r);
   if (!editId_.isEmpty()) {
+    if (sketchEditor_->isVisible())
+      for (const auto& f : model_->doc().value("features", json::array()))
+        if (f.value("id", "") == editId_.toStdString()) { sketchEditor_->setSketch(f, r); break; }
     editPanel_->setBuild(r);
     editPanel_->setStatus(r->status(editId_.toStdString()));
     refreshEditSelection(r);
@@ -919,6 +927,8 @@ void MainWindow::openEditFeature(const QString& id, int pick) {
   editPreDisplayId_.clear();
   closingEdit_ = false;
   edit({{{"op", "rollback"}, {"id", id.toStdString()}}}, "Edit " + ownerLabel(id), editGroup_);
+  if (feature.value("type", "") == "sketch") sketchEditor_->setSketch(feature, model_->last());
+  else sketchEditor_->clear();
   editPanel_->showFeature(feature, model_->doc(), model_->last());
   editPanel_->setStatus(model_->last() ? model_->last()->status(id.toStdString()) : nullptr);
   propertyStack_->setCurrentWidget(editPanel_);
@@ -960,6 +970,7 @@ void MainWindow::finishEditUi() {
   editSelectionIds_.clear();
   pendingEditPick_ = -1;
   editSelectionBusy_ = false;
+  sketchEditor_->clear();
   viewer_->setPickMode({});
   edgesAct_->setChecked(editEdgesBefore_);
   propertyStack_->setCurrentWidget(props_);
@@ -1577,6 +1588,11 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
           QApplication::sendEvent(viewer_, &e);
         }
       }
+      const QString sketchAction = qEnvironmentVariable("CAD_MARKUP_DEMO_SKETCH");
+      if (sketchAction == "dimension") sketchEditor_->setDimensionText(0, "70");
+      if (sketchAction == "expression") sketchEditor_->setDimensionText(0, "10 * 4 + 2");
+      if (sketchAction == "invalid") sketchEditor_->setDimensionText(0, "-1");
+      if (sketchAction == "relation") sketchEditor_->addRelation("tangent", 1, 2);
       QApplication::processEvents();
       // captured even when other windows cover it.
       QString screenPath = path;
@@ -1591,7 +1607,17 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       HGDIOBJ old = SelectObject(dc, bmp);
       PrintWindow(hwnd, dc, 2 /* PW_RENDERFULLCONTENT */);
       SelectObject(dc, old);
-      QImage::fromHBITMAP(bmp).save(screenPath + "-screen.png");
+      if (sketchEditor_->isVisible()) {
+        QScreen* screen = QGuiApplication::screenAt(QPoint(rc.left + (rc.right - rc.left) / 2, rc.top + (rc.bottom - rc.top) / 2));
+        if (screen) {
+          const qreal dpr = screen->devicePixelRatio();
+          screen->grabWindow(0, rc.left / dpr, rc.top / dpr, (rc.right - rc.left) / dpr, (rc.bottom - rc.top) / dpr)
+              .toImage().save(screenPath + "-screen.png");
+        }
+
+      } else {
+        QImage::fromHBITMAP(bmp).save(screenPath + "-screen.png");
+      }
       DeleteObject(bmp);
       DeleteDC(dc);
       ReleaseDC(nullptr, screenDc);
@@ -1630,6 +1656,11 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       report["historySize"] = model_->history().size();
       report["editFeature"] = editId_.toStdString();
       report["editRollback"] = model_->doc().value("rollback", "");
+      report["sketchEditorActive"] = sketchEditor_->isVisible();
+      report["sketchDimensions"] = sketchEditor_->dimensionCount();
+      report["sketchRelations"] = sketchEditor_->relationCount();
+      for (const auto& f : model_->doc().value("features", json::array()))
+        if (f.value("id", "") == editId_.toStdString()) report["editedSketch"] = f;
       json viewerPicks = json::array();
       for (const Pick& p : viewer_->picks()) viewerPicks.push_back({{"kind", p.kind.toStdString()}, {"feature", p.feature.toStdString()}});
       report["picks"] = viewerPicks;
@@ -1695,6 +1726,7 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
 
 void MainWindow::newFile() {
   if (!maybeSave()) return;
+  if (!editId_.isEmpty()) cancelEdit();
   aiChanged_.clear();
   markup_->clear();
   model_->load(cad::newDocument(), {});

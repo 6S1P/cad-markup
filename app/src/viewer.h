@@ -90,6 +90,7 @@ public:
   void hideRecalled();
   int recalledCount() const { return int(recalled_.size()); }
   QPointF toScreenPublic(const P3& p) const { return toScreen(p); }
+  QPointF sketchPoint(const QPointF& p, const cad::Frame& frame) const;
   bool cancelDrafting();              // drops a mark being drawn; false if there was none
   QString hint() const;
   bool hasGeometry() const;
@@ -107,6 +108,7 @@ signals:
   void partMenuRequested(const QString& partId, const QPoint& globalPos);  // right-click without dragging
   void markClicked(int uid);
   void hintChanged(const QString& hint);
+  void viewChanged();
 
 protected:
   void paintEvent(QPaintEvent*) override;

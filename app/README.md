@@ -149,7 +149,16 @@ Double-click a feature in the tree, double-click one of its faces, or right-clic
 feature**. The Properties area becomes a typed editor for the sketch, extrude, revolve, fillet,
 chamfer, shell, hole, pattern or mirror; unknown fields remain editable as generic rows. Number
 fields accept parameters and expressions and show their evaluated values. **Edit sketch** opens
-the referenced sketch in the same panel (a graphical constraint editor is a separate follow-up).
+the referenced sketch in the same panel.
+
+For a feature sketch, the evaluated sketch also appears directly on the model. Click a displayed
+width, height, diameter or line length to enter a value or expression. The toolbar draws rectangles,
+circles and construction/guide lines. Its relation tools add parallel, perpendicular, collinear,
+touch/tangent and equal relations: click the reference entity, then the entity to move. **Symmetry**
+takes a source, target, then guide line. Rectangle sides and straight path segments can be selected
+for line relations. Relations are saved in the sketch and applied on every rebuild; this is geometric
+relation editing, not a general-purpose constraint solver. Middle-drag still rotates and the wheel
+still zooms while the sketch overlay is active.
 
 Opening the editor temporarily rolls the model back to that feature, so later features are skipped
 and the tree shows the rollback line. Changes rebuild immediately as one preview. **✓ / Enter**
@@ -230,6 +239,7 @@ taking over all JSON files; the app also opens a file passed on the command line
 | `src/viewer.*` | OpenCascade view in a Qt widget, picking, highlights, change flashes |
 | `src/panels.*` | feature tree, properties, parameters |
 | `src/editfeature.*` | typed Edit Feature forms, live preview controls, resolved pick list |
+| `src/sketcheditor.*` | on-model sketch geometry, direct dimensions, drawing and relation tools |
 | `src/mainwindow.*` | window, menus, files, autosave/recovery, theme |
 | `src/relay.*` | the MCP endpoint and the CAD tools |
 | `src/claudeprocess.*` | Claude Code sessions started by the app |
@@ -254,3 +264,7 @@ click Allow). `CAD_MARKUP_LIBRARY` puts saved models in another folder. Add `--e
 to open that feature's editor before the shot; `--edit-pick <zero-based-edge-index>` also toggles
 an edge and leaves the full preview visible. For example:
 `cadmarkup app/tests/edit_feature.cad.json --shot out.png --edit top_fillet --edit-pick 3 --light`.
+With a sketch open, `CAD_MARKUP_DEMO_SKETCH=dimension` changes its first displayed dimension to 70;
+`expression` saves an expression, `invalid` checks rejection of a negative dimension, and `relation`
+adds a tangent relation between the second and third entities.
+The screenshot report includes the active overlay, dimension/relation counts and edited sketch JSON.

@@ -291,13 +291,12 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
     addText("features", "Features [id, …]");
     addText("plane", "Mirror plane");
   } else if (type_ == "sketch") {
-    consumed_ << "plane" << "entities";
+    consumed_ << "plane" << "entities" << "relations";
     addText("plane", "Plane");
-    auto* note = new QLabel("Graphical sketch editing is coming. Entity values and expressions can be edited below.", form_);
+    auto* note = new QLabel("Draw and edit geometry directly on the model. Click a dimension to change its value or expression; use the view's relation tools for parallel, perpendicular, collinear, tangent, equal and symmetric geometry.", form_);
     note->setWordWrap(true);
     note->setObjectName("panelHint");
     rows_->addRow(note);
-    if (feature_.contains("entities")) addGenericRows(feature_["entities"], "entities", 0);
   }
   for (auto it = feature_.begin(); it != feature_.end(); ++it) {
     const QString key = QString::fromStdString(it.key());

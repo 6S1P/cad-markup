@@ -288,6 +288,44 @@ int main(int argc, char** argv) {
     check(rep["editName"].toString() == "Debounced fillet" && rep["editRadius"].toDouble() == 1.25,
           "feature debounce: the second pending field is previewed after the first field finishes");
   }
+  // On-model sketch dimensions and relations edit the normal document in the active edit group.
+  for (const QString& action : {QString("dimension"), QString("expression"), QString("invalid"), QString("relation")}) {
+    QString base = tmp.filePath("sketch-" + action);
+    QProcess p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-sketch-" + action));
+    env.insert("CAD_MARKUP_DEMO_SKETCH", action);
+    env.remove("CAD_MARKUP_DEMO_SEND");
+    p.setProcessEnvironment(env);
+    QString fixture = QDir(examples.filePath("../../app/tests")).absoluteFilePath("sketch_editor.cad.json");
+    p.start(exe, {fixture, "--shot", base + ".png", "--edit", "detail_sketch", "--light"});
+    bool done = p.waitForFinished(90000);
+    if (!done) p.kill();
+    check(done && p.exitCode() == 0, "sketch " + action + ": app ran and quit");
+    QFile rf(base + "-report.json");
+    QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+    check(rep["sketchEditorActive"].toBool() && rep["sketchDimensions"].toInt() == 4,
+          "sketch " + action + ": geometry and all four dimensions are active on the model");
+    QJsonObject sketch = rep["editedSketch"].toObject();
+    QJsonArray entities = sketch["entities"].toArray();
+    check(entities.size() == 3, "sketch " + action + ": the original geometry is retained");
+    if (action == "dimension")
+      check(entities[0].toObject()["width"].toDouble() == 70, "sketch dimension: editing a dimension changes its value");
+    else if (action == "expression")
+      check(entities[0].toObject()["width"].toString() == "10 * 4 + 2", "sketch dimension: an expression stays parametric");
+    else if (action == "invalid")
+      check(entities[0].toObject()["width"].toDouble() == 20 && rep["historySize"].toInt() == 1,
+            "sketch dimension: a non-positive value is rejected without another edit");
+    else {
+      QJsonArray relations = sketch["relations"].toArray();
+      check(relations.size() == 1 && relations[0].toObject()["type"].toString() == "tangent" &&
+                relations[0].toObject()["a"].toInt() == 1 && relations[0].toObject()["b"].toInt() == 2,
+            "sketch relation: touch/tangent is saved between the guide and circle");
+      check(rep["sketchRelations"].toInt() == 1, "sketch relation: the editor displays the saved relation");
+    }
+    QImage offscreen(base + ".png"), real(base + "-screen.png");
+    check(!offscreen.isNull() && !real.isNull(), "sketch " + action + ": both view captures are written");
+  }
   // Alt+double-click retains the assembly whole-body selection while plain double-click edits.
   {
     QString base = tmp.filePath("body-double-click");
