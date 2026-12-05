@@ -77,7 +77,7 @@ std::optional<Line> line(json& entities, Ref r, const Params& params) {
   json& e = entities[size_t(r.entity)];
   const std::string type = e.value("type", "");
   if (type == "line") {
-    Line out{point(e["a"], params), point(e["b"], params), true};
+    Line out{point(e["a"], params), point(e["b"], params), true, {}};
     out.set = [&e](P a, P b) { e["a"] = pointJson(a); e["b"] = pointJson(b); };
     return out;
   }
@@ -85,7 +85,7 @@ std::optional<Line> line(json& entities, Ref r, const Params& params) {
     if (r.segment < 0 || size_t(r.segment) >= e["segments"].size() || !e["segments"][size_t(r.segment)].contains("line"))
       throw FeatureError("a path relation must select a straight segment");
     const size_t i = size_t(r.segment);
-    Line out{pathPoint(e, i, params), pathPoint(e, i + 1, params), true};
+    Line out{pathPoint(e, i, params), pathPoint(e, i + 1, params), true, {}};
     out.set = [&e, i](P a, P b) {
       setPathPoint(e, i, a);
       setPathPoint(e, i + 1, b);
@@ -103,7 +103,7 @@ std::optional<Line> line(json& entities, Ref r, const Params& params) {
     }
     const P p[4] = {{c.x - w / 2, c.y - h / 2}, {c.x + w / 2, c.y - h / 2},
                     {c.x + w / 2, c.y + h / 2}, {c.x - w / 2, c.y + h / 2}};
-    return Line{p[size_t(r.segment)], p[(size_t(r.segment) + 1) % 4], false};
+    return Line{p[size_t(r.segment)], p[(size_t(r.segment) + 1) % 4], false, {}};
   }
   return std::nullopt;
 }
@@ -185,6 +185,8 @@ void mirrorEntity(json& target, const json& source, P a, P b, const Params& para
 void applyOne(json& entities, const json& relation, const Params& params) {
   const std::string type = relation.value("type", "");
   const Ref ar = ref(relation.at("a")), br = ref(relation.at("b"));
+  if (ar.entity < 0 || size_t(ar.entity) >= entities.size() || br.entity < 0 || size_t(br.entity) >= entities.size())
+    throw FeatureError("a sketch relation refers to a missing entity");
   if (type == "symmetric") {
     auto guide = line(entities, ref(relation.at("guide")), params);
     if (!guide) throw FeatureError("symmetry needs a guide line");

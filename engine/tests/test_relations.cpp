@@ -73,6 +73,12 @@ TEST_CASE("sketch relations: symmetry about a guide line") {
   CHECK(entities[1]["r"].get<double>() == doctest::Approx(2));
 }
 
+TEST_CASE("sketch relations: symmetry rejects missing entities") {
+  json entities = lines();
+  const json relation = json::array({{{"type", "symmetric"}, {"a", 0}, {"b", 9}, {"guide", 1}}});
+  CHECK_THROWS_WITH(applySketchRelations(entities, relation, {}), "a sketch relation refers to a missing entity");
+}
+
 TEST_CASE("construction lines do not make profile loops and sketch frames are exposed") {
   auto kernel = makeOcctKernel();
   Engine engine(*kernel);
