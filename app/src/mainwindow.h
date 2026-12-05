@@ -207,4 +207,5 @@ private:
   cad::Shape editPreShape_;
   QString editPreDisplayId_;
   cad::json editPerfReport_;
+  cad::json editTestReport_;
 };

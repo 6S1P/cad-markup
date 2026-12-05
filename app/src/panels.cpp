@@ -11,6 +11,7 @@
 #include <QPainterPath>
 #include <QCursor>
 #include <functional>
+#include <cmath>
 #include <QToolButton>
 #include <QStyledItemDelegate>
 #include <QMap>
@@ -55,6 +56,22 @@ QString showValue(const json& v) {
     return QString::number(d, 'g', 10);
   }
   return QString::fromStdString(v.dump());
+}
+
+bool evaluatedNumber(const json& value, const BuildPtr& build, double& result) {
+  if (!value.is_number() && !value.is_string()) return false;
+  try {
+    result = cad::evalValue(value, build ? build->params : cad::Params{}, "value");
+    return std::isfinite(result);
+  } catch (...) {
+    return false;
+  }
+}
+
+QString editableValue(const json& value, const BuildPtr& build, bool numeric, bool expressions) {
+  double result = 0;
+  if (numeric && !expressions && evaluatedNumber(value, build, result)) return QString::number(result, 'g', 12);
+  return showValue(value);
 }
 
 // ── Feature tree ──────────────────────────────────────────────────────────────────
@@ -703,6 +720,17 @@ PropertyPanel::PropertyPanel(QWidget* parent) : QWidget(parent) {
   fix_ = new QPushButton("Apply suggestion", this);
   fix_->setVisible(false);
   connect(fix_, &QPushButton::clicked, this, [this]() { if (!fixOp_.is_null()) emit editOps(OpList(std::vector<json>{fixOp_}), "Apply suggestion"); });
+  expressions_ = new QCheckBox("Expressions", this);
+  expressions_->setObjectName("propertyExpressions");
+  expressions_->setToolTip("Show and edit raw parameter expressions instead of evaluated numbers");
+  connect(expressions_, &QCheckBox::toggled, this, [this](bool) {
+    if (!feature_.is_object() || feature_.empty()) return;
+    const json feature = feature_;
+    const cad::FeatureStatus status = status_;
+    const bool hasStatus = hasStatus_;
+    const BuildPtr build = build_;
+    showFeature(feature, hasStatus ? &status : nullptr, build);
+  });
   form_ = new QWidget(this);
   rows_ = new QFormLayout(form_);
   rows_->setContentsMargins(0, 4, 0, 0);
@@ -710,6 +738,7 @@ PropertyPanel::PropertyPanel(QWidget* parent) : QWidget(parent) {
   lay->addWidget(title_);
   lay->addWidget(error_);
   lay->addWidget(fix_);
+  lay->addWidget(expressions_);
   lay->addWidget(form_);
   lay->addStretch();
   clear();
@@ -717,14 +746,20 @@ PropertyPanel::PropertyPanel(QWidget* parent) : QWidget(parent) {
 
 void PropertyPanel::clear() {
   id_.clear();
+  feature_.clear();
+  build_.reset();
+  hasStatus_ = false;
   title_->setText("Select a feature to edit it");
   error_->hide();
   fix_->hide();
   while (rows_->rowCount()) rows_->removeRow(0);
 }
 
-void PropertyPanel::showFeature(const json& f, const cad::FeatureStatus* s) {
+void PropertyPanel::showFeature(const json& f, const cad::FeatureStatus* s, BuildPtr build) {
   clear();
+  feature_ = f;
+  build_ = std::move(build);
+  if (s) { status_ = *s; hasStatus_ = true; }
   id_ = QString::fromStdString(f.value("id", ""));
   title_->setText(QString::fromStdString(f.value("name", f.value("id", ""))) + "   <span style='color:gray;font-weight:400'>" +
                   QString::fromStdString(f.value("type", "")) + " · " + id_ + "</span>");
@@ -757,12 +792,24 @@ void PropertyPanel::addRows(const json& node, const QString& path, int depth) {
     }
     return;
   }
-  auto* edit = new QLineEdit(showValue(node), form_);
+  double evaluated = 0;
+  const bool numeric = node.is_number() || evaluatedNumber(node, build_, evaluated);
+  auto* edit = new QLineEdit(editableValue(node, build_, numeric, expressions_->isChecked()), form_);
+  edit->setObjectName("property:" + path);
   QString original = edit->text();
   std::string sid = id_.toStdString(), spath = path.toStdString();
-  connect(edit, &QLineEdit::editingFinished, this, [this, edit, original, sid, spath]() {
+  connect(edit, &QLineEdit::editingFinished, this, [this, edit, original, sid, spath, numeric]() {
     if (edit->text() == original) return;
-    emit editOps({{{"op", "set"}, {"id", sid}, {"path", spath}, {"value", parseTyped(edit->text())}}}, "Edit " + QString::fromStdString(spath));
+    json value;
+    if (numeric && !expressions_->isChecked()) {
+      bool ok = false;
+      const double number = edit->text().trimmed().toDouble(&ok);
+      if (!ok || !std::isfinite(number)) { edit->setToolTip("Enter a number, or turn on Expressions"); return; }
+      value = number;
+    } else {
+      value = parseTyped(edit->text());
+    }
+    emit editOps({{{"op", "set"}, {"id", sid}, {"path", spath}, {"value", value}}}, "Edit " + QString::fromStdString(spath));
   });
   QString label = path;
   label.replace(".", " › ");

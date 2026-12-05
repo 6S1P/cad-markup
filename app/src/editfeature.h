@@ -24,6 +24,8 @@ public:
   void setSelection(const QString& rule, const QStringList& rows);
   void flush();
   void discardPending();
+  void setExpressionMode(bool on);
+  bool expressionMode() const;
   QString featureId() const { return id_; }
   QString pickKind() const;
 
@@ -45,6 +47,8 @@ private:
   void addSketchFields(const QString& path);
   void addSelectionFields(const QString& path, const QString& label);
   void updateEvaluated(const QString& path);
+  bool fieldValue(const QString& path, cad::json& value) const;
+  QString displayValue(const QString& path) const;
   void emitNow(const QString& path, const cad::json& value);
 
   QString id_, type_;
@@ -53,6 +57,7 @@ private:
   bool refreshing_ = false;
   QSet<QString> consumed_;
   QLabel* title_;
+  QCheckBox* expressions_;
   QLabel* error_;
   QPushButton* fix_;
   QWidget* form_;
@@ -61,6 +66,8 @@ private:
   QListWidget* selection_ = nullptr;
   QCheckBox* pickDisplay_ = nullptr;
   cad::json fixOp_;
+  cad::FeatureStatus status_;
+  bool hasStatus_ = false;
   QTimer debounce_;
   QMap<QString, QLineEdit*> edits_;
   QMap<QString, QLabel*> evaluated_;

@@ -880,7 +880,7 @@ void MainWindow::showProperties(const QString& id) {
   for (const auto& f : model_->doc()["features"]) {
     if (QString::fromStdString(f.value("id", "")) == id) {
       BuildPtr b = model_->last();
-      props_->showFeature(f, b ? b->status(id.toStdString()) : nullptr);
+      props_->showFeature(f, b ? b->status(id.toStdString()) : nullptr, b);
       return;
     }
   }
@@ -1513,6 +1513,21 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
         wait = 1200;
       }
     }
+    if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_NUMERIC") && !editId_.isEmpty()) {
+      auto* radius = editPanel_->findChild<QLineEdit*>("edit:r");
+      if (radius) {
+        editTestReport_["normal"] = radius->text().toStdString();
+        editPanel_->setExpressionMode(true);
+        radius = editPanel_->findChild<QLineEdit*>("edit:r");
+        editTestReport_["expression"] = radius ? radius->text().toStdString() : "";
+        editPanel_->setExpressionMode(false);
+        radius = editPanel_->findChild<QLineEdit*>("edit:r");
+        if (radius) {
+          radius->setText("2.5");
+          editPanel_->flush();
+        }
+      }
+    }
     if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_SEND")) {
       chat_->sendText(qEnvironmentVariable("CAD_MARKUP_DEMO_SEND"));
       wait = 5000;
@@ -1590,7 +1605,7 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       }
       const QString sketchAction = qEnvironmentVariable("CAD_MARKUP_DEMO_SKETCH");
       if (sketchAction == "dimension") sketchEditor_->setDimensionText(0, "70");
-      if (sketchAction == "expression") sketchEditor_->setDimensionText(0, "10 * 4 + 2");
+      if (sketchAction == "expression") sketchEditor_->setDimensionText(0, "10 * 4 + 2", true);
       if (sketchAction == "invalid") sketchEditor_->setDimensionText(0, "-1");
       if (sketchAction == "relation") sketchEditor_->addRelation("tangent", 1, 2);
       QApplication::processEvents();
@@ -1672,6 +1687,10 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
         }
       }
       if (!editPerfReport_.is_null()) report["editPerf"] = editPerfReport_;
+      if (!editTestReport_.is_null()) report["numericEdit"] = editTestReport_;
+      if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_NUMERIC"))
+        for (const auto& f : model_->doc().value("features", json::array()))
+          if (f.value("id", "") == editId_.toStdString()) report["numericSaved"] = f.value("r", json());
       report["visibilityPerf"] = viewer_->visibilityStats();
       json hiddenParts = json::array(), transparentParts = json::array();
       for (const QString& id : viewer_->hiddenParts()) hiddenParts.push_back(id.toStdString());

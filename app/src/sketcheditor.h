@@ -18,7 +18,7 @@ public:
   void render(QPainter& painter, const QSize& size);
   int dimensionCount() const { return int(dimensions_.size()); }
   int relationCount() const { return int(feature_.value("relations", cad::json::array()).size()); }
-  bool setDimensionText(int index, const QString& text);
+  bool setDimensionText(int index, const QString& text, bool expression = false);
   bool addRelation(const QString& type, int a, int b, int guide = -1);
 
 signals:

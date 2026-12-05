@@ -288,6 +288,29 @@ int main(int argc, char** argv) {
     check(rep["editName"].toString() == "Debounced fillet" && rep["editRadius"].toDouble() == 1.25,
           "feature debounce: the second pending field is previewed after the first field finishes");
   }
+  // Numeric fields show evaluated values, expose raw expressions only in advanced mode,
+  // and write a local number instead of guessing which parameter to change.
+  {
+    QString base = tmp.filePath("feature-numeric");
+    QProcess p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-feature-numeric"));
+    env.insert("CAD_MARKUP_DEMO_NUMERIC", "1");
+    env.remove("CAD_MARKUP_DEMO_SEND");
+    p.setProcessEnvironment(env);
+    QString fixture = QDir(examples.filePath("../../app/tests")).absoluteFilePath("edit_feature.cad.json");
+    p.start(exe, {fixture, "--shot", base + ".png", "--edit", "top_fillet", "--light"});
+    bool done = p.waitForFinished(90000);
+    if (!done) p.kill();
+    check(done && p.exitCode() == 0, "feature numeric: app ran and quit");
+    QFile rf(base + "-report.json");
+    QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+    QJsonObject edit = rep["numericEdit"].toObject();
+    check(edit["normal"].toString() == "2" && edit["expression"].toString() == "fillet_radius",
+          "feature numeric: normal mode shows 2 and advanced mode shows fillet_radius");
+    check(rep["numericSaved"].isDouble() && rep["numericSaved"].toDouble() == 2.5,
+          "feature numeric: a normal edit writes the local numeric value");
+  }
   // On-model sketch dimensions and relations edit the normal document in the active edit group.
   for (const QString& action : {QString("dimension"), QString("expression"), QString("invalid"), QString("relation")}) {
     QString base = tmp.filePath("sketch-" + action);

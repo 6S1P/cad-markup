@@ -6,6 +6,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <cmath>
 
 using cad::json;
 
@@ -58,13 +59,27 @@ EditFeaturePanel::EditFeaturePanel(QWidget* parent) : QWidget(parent) {
   cancel->setFixedWidth(36);
   title_ = new QLabel(this);
   title_->setStyleSheet("font-weight: 600; font-size: 13px;");
+  expressions_ = new QCheckBox("Expressions", this);
+  expressions_->setObjectName("editExpressions");
+  expressions_->setToolTip("Show and edit raw parameter expressions instead of evaluated numbers");
   head->addWidget(accept);
   head->addWidget(cancel);
   head->addSpacing(4);
   head->addWidget(title_, 1);
+  head->addWidget(expressions_);
   lay->addLayout(head);
   connect(accept, &QPushButton::clicked, this, [this]() { flush(); emit accepted(); });
   connect(cancel, &QPushButton::clicked, this, [this]() { discardPending(); emit cancelled(); });
+  connect(expressions_, &QCheckBox::toggled, this, [this](bool) {
+    if (feature_.empty()) return;
+    flush();
+    const json feature = feature_, doc = doc_;
+    const BuildPtr build = build_;
+    const cad::FeatureStatus status = status_;
+    const bool hasStatus = hasStatus_;
+    showFeature(feature, doc, build);
+    if (hasStatus) setStatus(&status);
+  });
   for (Qt::Key key : {Qt::Key_Return, Qt::Key_Enter, Qt::Key_Escape}) {
     auto* shortcut = new QShortcut(QKeySequence(key), this);
     shortcut->setContext(Qt::WidgetWithChildrenShortcut);
@@ -105,7 +120,8 @@ EditFeaturePanel::EditFeaturePanel(QWidget* parent) : QWidget(parent) {
     const QSet<QString> pending = pending_;
     for (const QString& path : pending) {
       auto it = edits_.find(path);
-      if (it != edits_.end()) emitNow(path, parseTyped(it.value()->text()));
+      json value;
+      if (it != edits_.end() && fieldValue(path, value)) emitNow(path, value);
     }
   });
 }
@@ -121,7 +137,8 @@ void EditFeaturePanel::flush() {
   const QSet<QString> pending = pending_;
   for (const QString& path : pending) {
     auto it = edits_.find(path);
-    if (it != edits_.end()) emitNow(path, parseTyped(it.value()->text()));
+    json value;
+    if (it != edits_.end() && fieldValue(path, value)) emitNow(path, value);
   }
 }
 
@@ -133,6 +150,10 @@ void EditFeaturePanel::discardPending() {
     if (edits_.contains(it.key())) edits_[it.key()]->setText(it.value());
   refreshing_ = false;
 }
+
+void EditFeaturePanel::setExpressionMode(bool on) { expressions_->setChecked(on); }
+
+bool EditFeaturePanel::expressionMode() const { return expressions_->isChecked(); }
 
 void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPtr build) {
   discardPending();
@@ -161,6 +182,7 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
   error_->hide();
   fix_->hide();
   fixOp_ = json();
+  hasStatus_ = false;
   consumed_ = {"id", "type", "name", "suppressed"};
 
   auto value = [this](const char* key, json fallback) -> json {
@@ -307,6 +329,8 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
 }
 
 void EditFeaturePanel::setStatus(const cad::FeatureStatus* status) {
+  hasStatus_ = status != nullptr;
+  if (status) status_ = *status;
   error_->hide();
   fix_->hide();
   fixOp_ = json();
@@ -356,7 +380,8 @@ void EditFeaturePanel::setSelection(const QString& rule, const QStringList& rows
 }
 
 QLineEdit* EditFeaturePanel::addText(const QString& path, const QString& label, bool numeric) {
-  auto* edit = new QLineEdit(showValue(valueAt(feature_, path)), form_);
+  if (numeric) numeric_.insert(path);
+  auto* edit = new QLineEdit(editableValue(valueAt(feature_, path), build_, numeric, expressionMode()), form_);
   edit->setObjectName("edit:" + path);
   auto* evaluated = new QLabel(form_);
   evaluated->setObjectName("panelHint");
@@ -380,11 +405,12 @@ QLineEdit* EditFeaturePanel::addText(const QString& path, const QString& label, 
   });
   connect(edit, &QLineEdit::editingFinished, this, [this, path]() {
     if (refreshing_ || !pending_.contains(path)) return;
-    emitNow(path, parseTyped(edits_[path]->text()));
+    json value;
+    if (fieldValue(path, value)) emitNow(path, value);
   });
   if (numeric) {
-    numeric_.insert(path);
-    edit->setToolTip("A number, parameter name, or expression such as width/2 + 3");
+    edit->setToolTip(expressionMode() ? "A number, parameter name, or expression such as width/2 + 3"
+                                      : "Enter a number. Turn on Expressions to edit parameters or formulas");
   }
   return edit;
 }
@@ -429,7 +455,8 @@ void EditFeaturePanel::addGenericRows(const json& node, const QString& path, int
   }
   QString label = path;
   label.replace(".", " › ");
-  addText(path, label, node.is_number());
+  double evaluated = 0;
+  addText(path, label, node.is_number() || evaluatedNumber(node, build_, evaluated));
 }
 
 void EditFeaturePanel::addSketchFields(const QString& path) {
@@ -475,11 +502,36 @@ void EditFeaturePanel::addSelectionFields(const QString&, const QString& label) 
   });
 }
 
+bool EditFeaturePanel::fieldValue(const QString& path, json& value) const {
+  if (!edits_.contains(path)) return false;
+  if (numeric_.contains(path) && !expressionMode()) {
+    bool ok = false;
+    const double number = edits_[path]->text().trimmed().toDouble(&ok);
+    if (!ok || !std::isfinite(number)) return false;
+    value = number;
+    return true;
+  }
+  value = parseTyped(edits_[path]->text());
+  return true;
+}
+
+QString EditFeaturePanel::displayValue(const QString& path) const {
+  return editableValue(valueAt(feature_, path), build_, numeric_.contains(path), expressionMode());
+}
+
 void EditFeaturePanel::updateEvaluated(const QString& path) {
   if (!evaluated_.contains(path) || !edits_.contains(path)) return;
   QLabel* label = evaluated_[path];
   label->clear();
   label->setToolTip({});
+  if (numeric_.contains(path) && !expressionMode()) {
+    json value;
+    if (!fieldValue(path, value)) {
+      label->setText("?");
+      label->setToolTip("Enter a number, or turn on Expressions");
+    }
+    return;
+  }
   const json value = parseTyped(edits_[path]->text());
   if (!value.is_string() || !build_) return;
   try {
@@ -498,10 +550,13 @@ void EditFeaturePanel::emitNow(const QString& path, const json& value) {
   pending_.remove(path);
   if (pending_.isEmpty()) debounce_.stop();
   if (path.isEmpty()) return;
-  const QString shown = showValue(value);
-  if (originals_.value(path) == shown) return;
-  originals_[path] = shown;
+  if (valueAt(feature_, path) == value) {
+    originals_[path] = edits_.value(path) ? edits_[path]->text() : QString();
+    return;
+  }
   setAt(feature_, path, value);
+  const QString shown = displayValue(path);
+  originals_[path] = shown;
   if (edits_.contains(path) && edits_[path]->text() != shown) {
     refreshing_ = true;
     edits_[path]->setText(shown);

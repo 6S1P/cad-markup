@@ -1,6 +1,7 @@
 // Feature tree, property panel, parameters panel.
 #pragma once
 
+#include <QCheckBox>
 #include <QLabel>
 #include <QPushButton>
 #include <QSet>
@@ -69,7 +70,7 @@ class PropertyPanel : public QWidget {
   Q_OBJECT
 public:
   explicit PropertyPanel(QWidget* parent = nullptr);
-  void showFeature(const cad::json& feature, const cad::FeatureStatus* status);
+  void showFeature(const cad::json& feature, const cad::FeatureStatus* status, BuildPtr build = nullptr);
   void clear();
   QString featureId() const { return id_; }
 
@@ -79,6 +80,11 @@ signals:
 private:
   void addRows(const cad::json& node, const QString& path, int depth);
   QString id_;
+  cad::json feature_;
+  BuildPtr build_;
+  cad::FeatureStatus status_;
+  bool hasStatus_ = false;
+  QCheckBox* expressions_;
   QLabel* title_;
   QLabel* error_;
   QPushButton* fix_;
@@ -105,3 +111,5 @@ private:
 // else ("w/2 + 3") is kept as an expression string.
 cad::json parseTyped(const QString& text);
 QString showValue(const cad::json& v);
+bool evaluatedNumber(const cad::json& value, const BuildPtr& build, double& result);
+QString editableValue(const cad::json& value, const BuildPtr& build, bool numeric, bool expressions);

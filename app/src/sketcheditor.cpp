@@ -1,13 +1,19 @@
 #include "sketcheditor.h"
 
 #include <QApplication>
+#include <QCheckBox>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QKeyEvent>
+#include <QLabel>
+#include <QLineEdit>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QToolButton>
+#include <QVBoxLayout>
 #include <QWheelEvent>
 #include <algorithm>
 #include <cmath>
@@ -550,23 +556,53 @@ void SketchEditor::addPoint(QPointF mm) {
 void SketchEditor::editDimension(int index) {
   if (index < 0 || index >= int(dimensions_.size())) return;
   const Dimension& dimension = dimensions_[size_t(index)];
-  QString current = QString::number(dimension.value, 'g', 12);
+  const QString number = QString::number(dimension.value, 'g', 12);
+  QString expression = number;
   if (dimension.kind != Dimension::Kind::Line && !dimension.path.isEmpty()) {
     const json& original = feature_["entities"][dimension.entity][dimension.path.section('.', -1).toStdString()];
-    if (original.is_string()) current = QString::fromStdString(original.get<std::string>());
+    if (original.is_string()) expression = QString::fromStdString(original.get<std::string>());
   }
-  bool ok = false;
-  const QString text = QInputDialog::getText(this, "Sketch dimension", "Value or expression (mm):", QLineEdit::Normal, current, &ok);
-  if (ok) setDimensionText(index, text);
+
+  QDialog dialog(this);
+  dialog.setWindowTitle("Sketch dimension");
+  auto* layout = new QVBoxLayout(&dialog);
+  auto* label = new QLabel("Value (mm):", &dialog);
+  auto* input = new QLineEdit(number, &dialog);
+  input->setObjectName("dimensionValue");
+  input->selectAll();
+  auto* advanced = new QCheckBox("Use expression", &dialog);
+  advanced->setObjectName("dimensionExpression");
+  advanced->setToolTip("Edit the raw parameter expression instead of replacing this dimension with a number");
+  auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+  layout->addWidget(label);
+  layout->addWidget(input);
+  layout->addWidget(advanced);
+  layout->addWidget(buttons);
+  connect(advanced, &QCheckBox::toggled, &dialog, [&](bool on) {
+    label->setText(on ? "Expression (mm):" : "Value (mm):");
+    input->setText(on ? expression : number);
+    input->selectAll();
+  });
+  connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+  connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+  if (dialog.exec() == QDialog::Accepted) setDimensionText(index, input->text(), advanced->isChecked());
 }
 
-bool SketchEditor::setDimensionText(int index, const QString& text) {
+bool SketchEditor::setDimensionText(int index, const QString& text, bool expressionMode) {
   if (index < 0 || index >= int(dimensions_.size()) || text.trimmed().isEmpty()) return false;
   const Dimension& dimension = dimensions_[size_t(index)];
   json next = feature_;
   json op = {{"op", "set"}, {"id", feature_.value("id", "")}};
   try {
-    const json entered = parseTyped(text.trimmed());
+    json entered;
+    if (expressionMode) {
+      entered = parseTyped(text.trimmed());
+    } else {
+      bool ok = false;
+      const double number = text.trimmed().toDouble(&ok);
+      if (!ok || !std::isfinite(number)) { notice_ = "Enter a number, or enable Use expression"; update(); return false; }
+      entered = number;
+    }
     const double evaluated = cad::evalValue(entered, build_ ? build_->params : cad::Params{}, "sketch dimension");
     if (evaluated <= 0) { notice_ = "Dimensions must be greater than zero"; update(); return false; }
     if (dimension.kind == Dimension::Kind::Field) {
