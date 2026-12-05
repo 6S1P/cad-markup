@@ -763,6 +763,11 @@ PropertyPanel::PropertyPanel(QWidget* parent) : QWidget(parent) {
   fix_ = new QPushButton("Apply suggestion", this);
   fix_->setVisible(false);
   connect(fix_, &QPushButton::clicked, this, [this]() { if (!fixOp_.is_null()) emit editOps(OpList(std::vector<json>{fixOp_}), "Apply suggestion"); });
+  repair_ = new QPushButton("Ask AI to fix", this);
+  repair_->setObjectName("repairFeature");
+  repair_->setToolTip("Preserve your requested values and ask AI to repair references or surrounding features");
+  repair_->hide();
+  connect(repair_, &QPushButton::clicked, this, [this]() { emit repairRequested(id_); });
   expressions_ = new QCheckBox("Expressions", this);
   expressions_->setObjectName("propertyExpressions");
   expressions_->setToolTip("Show and edit raw parameter expressions instead of evaluated numbers");
@@ -781,6 +786,7 @@ PropertyPanel::PropertyPanel(QWidget* parent) : QWidget(parent) {
   lay->addWidget(title_);
   lay->addWidget(error_);
   lay->addWidget(fix_);
+  lay->addWidget(repair_);
   lay->addWidget(expressions_);
   lay->addWidget(form_);
   lay->addStretch();
@@ -795,6 +801,7 @@ void PropertyPanel::clear() {
   title_->setText("Select a feature to edit it");
   error_->hide();
   fix_->hide();
+  repair_->hide();
   while (rows_->rowCount()) rows_->removeRow(0);
 }
 
@@ -812,6 +819,7 @@ void PropertyPanel::showFeature(const json& f, const cad::FeatureStatus* s, Buil
     if (!s->suggestion.empty()) text += "\n→ " + QString::fromStdString(s->suggestion);
     error_->setText(text);
     error_->show();
+    if (s->status == "error") repair_->show();
     if (s->fix.is_object() && s->fix.contains("path")) {
       fixOp_ = {{"op", "set"}, {"id", id_.toStdString()}, {"path", s->fix["path"]}, {"value", s->fix["value"]}};
       fix_->setText("Apply suggestion: " + QString::fromStdString(s->fix["path"].get<std::string>()) + " = " + showValue(s->fix["value"]));

@@ -137,9 +137,10 @@ as a skill and in the MCP server later).
   suppress or unsuppress everything in it and its nested folders (one undo step). A folder is a
   feature's `"folder"` field: it never changes the build order. Claude uses folders too.
 - Tree: double-click to edit a feature, F2 to rename, drag to reorder (the engine refuses
-  impossible orders), right-click for edit / rename / suppress / roll back / delete. Properties:
-  edit any value (numbers or expressions like `w/2 + 3`). Errors show the engine's suggestion
-  with an *Apply* button.
+  impossible orders), right-click for edit / rename / suppress / roll back / delete. Numeric properties
+  show their evaluated number and edit the feature's local value. Turn on **Expressions** to see or edit
+  the underlying parameter formula. Errors show the engine's suggestion with an *Apply* button;
+  **Ask AI to fix** requests a repair that preserves the values you entered.
 - File: New / Open / Save / Save As / recent files, Export STEP. Autosave every 30 s;
   after a crash the app offers to recover.
 
@@ -147,18 +148,29 @@ as a skill and in the MCP server later).
 
 Double-click a feature in the tree, double-click one of its faces, or right-click it → **Edit
 feature**. The Properties area becomes a typed editor for the sketch, extrude, revolve, fillet,
-chamfer, shell, hole, pattern or mirror; unknown fields remain editable as generic rows. Number
-fields accept parameters and expressions and show their evaluated values. **Edit sketch** opens
-the referenced sketch in the same panel.
+chamfer, shell, hole, pattern or mirror; unknown fields remain editable as generic rows. Numeric fields
+show evaluated values by default. Editing one writes a local number without guessing which parameter
+to change; enable **Expressions** to work with the raw parameter or formula instead. For a sketch,
+**Edit feature** opens its dependent extrude/revolve and shows that rolled-back 3D result (or the sketch
+itself if no feature uses it).
 
-For a feature sketch, the evaluated sketch also appears directly on the model. Click a displayed
-width, height, diameter or line length to enter a value or expression. The toolbar draws rectangles,
-circles and construction/guide lines. Its relation tools add parallel, perpendicular, collinear,
-touch/tangent and equal relations: click the reference entity, then the entity to move. **Symmetry**
-takes a source, target, then guide line. Rectangle sides and straight path segments can be selected
-for line relations. Relations are saved in the sketch and applied on every rebuild; this is geometric
-relation editing, not a general-purpose constraint solver. Middle-drag still rotates and the wheel
-still zooms while the sketch overlay is active.
+**Edit sketch** is a separate 2D mode: the view is orthographic and normal to the sketch, with its origin
+and X/Y axes drawn. Rotation is locked; middle/right-drag pans and the wheel zooms. Leaving sketch mode
+restores the previous 3D camera. Click a displayed width, height, diameter or line length to edit its
+number; **Use expression** in that dialog exposes the raw formula only when wanted. The toolbar draws
+rectangles, circles and construction/guide lines. Its relation tools add parallel, perpendicular,
+collinear, touch/tangent and equal relations: click the reference entity, then the entity to move.
+**Symmetry** takes a source, target, then guide line. Rectangle sides and straight path segments can be
+selected for line relations. Relations are saved with stable sketch-entity IDs and applied on every
+rebuild; old index-based relations still open. This is geometric relation editing, not a general-purpose
+constraint solver.
+
+The tree's **Reference geometry** section contains permanent Origin, XY, XZ and YZ datums. Plane fields
+offer these stable IDs directly. Custom face/frame references remain available in Expressions mode.
+Stable IDs and geometric selectors avoid accidental rebinding, but a geometric change can still make a
+reference or feature impossible to resolve; the app keeps the requested value and shows the error rather
+than silently choosing different geometry. **Ask AI to fix** sends the exact feature JSON and error with
+instructions to repair dependencies, preserve intent, and explain any impossible geometry.
 
 Opening the editor temporarily rolls the model back to that feature, so later features are skipped
 and the tree shows the rollback line. Changes rebuild immediately as one preview. **✓ / Enter**
@@ -261,10 +273,13 @@ copy next to the one you use (its own settings and connection file), `CAD_MARKUP
 to `test/fake-claude.mjs` to stand in for Claude Code, and `CAD_MARKUP_DEMO_SEND` to a
 message to send it ("tool please" asks for a permission; add `CAD_MARKUP_DEMO_ALLOW=1` to
 click Allow). `CAD_MARKUP_LIBRARY` puts saved models in another folder. Add `--edit <featureId>`
-to open that feature's editor before the shot; `--edit-pick <zero-based-edge-index>` also toggles
-an edge and leaves the full preview visible. For example:
+to open its 3D feature editor, or `--edit-sketch <sketchId>` for the 2D sketch editor, before the shot;
+`--edit-pick <zero-based-edge-index>` also toggles an edge and leaves the full preview visible. For example:
 `cadmarkup app/tests/edit_feature.cad.json --shot out.png --edit top_fillet --edit-pick 3 --light`.
 With a sketch open, `CAD_MARKUP_DEMO_SKETCH=dimension` changes its first displayed dimension to 70;
-`expression` saves an expression, `invalid` checks rejection of a negative dimension, and `relation`
-adds a tangent relation between the second and third entities.
-The screenshot report includes the active overlay, dimension/relation counts and edited sketch JSON.
+`expression` saves an expression through advanced mode, `invalid` checks rejection of a negative dimension,
+and `relation` adds a tangent relation between the second and third entities. `CAD_MARKUP_DEMO_NUMERIC=1`
+checks numeric/advanced feature fields, `CAD_MARKUP_DEMO_MODE_SWITCH=roundtrip` switches between a sketch
+and its dependent feature, and `CAD_MARKUP_DEMO_REPAIR=1` sends an intent-preserving repair request.
+The screenshot report includes the active mode/camera, datum references, dimension/relation counts and
+edited feature JSON.

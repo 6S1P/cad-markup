@@ -209,6 +209,7 @@ void MainWindow::buildUi() {
   auto edits = [this](const OpList& ops, const QString& label) { edit(ops.ops, label); };
   connect(tree_, &FeatureTree::editOps, this, edits);
   connect(props_, &PropertyPanel::editOps, this, edits);
+  connect(props_, &PropertyPanel::repairRequested, this, &MainWindow::askAiToRepair);
   connect(editPanel_, &EditFeaturePanel::editOps, this, [this](const OpList& ops, const QString&) {
     if (!editId_.isEmpty()) edit(ops.ops, "Edit " + ownerLabel(editId_), editGroup_);
   });
@@ -217,6 +218,7 @@ void MainWindow::buildUi() {
   });
   connect(editPanel_, &EditFeaturePanel::accepted, this, &MainWindow::acceptEdit);
   connect(editPanel_, &EditFeaturePanel::cancelled, this, &MainWindow::cancelEdit);
+  connect(editPanel_, &EditFeaturePanel::repairRequested, this, &MainWindow::askAiToRepair);
   connect(editPanel_, &EditFeaturePanel::editSketchRequested, this, [this](const QString& id) { openSketchEditor(id); });
   connect(editPanel_, &EditFeaturePanel::pickDisplayRequested, this, &MainWindow::setEditPickDisplay);
   connect(editPanel_, &EditFeaturePanel::removePickRequested, this, [this](int row) {
@@ -890,6 +892,32 @@ void MainWindow::showProperties(const QString& id) {
     }
   }
   props_->clear();
+}
+
+void MainWindow::askAiToRepair(const QString& id) {
+  if (id.isEmpty()) return;
+  json feature;
+  for (const auto& f : model_->doc().value("features", json::array()))
+    if (f.value("id", "") == id.toStdString()) { feature = f; break; }
+  if (feature.is_null()) return;
+  QString error;
+  if (BuildPtr build = model_->last()) {
+    if (const cad::FeatureStatus* status = build->status(id.toStdString())) {
+      error = QString::fromStdString(!status->message.empty() ? status->message : status->warning);
+      if (!status->suggestion.empty()) error += "\nEngine suggestion: " + QString::fromStdString(status->suggestion);
+    }
+    if (error.isEmpty() && !build->error.isEmpty()) error = build->error;
+  }
+  if (error.isEmpty()) error = "The current preview does not build the user's intended geometry.";
+  const QString prompt = QString(
+      "Repair %1 while preserving my design intent. My requested feature JSON is:\n%2\n\nCurrent build error:\n%3\n\n"
+      "Keep every user-entered value unchanged unless the requested geometry is impossible. Fix surrounding dependencies and broken references "
+      "instead of reverting my change. Preserve permanent feature/entity IDs, global datum planes, and geometric selectors; never silently rebind "
+      "a reference to unrelated geometry. Explain each repair. If the geometry is impossible, explain why and propose alternatives before changing "
+      "any requested value.")
+      .arg(ownerLabel(id), QString::fromStdString(feature.dump(2)), error);
+  chat_->sendText(prompt);
+  noteStatus("Asked AI to repair " + ownerLabel(id));
 }
 
 void MainWindow::beginEditSession() {
@@ -1603,6 +1631,15 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
           radius->setText("2.5");
           editPanel_->flush();
         }
+      }
+    }
+    if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_REPAIR") && !editId_.isEmpty()) {
+      auto* radius = editPanel_->findChild<QLineEdit*>("edit:r");
+      if (radius) {
+        radius->setText("-1");
+        editPanel_->flush();
+        askAiToRepair(editId_);
+        wait = 5000;
       }
     }
     if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_SEND")) {

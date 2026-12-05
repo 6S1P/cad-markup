@@ -311,6 +311,33 @@ int main(int argc, char** argv) {
     check(rep["numericSaved"].isDouble() && rep["numericSaved"].toDouble() == 2.5,
           "feature numeric: a normal edit writes the local numeric value");
   }
+  // Ask AI to fix sends the preserved feature value and repair policy through the real chat path.
+  {
+    QString base = tmp.filePath("feature-repair");
+    QString log = tmp.filePath("feature-repair-claude.log");
+    QProcess p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-feature-repair"));
+    env.insert("CAD_MARKUP_CLAUDE", QDir(examples.filePath("../../test")).absoluteFilePath("fake-claude.mjs"));
+    env.insert("FAKE_CLAUDE_LOG", log);
+    env.insert("CAD_MARKUP_DEMO_REPAIR", "1");
+    env.remove("CAD_MARKUP_DEMO_SEND");
+    p.setProcessEnvironment(env);
+    QString fixture = QDir(examples.filePath("../../app/tests")).absoluteFilePath("edit_feature.cad.json");
+    p.start(exe, {fixture, "--shot", base + ".png", "--edit", "top_fillet", "--light"});
+    bool done = p.waitForFinished(90000);
+    if (!done) p.kill();
+    check(done && p.exitCode() == 0, "feature repair: app ran and quit");
+    QFile rf(base + "-report.json");
+    QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+    check(rep["editedSketch"].toObject()["r"].toDouble() == -1,
+          "feature repair: requesting help does not revert the user's value");
+    QFile lf(log);
+    QString args = lf.open(QIODevice::ReadOnly) ? QString::fromUtf8(lf.readAll()) : QString();
+    check(args.contains("preserving my design intent") && args.contains("top_fillet") && args.contains("-1") &&
+              args.contains("never silently rebind"),
+          "feature repair: AI receives the feature, value, error and intent-preserving instructions");
+  }
   // On-model sketch dimensions and relations edit the normal document in the active edit group.
   for (const QString& action : {QString("dimension"), QString("expression"), QString("invalid"), QString("relation")}) {
     QString base = tmp.filePath("sketch-" + action);

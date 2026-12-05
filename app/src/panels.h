@@ -78,6 +78,7 @@ public:
 
 signals:
   void editOps(const OpList& ops, const QString& label);
+  void repairRequested(const QString& id);
 
 private:
   void addRows(const cad::json& node, const QString& path, int depth);
@@ -90,6 +91,7 @@ private:
   QLabel* title_;
   QLabel* error_;
   QPushButton* fix_;
+  QPushButton* repair_;
   QWidget* form_;
   QFormLayout* rows_;
   cad::json fixOp_;

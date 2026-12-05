@@ -120,6 +120,7 @@ private:
   void updateStage(bool toModel = false);
   void updateUndo();
   void showProperties(const QString& id);
+  void askAiToRepair(const QString& id);
   void beginEditSession();
   void showEditTarget(const cad::json& feature, bool sketch, int pick = -1);
   void acceptEdit();

@@ -34,6 +34,7 @@ signals:
   void accepted();
   void cancelled();
   void editSketchRequested(const QString& id);
+  void repairRequested(const QString& id);
   void removePickRequested(int index);
   void hoverPickRequested(int index);
   void pickDisplayRequested(bool on);
@@ -61,6 +62,7 @@ private:
   QCheckBox* expressions_;
   QLabel* error_;
   QPushButton* fix_;
+  QPushButton* repair_;
   QWidget* form_;
   QFormLayout* rows_;
   QLabel* selectionRule_ = nullptr;

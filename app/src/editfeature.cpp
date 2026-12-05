@@ -96,8 +96,14 @@ EditFeaturePanel::EditFeaturePanel(QWidget* parent) : QWidget(parent) {
   error_->hide();
   fix_ = new QPushButton(this);
   fix_->hide();
+  repair_ = new QPushButton("Ask AI to fix", this);
+  repair_->setObjectName("repairFeature");
+  repair_->setToolTip("Preserve your requested values and ask AI to repair references or surrounding features");
+  repair_->hide();
   lay->addWidget(error_);
   lay->addWidget(fix_);
+  lay->addWidget(repair_);
+  connect(repair_, &QPushButton::clicked, this, [this]() { emit repairRequested(id_); });
   connect(fix_, &QPushButton::clicked, this, [this]() {
     if (fixOp_.is_null()) return;
     const QString path = QString::fromStdString(fixOp_.value("path", ""));
@@ -181,6 +187,7 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
   title_->setText(QString("Edit %1 #%2").arg(pretty(type_)).arg(number));
   error_->hide();
   fix_->hide();
+  repair_->hide();
   fixOp_ = json();
   hasStatus_ = false;
   consumed_ = {"id", "type", "name", "suppressed"};
@@ -315,7 +322,7 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
   } else if (type_ == "sketch") {
     consumed_ << "plane" << "entities" << "relations";
     addPlaneField("plane", "Plane");
-    auto* note = new QLabel("Draw and edit geometry directly on the model. Click a dimension to change its value or expression; use the view's relation tools for parallel, perpendicular, collinear, tangent, equal and symmetric geometry.", form_);
+    auto* note = new QLabel("The 2D view is normal to the sketch. Click a dimension to enter a number, or enable Use expression in its dialog. Relation tools: parallel, perpendicular, collinear, tangent, equal and symmetry.", form_);
     note->setWordWrap(true);
     note->setObjectName("panelHint");
     rows_->addRow(note);
@@ -333,12 +340,14 @@ void EditFeaturePanel::setStatus(const cad::FeatureStatus* status) {
   if (status) status_ = *status;
   error_->hide();
   fix_->hide();
+  repair_->hide();
   fixOp_ = json();
   if (!status || (status->message.empty() && status->warning.empty())) return;
   QString text = QString::fromStdString(status->message.empty() ? "⚠ " + status->warning : status->message);
   if (!status->suggestion.empty()) text += "\n→ " + QString::fromStdString(status->suggestion);
   error_->setText(text);
   error_->show();
+  if (status->status == "error") repair_->show();
   if (status->fix.is_object() && status->fix.contains("path") && status->fix.contains("value")) {
     fixOp_ = {{"op", "set"}, {"id", id_.toStdString()}, {"path", status->fix["path"]}, {"value", status->fix["value"]}};
     const json& v = status->fix["value"];

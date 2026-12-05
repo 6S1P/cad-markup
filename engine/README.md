@@ -163,9 +163,11 @@ inside another is a hole, a loop inside that hole is solid again.
 | `path` | `start: [x,y]`, `segments: [{"line": [x,y]}, {"arc": {"through": [x,y], "to": [x,y]}}]`, must end at `start` |
 | `line` | `a: [x,y]`, `b: [x,y]`; construction/guide geometry, not a profile loop |
 
-Any entity can also have `"construction": true` to keep it out of the solid profile. A sketch's
-optional `"relations"` array stores geometric constraints as `{"type", "a", "b"}`. References
-are entity indices or `{"entity": index, "segment": index}`; segments select rectangle sides
+Any entity can also have `"construction": true` to keep it out of the solid profile. Entities may
+have permanent short string IDs such as `"id": "e1"`. A sketch's optional `"relations"` array stores
+geometric constraints as `{"type", "a", "b"}`. New references use `{"entity": "e1"}` or
+`{"entity": "e1", "segment": 0}` so reordering entities does not change their meaning; legacy entity
+indices and `{"entity": index, "segment": index}` remain readable. Segments select rectangle sides
 (0–3) or straight path segments. Supported types are `parallel`, `perpendicular`, `collinear`,
 `touch`/`tangent`, `equal`, and `symmetric` (which also has a line in `"guide"`). The second
 entity moves to satisfy the relation against the first; circles can be tangent or equal, and
