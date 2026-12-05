@@ -252,7 +252,7 @@ QString SketchEditor::hint() const {
   if (tool_ == "symmetric") return "Select source, target, then guide line";
   if (tool_ == "parallel" || tool_ == "perpendicular" || tool_ == "collinear" || tool_ == "tangent" || tool_ == "equal")
     return "Select the reference, then the entity to change";
-  return "Click a dimension to change it · select geometry for relations · middle-drag rotates · wheel zooms";
+  return "Click a dimension to change it · select geometry for relations · middle/right-drag pans · wheel zooms";
 }
 
 void SketchEditor::drawDimension(QPainter& painter, QPointF anchor, const QString& text, Dimension dimension) {

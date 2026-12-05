@@ -80,6 +80,7 @@ public:
   void showModel() { updateStage(true); }  // leaves a sheet for the 3D view
   bool selectFeatureNumber(int n);
   void openEditFeature(const QString& id, int pick = -1);
+  void openSketchEditor(const QString& id);
   void partAction(const QString& id, const QString& action);  // assembly parts (see FeatureTree::partAction)         // the #n in the tree
 
 protected:
@@ -119,6 +120,8 @@ private:
   void updateStage(bool toModel = false);
   void updateUndo();
   void showProperties(const QString& id);
+  void beginEditSession();
+  void showEditTarget(const cad::json& feature, bool sketch, int pick = -1);
   void acceptEdit();
   void cancelEdit();
   void finishEditUi();
@@ -193,6 +196,7 @@ private:
   bool updating_ = false;         // quitting for an update: no save prompt, keep the autosave
 
   QString editId_, editGroup_, editToolBefore_;
+  QString editMode_ = "feature";
   cad::json editDocBefore_;
   QByteArray editLeftState_;
   size_t editHistoryStart_ = 0;

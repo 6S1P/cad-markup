@@ -321,14 +321,15 @@ int main(int argc, char** argv) {
     env.remove("CAD_MARKUP_DEMO_SEND");
     p.setProcessEnvironment(env);
     QString fixture = QDir(examples.filePath("../../app/tests")).absoluteFilePath("sketch_editor.cad.json");
-    p.start(exe, {fixture, "--shot", base + ".png", "--edit", "detail_sketch", "--light"});
+    p.start(exe, {fixture, "--shot", base + ".png", "--edit-sketch", "detail_sketch", "--light"});
     bool done = p.waitForFinished(90000);
     if (!done) p.kill();
     check(done && p.exitCode() == 0, "sketch " + action + ": app ran and quit");
     QFile rf(base + "-report.json");
     QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
-    check(rep["sketchEditorActive"].toBool() && rep["sketchDimensions"].toInt() == 4,
-          "sketch " + action + ": geometry and all four dimensions are active on the model");
+    check(rep["sketchEditorActive"].toBool() && rep["sketchDimensions"].toInt() == 4 &&
+              rep["editMode"].toString() == "sketch" && rep["sketchOrthographic"].toBool(),
+          "sketch " + action + ": geometry and dimensions are active in the orthographic 2D editor");
     QJsonArray datums = rep["datumReferences"].toArray();
     check(datums.size() == 4 && datums[0].toString() == "origin" && datums[1].toString() == "XY" &&
               datums[2].toString() == "XZ" && datums[3].toString() == "YZ",
@@ -356,6 +357,31 @@ int main(int argc, char** argv) {
     }
     QImage offscreen(base + ".png"), real(base + "-screen.png");
     check(!offscreen.isNull() && !real.isNull(), "sketch " + action + ": both view captures are written");
+  }
+  // Edit Feature opens a sketch's dependent solid; Edit Sketch returns to the same 2D session.
+  {
+    QString base = tmp.filePath("edit-modes");
+    QProcess p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-edit-modes"));
+    env.insert("CAD_MARKUP_DEMO_MODE_SWITCH", "roundtrip");
+    env.remove("CAD_MARKUP_DEMO_SEND");
+    p.setProcessEnvironment(env);
+    QString fixture = QDir(examples.filePath("../../app/tests")).absoluteFilePath("edit_feature.cad.json");
+    p.start(exe, {fixture, "--shot", base + ".png", "--edit-sketch", "base_sketch", "--light"});
+    bool done = p.waitForFinished(90000);
+    if (!done) p.kill();
+    check(done && p.exitCode() == 0, "edit modes: app ran and quit");
+    QFile rf(base + "-report.json");
+    QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+    QJsonObject checks = rep["editChecks"].toObject();
+    check(checks["featureId"].toString() == "base" && checks["featureMode"].toString() == "feature" &&
+              !checks["featureOverlay"].toBool(),
+          "edit modes: Edit Feature shows the dependent extrude's rolled-back 3D body");
+    check(checks["sketchId"].toString() == "base_sketch" && checks["sketchMode"].toString() == "sketch" &&
+              rep["editMode"].toString() == "sketch" && rep["editRollback"].toString() == "base_sketch" &&
+              rep["sketchOrthographic"].toBool(),
+          "edit modes: Edit Sketch returns to the same sketch in a locked orthographic view");
   }
   // Alt+double-click retains the assembly whole-body selection while plain double-click edits.
   {

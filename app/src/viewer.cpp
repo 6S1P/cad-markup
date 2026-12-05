@@ -269,7 +269,7 @@ void Viewer::mouseReleaseEvent(QMouseEvent* e) {
   if (ReleaseMouseButton(pos(e->position()), buttons(e->button()), flags(e->modifiers()), false)) update();
   if (e->button() == Qt::RightButton && rightDown_) {
     rightDown_ = false;
-    if (QLineF(rightFrom_, e->position()).length() < 5) emit partMenuRequested(partAt(e->position()), e->globalPosition().toPoint());
+    if (!sketchMode_ && QLineF(rightFrom_, e->position()).length() < 5) emit partMenuRequested(partAt(e->position()), e->globalPosition().toPoint());
   }
 }
 
@@ -520,6 +520,7 @@ void Viewer::restylePartStates(bool onlyChanged, const QSet<QString>& affectedPa
 
 void Viewer::setView(const QString& name) {
   if (view_.IsNull()) return;
+  if (sketchMode_) { fit(); return; }
   if (name == "normal") {
     for (const Pick& p : picks_) {
       if (p.kind != "face" || p.index < 0) continue;
@@ -547,6 +548,53 @@ void Viewer::fit() {
   view_->FitAll(0.08, false);
   view_->Invalidate();
   update();
+}
+
+void Viewer::beginSketch(const cad::Frame& frame) {
+  init();
+  if (sketchMode_) {
+    view_->SetProj(frame.normal.x, frame.normal.y, frame.normal.z);
+    view_->SetUp(frame.ydir.x, frame.ydir.y, frame.ydir.z);
+    view_->Invalidate();
+    update();
+    return;
+  }
+  cameraBeforeSketch_ = new Graphic3d_Camera(view_->Camera());
+  sketchMode_ = true;
+  Handle(Graphic3d_Camera) camera = new Graphic3d_Camera(view_->Camera());
+  view_->SetCamera(camera);
+  camera->SetProjectionType(Graphic3d_Camera::Projection_Orthographic);
+  camera->SetCenter(gp_Pnt(frame.origin.x, frame.origin.y, frame.origin.z));
+  view_->SetProj(frame.normal.x, frame.normal.y, frame.normal.z);
+  view_->SetUp(frame.ydir.x, frame.ydir.y, frame.ydir.z);
+  myMouseGestureMap.Clear();
+  myMouseGestureMap.Bind(Aspect_VKeyMouse_MiddleButton, AIS_MouseGesture_Pan);
+  myMouseGestureMap.Bind(Aspect_VKeyMouse_MiddleButton | Aspect_VKeyFlags_CTRL, AIS_MouseGesture_Pan);
+  myMouseGestureMap.Bind(Aspect_VKeyMouse_RightButton, AIS_MouseGesture_Pan);
+  if (hasBodyPresentation()) fit();
+  else {
+    camera->SetScale(100);
+    view_->Invalidate();
+    update();
+  }
+  emit hintChanged(hint());
+}
+
+void Viewer::endSketch() {
+  if (!sketchMode_) return;
+  sketchMode_ = false;
+  if (!view_.IsNull() && !cameraBeforeSketch_.IsNull()) view_->SetCamera(cameraBeforeSketch_);
+  cameraBeforeSketch_.Nullify();
+  myMouseGestureMap.Clear();
+  myMouseGestureMap.Bind(Aspect_VKeyMouse_MiddleButton, AIS_MouseGesture_RotateOrbit);
+  myMouseGestureMap.Bind(Aspect_VKeyMouse_MiddleButton | Aspect_VKeyFlags_CTRL, AIS_MouseGesture_Pan);
+  myMouseGestureMap.Bind(Aspect_VKeyMouse_RightButton, AIS_MouseGesture_Pan);
+  if (!view_.IsNull()) { view_->Invalidate(); update(); }
+  emit hintChanged(hint());
+}
+
+bool Viewer::sketchOrthographic() const {
+  return sketchMode_ && !view_.IsNull() && view_->Camera()->IsOrthographic();
 }
 
 void Viewer::setXray(bool on) { xray_ = on; restyle(); }

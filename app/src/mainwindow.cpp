@@ -217,7 +217,7 @@ void MainWindow::buildUi() {
   });
   connect(editPanel_, &EditFeaturePanel::accepted, this, &MainWindow::acceptEdit);
   connect(editPanel_, &EditFeaturePanel::cancelled, this, &MainWindow::cancelEdit);
-  connect(editPanel_, &EditFeaturePanel::editSketchRequested, this, [this](const QString& id) { openEditFeature(id); });
+  connect(editPanel_, &EditFeaturePanel::editSketchRequested, this, [this](const QString& id) { openSketchEditor(id); });
   connect(editPanel_, &EditFeaturePanel::pickDisplayRequested, this, &MainWindow::setEditPickDisplay);
   connect(editPanel_, &EditFeaturePanel::removePickRequested, this, [this](int row) {
     if (row >= 0 && row < editSelectionIds_.size()) toggleEditPick(editSelectionIds_[row]);
@@ -246,6 +246,7 @@ void MainWindow::buildUi() {
   });
   connect(tree_, &FeatureTree::openSheet, this, &MainWindow::openSheet);
   connect(tree_, &FeatureTree::editFeatureRequested, this, [this](const QString& id) { openEditFeature(id); });
+  connect(tree_, &FeatureTree::editSketchRequested, this, [this](const QString& id) { openSketchEditor(id); });
   connect(tree_, &FeatureTree::partAction, this, &MainWindow::partAction);
   connect(tree_, &FeatureTree::newSheet, this, &MainWindow::newSheet);
   connect(tree_, &FeatureTree::removeSheet, this, [this](const QString& id) {
@@ -848,9 +849,13 @@ void MainWindow::onRebuilt(BuildPtr r) {
   tree_->refresh(model_->doc(), r, aiChanged_);
   params_->refresh(model_->doc(), r);
   if (!editId_.isEmpty()) {
-    if (sketchEditor_->isVisible())
+    if (editMode_ == "sketch")
       for (const auto& f : model_->doc().value("features", json::array()))
-        if (f.value("id", "") == editId_.toStdString()) { sketchEditor_->setSketch(f, r); break; }
+        if (f.value("id", "") == editId_.toStdString()) {
+          sketchEditor_->setSketch(f, r);
+          viewer_->beginSketch(sketchEditor_->frame());
+          break;
+        }
     editPanel_->setBuild(r);
     editPanel_->setStatus(r->status(editId_.toStdString()));
     refreshEditSelection(r);
@@ -887,29 +892,8 @@ void MainWindow::showProperties(const QString& id) {
   props_->clear();
 }
 
-void MainWindow::openEditFeature(const QString& id, int pick) {
-  if (id.isEmpty()) return;
-  json feature;
-  for (const auto& f : model_->doc().value("features", json::array()))
-    if (f.value("id", "") == id.toStdString()) { feature = f; break; }
-  if (feature.is_null()) { noteStatus("That feature no longer exists"); return; }
-  if (!editId_.isEmpty() && editId_ != id) {
-    QMessageBox box(QMessageBox::Question, "Edit another feature",
-                    "Keep the current feature edit, discard it, or stay here?", QMessageBox::NoButton, this);
-    QPushButton* apply = box.addButton("Apply", QMessageBox::AcceptRole);
-    box.addButton("Discard", QMessageBox::DestructiveRole);
-    box.addButton(QMessageBox::Cancel);
-    box.exec();
-    if (box.clickedButton() == apply) acceptEdit();
-    else if (box.buttonRole(box.clickedButton()) == QMessageBox::DestructiveRole) cancelEdit();
-    else return;
-  }
-  if (!editId_.isEmpty()) {
-    if (pick >= 0) toggleEditPick(pick);
-    return;
-  }
-  editId_ = id;
-  editGroup_ = QString("edit:%1:%2").arg(id).arg(++editCounter_);
+void MainWindow::beginEditSession() {
+  editGroup_ = QString("edit:%1:%2").arg(editId_).arg(++editCounter_);
   editHistoryStart_ = model_->history().size();
   editDocBefore_ = model_->doc();
   editDirtyBefore_ = model_->dirty();
@@ -918,6 +902,10 @@ void MainWindow::openEditFeature(const QString& id, int pick) {
   editToolBefore_ = viewer_->tool();
   editLeftState_ = leftSplit_->saveState();
   leftSplit_->setSizes({170, 530});
+}
+
+void MainWindow::showEditTarget(const json& feature, bool sketch, int pick) {
+  editMode_ = sketch ? "sketch" : "feature";
   pendingEditPick_ = pick;
   editFullAfterPick_ = pick >= 0;
   editPrePick_ = true;
@@ -926,21 +914,108 @@ void MainWindow::openEditFeature(const QString& id, int pick) {
   editPreShape_.reset();
   editPreDisplayId_.clear();
   closingEdit_ = false;
-  edit({{{"op", "rollback"}, {"id", id.toStdString()}}}, "Edit " + ownerLabel(id), editGroup_);
-  if (feature.value("type", "") == "sketch") sketchEditor_->setSketch(feature, model_->last());
-  else sketchEditor_->clear();
+  edit({{{"op", "rollback"}, {"id", editId_.toStdString()}}}, "Edit " + ownerLabel(editId_), editGroup_);
+  if (sketch) {
+    sketchEditor_->setSketch(feature, model_->last());
+    viewer_->beginSketch(sketchEditor_->frame());
+  } else {
+    sketchEditor_->clear();
+    viewer_->endSketch();
+  }
   editPanel_->showFeature(feature, model_->doc(), model_->last());
-  editPanel_->setStatus(model_->last() ? model_->last()->status(id.toStdString()) : nullptr);
+  editPanel_->setStatus(model_->last() ? model_->last()->status(editId_.toStdString()) : nullptr);
   propertyStack_->setCurrentWidget(editPanel_);
   detailsAct_->setChecked(true);
   details_->setCurrentWidget(propertyStack_);
-  tree_->selectIds({id});
+  tree_->selectIds({editId_});
   setTool("select");
   viewer_->setPickMode(editPanel_->pickKind());
   if (editPanel_->pickKind() == "edge") edgesAct_->setChecked(true);
   updateStage(true);
   if (model_->last() && model_->last()->version == model_->version()) refreshEditSelection(model_->last());
   else model_->built().then(this, [this](BuildPtr b) { if (!editId_.isEmpty()) refreshEditSelection(b); });
+}
+
+void MainWindow::openEditFeature(const QString& requestedId, int pick) {
+  if (requestedId.isEmpty()) return;
+  QString id = requestedId;
+  json feature;
+  for (const auto& f : model_->doc().value("features", json::array()))
+    if (f.value("id", "") == id.toStdString()) { feature = f; break; }
+  if (feature.is_null()) { noteStatus("That feature no longer exists"); return; }
+  if (feature.value("type", "") == "sketch") {
+    for (const auto& f : model_->doc().value("features", json::array())) {
+      const std::string type = f.value("type", "");
+      if ((type == "extrude" || type == "revolve") && f.value("sketch", "") == id.toStdString()) {
+        id = QString::fromStdString(f.value("id", ""));
+        feature = f;
+        break;
+      }
+    }
+    if (feature.value("type", "") == "sketch") { openSketchEditor(id); return; }
+  }
+  if (!editId_.isEmpty() && editId_ != id) {
+    const bool relatedSketch = editMode_ == "sketch" && feature.value("sketch", "") == editId_.toStdString();
+    if (!relatedSketch) {
+      QMessageBox box(QMessageBox::Question, "Edit another feature",
+                      "Keep the current feature edit, discard it, or stay here?", QMessageBox::NoButton, this);
+      QPushButton* apply = box.addButton("Apply", QMessageBox::AcceptRole);
+      box.addButton("Discard", QMessageBox::DestructiveRole);
+      box.addButton(QMessageBox::Cancel);
+      box.exec();
+      if (box.clickedButton() == apply) acceptEdit();
+      else if (box.buttonRole(box.clickedButton()) == QMessageBox::DestructiveRole) cancelEdit();
+      else return;
+    }
+  }
+  if (!editId_.isEmpty()) {
+    if (editId_ == id && editMode_ == "feature") {
+      if (pick >= 0) toggleEditPick(pick);
+      return;
+    }
+    editPanel_->flush();
+    editId_ = id;
+    showEditTarget(feature, false, pick);
+    return;
+  }
+  editId_ = id;
+  beginEditSession();
+  showEditTarget(feature, false, pick);
+}
+
+void MainWindow::openSketchEditor(const QString& id) {
+  if (id.isEmpty()) return;
+  json feature;
+  for (const auto& f : model_->doc().value("features", json::array()))
+    if (f.value("id", "") == id.toStdString() && f.value("type", "") == "sketch") { feature = f; break; }
+  if (feature.is_null()) { noteStatus("That sketch no longer exists"); return; }
+  if (!editId_.isEmpty() && (editId_ != id || editMode_ != "sketch")) {
+    bool relatedFeature = false;
+    if (editMode_ == "feature")
+      for (const auto& f : model_->doc().value("features", json::array()))
+        if (f.value("id", "") == editId_.toStdString()) { relatedFeature = f.value("sketch", "") == id.toStdString(); break; }
+    if (!relatedFeature) {
+      QMessageBox box(QMessageBox::Question, "Edit another feature",
+                      "Keep the current feature edit, discard it, or stay here?", QMessageBox::NoButton, this);
+      QPushButton* apply = box.addButton("Apply", QMessageBox::AcceptRole);
+      box.addButton("Discard", QMessageBox::DestructiveRole);
+      box.addButton(QMessageBox::Cancel);
+      box.exec();
+      if (box.clickedButton() == apply) acceptEdit();
+      else if (box.buttonRole(box.clickedButton()) == QMessageBox::DestructiveRole) cancelEdit();
+      else return;
+    }
+  }
+  if (!editId_.isEmpty()) {
+    if (editId_ == id && editMode_ == "sketch") return;
+    editPanel_->flush();
+    editId_ = id;
+    showEditTarget(feature, true);
+    return;
+  }
+  editId_ = id;
+  beginEditSession();
+  showEditTarget(feature, true);
 }
 
 void MainWindow::acceptEdit() {
@@ -967,10 +1042,12 @@ void MainWindow::finishEditUi() {
   closingEdit_ = true;
   editId_.clear();
   editGroup_.clear();
+  editMode_ = "feature";
   editSelectionIds_.clear();
   pendingEditPick_ = -1;
   editSelectionBusy_ = false;
   sketchEditor_->clear();
+  viewer_->endSketch();
   viewer_->setPickMode({});
   edgesAct_->setChecked(editEdgesBefore_);
   propertyStack_->setCurrentWidget(props_);
@@ -1603,6 +1680,17 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
           QApplication::sendEvent(viewer_, &e);
         }
       }
+      const QString modeSwitch = qEnvironmentVariable("CAD_MARKUP_DEMO_MODE_SWITCH");
+      if (modeSwitch == "roundtrip" && editMode_ == "sketch") {
+        const QString sketchId = editId_;
+        openEditFeature(sketchId);
+        editTestReport_["featureId"] = editId_.toStdString();
+        editTestReport_["featureMode"] = editMode_.toStdString();
+        editTestReport_["featureOverlay"] = sketchEditor_->isVisible();
+        openSketchEditor(sketchId);
+        editTestReport_["sketchId"] = editId_.toStdString();
+        editTestReport_["sketchMode"] = editMode_.toStdString();
+      }
       const QString sketchAction = qEnvironmentVariable("CAD_MARKUP_DEMO_SKETCH");
       if (sketchAction == "dimension") sketchEditor_->setDimensionText(0, "70");
       if (sketchAction == "expression") sketchEditor_->setDimensionText(0, "10 * 4 + 2", true);
@@ -1677,7 +1765,9 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       report["suppressedFeatures"] = suppressedFeatures;
       report["historySize"] = model_->history().size();
       report["editFeature"] = editId_.toStdString();
+      report["editMode"] = editMode_.toStdString();
       report["editRollback"] = model_->doc().value("rollback", "");
+      report["sketchOrthographic"] = viewer_->sketchOrthographic();
       report["sketchEditorActive"] = sketchEditor_->isVisible();
       report["sketchDimensions"] = sketchEditor_->dimensionCount();
       report["sketchRelations"] = sketchEditor_->relationCount();
@@ -1694,7 +1784,10 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
         }
       }
       if (!editPerfReport_.is_null()) report["editPerf"] = editPerfReport_;
-      if (!editTestReport_.is_null()) report["numericEdit"] = editTestReport_;
+      if (!editTestReport_.is_null()) {
+        report["editChecks"] = editTestReport_;
+        if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_NUMERIC")) report["numericEdit"] = editTestReport_;
+      }
       if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_NUMERIC"))
         for (const auto& f : model_->doc().value("features", json::array()))
           if (f.value("id", "") == editId_.toStdString()) report["numericSaved"] = f.value("r", json());

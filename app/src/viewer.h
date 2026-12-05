@@ -16,6 +16,7 @@
 #include <AIS_InteractiveContext.hxx>
 #include <AIS_ViewController.hxx>
 #include <Graphic3d_ClipPlane.hxx>
+#include <Graphic3d_Camera.hxx>
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <V3d_View.hxx>
@@ -45,6 +46,10 @@ public:
   QStringList showMeshes(const QList<MeshRef>& meshes);
   void setView(const QString& name);  // front back left right top bottom iso normal
   void fit();
+  void beginSketch(const cad::Frame& frame);
+  void endSketch();
+  bool sketchMode() const { return sketchMode_; }
+  bool sketchOrthographic() const;
   bool hitsModel(const QPointF& p) { Hit h; return surfaceAt(p, h); }  // is the model (or a mesh) under this point?
   void setXray(bool on);
   void setSection(bool on);
@@ -159,6 +164,8 @@ private:
 
   Handle(V3d_Viewer) viewer_;
   Handle(V3d_View) view_;
+  Handle(Graphic3d_Camera) cameraBeforeSketch_;
+  bool sketchMode_ = false;
   Handle(AIS_InteractiveContext) ctx_;
   Handle(AIS_ColoredShape) shape_;
   QHash<QString, Handle(AIS_ColoredShape)> partShapes_;

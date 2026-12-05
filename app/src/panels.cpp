@@ -705,7 +705,11 @@ void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
   }
   if (!id.isEmpty()) {
     std::string sid = id.toStdString();
-    if (it->data(0, KindRole).toString() == "feature") m.addAction("Edit feature", [this, id]() { emit editFeatureRequested(id); });
+    if (it->data(0, KindRole).toString() == "feature") {
+      m.addAction("Edit feature", [this, id]() { emit editFeatureRequested(id); });
+      if (it->data(0, TypeRole).toString() == "sketch")
+        m.addAction("Edit sketch", [this, id]() { emit editSketchRequested(id); });
+    }
     m.addAction("Rename", [this, it]() { editItem(it, 0); });
     bool suppressed = it->foreground(0).color() == palette().color(QPalette::Disabled, QPalette::Text) && it->icon(0).cacheKey();
     m.addAction("Suppress / unsuppress", [this, sid, suppressed]() {
