@@ -11,6 +11,7 @@
 #include <QWheelEvent>
 #include <algorithm>
 #include <cmath>
+#include <set>
 
 #include "sketchrelations.h"
 #include "theme.h"
@@ -58,6 +59,46 @@ QVector<QPointF> arcPoints(QPointF a, QPointF through, QPointF b) {
     out << c + QPointF(std::cos(angle), std::sin(angle)) * radius;
   }
   return out;
+}
+
+void ensureEntityIds(json& feature) {
+  std::set<std::string> used;
+  for (json& entity : feature["entities"]) {
+    const std::string id = entity.value("id", "");
+    if (!id.empty() && !used.count(id)) used.insert(id);
+    else entity.erase("id");
+  }
+  int next = 1;
+  for (json& entity : feature["entities"]) {
+    if (entity.contains("id")) continue;
+    while (used.count("e" + std::to_string(next))) ++next;
+    const std::string id = "e" + std::to_string(next++);
+    entity["id"] = id;
+    used.insert(id);
+  }
+}
+
+json stableRef(const json& feature, int entity, int segment) {
+  json out = {{"entity", feature["entities"][entity].value("id", "")}};
+  if (segment >= 0) out["segment"] = segment;
+  return out;
+}
+
+void upgradeRelationRefs(json& feature) {
+  json& relations = feature["relations"];
+  for (json& relation : relations) {
+    for (const char* key : {"a", "b", "guide"}) {
+      if (!relation.contains(key)) continue;
+      json& ref = relation[key];
+      int entity = -1, segment = -1;
+      if (ref.is_number_integer()) entity = ref.get<int>();
+      else if (ref.is_object() && ref.value("entity", json()).is_number_integer()) {
+        entity = ref["entity"].get<int>();
+        segment = ref.value("segment", -1);
+      }
+      if (entity >= 0 && entity < int(feature["entities"].size())) ref = stableRef(feature, entity, segment);
+    }
+  }
 }
 
 }  // namespace
@@ -500,6 +541,7 @@ void SketchEditor::addPoint(QPointF mm) {
   }
   json next = feature_;
   next["entities"].push_back(e);
+  ensureEntityIds(next);
   emitFeature(next, {{"op", "set"}, {"id", feature_.value("id", "")}, {"path", "entities"}, {"value", next["entities"]}}, "Sketch geometry");
   drawing_.clear();
   setTool("select");
@@ -573,15 +615,16 @@ bool SketchEditor::setDimensionText(int index, const QString& text) {
   return true;
 }
 
-json SketchEditor::relationRef(Ref ref) const {
-  if (ref.segment < 0) return ref.entity;
-  return {{"entity", ref.entity}, {"segment", ref.segment}};
+json SketchEditor::relationRef(const json& feature, Ref ref) const {
+  return stableRef(feature, ref.entity, ref.segment);
 }
 
 void SketchEditor::finishRelation() {
-  json relation = {{"type", tool_.toStdString()}, {"a", relationRef(picked_[0])}, {"b", relationRef(picked_[1])}};
-  if (tool_ == "symmetric") relation["guide"] = relationRef(picked_[2]);
   json next = feature_;
+  ensureEntityIds(next);
+  upgradeRelationRefs(next);
+  json relation = {{"type", tool_.toStdString()}, {"a", relationRef(next, picked_[0])}, {"b", relationRef(next, picked_[1])}};
+  if (tool_ == "symmetric") relation["guide"] = relationRef(next, picked_[2]);
   next["relations"].push_back(relation);
   json test = next["entities"];
   try {
@@ -592,8 +635,10 @@ void SketchEditor::finishRelation() {
     update();
     return;
   }
-  emitFeature(next, {{"op", "set"}, {"id", feature_.value("id", "")}, {"path", "relations"}, {"value", next["relations"]}},
-              "Add " + tool_ + " relation");
+  json ops = json::array({{{"op", "set"}, {"id", feature_.value("id", "")}, {"path", "relations"}, {"value", next["relations"]}}});
+  if (next["entities"] != feature_["entities"])
+    ops.insert(ops.begin(), {{"op", "set"}, {"id", feature_.value("id", "")}, {"path", "entities"}, {"value", next["entities"]}});
+  emitFeature(next, ops, "Add " + tool_ + " relation");
   setTool("select");
 }
 
@@ -612,6 +657,12 @@ bool SketchEditor::addRelation(const QString& type, int a, int b, int guide) {
 void SketchEditor::emitFeature(const json& next, const json& op, const QString& label) {
   feature_ = next;
   evaluate();
-  emit editOps(OpList(std::vector<json>{op}), label);
+  std::vector<json> ops;
+  if (op.is_array()) {
+    for (const json& item : op) ops.push_back(item);
+  } else {
+    ops.push_back(op);
+  }
+  emit editOps(OpList(std::move(ops)), label);
   update();
 }

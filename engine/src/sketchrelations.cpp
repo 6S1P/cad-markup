@@ -42,11 +42,26 @@ struct Ref {
   int segment = -1;
 };
 
-Ref ref(const json& value) {
-  if (value.is_number_integer()) return {value.get<int>(), -1};
-  if (!value.is_object() || !value.contains("entity") || !value["entity"].is_number_integer())
-    throw FeatureError("a sketch relation reference needs an entity index");
-  return {value["entity"].get<int>(), value.value("segment", -1)};
+Ref ref(const json& value, const json& entities) {
+  int entity = -1;
+  int segment = -1;
+  if (value.is_number_integer()) {
+    entity = value.get<int>();
+  } else if (value.is_object() && value.contains("entity")) {
+    segment = value.value("segment", -1);
+    if (value["entity"].is_number_integer()) {
+      entity = value["entity"].get<int>();
+    } else if (value["entity"].is_string()) {
+      const std::string id = value["entity"].get<std::string>();
+      for (size_t i = 0; i < entities.size(); ++i)
+        if (entities[i].value("id", "") == id) { entity = int(i); break; }
+    } else {
+      throw FeatureError("a sketch relation reference needs a stable entity id");
+    }
+  } else {
+    throw FeatureError("a sketch relation reference needs a stable entity id");
+  }
+  return {entity, segment};
 }
 
 struct Line {
@@ -184,11 +199,11 @@ void mirrorEntity(json& target, const json& source, P a, P b, const Params& para
 
 void applyOne(json& entities, const json& relation, const Params& params) {
   const std::string type = relation.value("type", "");
-  const Ref ar = ref(relation.at("a")), br = ref(relation.at("b"));
+  const Ref ar = ref(relation.at("a"), entities), br = ref(relation.at("b"), entities);
   if (ar.entity < 0 || size_t(ar.entity) >= entities.size() || br.entity < 0 || size_t(br.entity) >= entities.size())
     throw FeatureError("a sketch relation refers to a missing entity");
   if (type == "symmetric") {
-    auto guide = line(entities, ref(relation.at("guide")), params);
+    auto guide = line(entities, ref(relation.at("guide"), entities), params);
     if (!guide) throw FeatureError("symmetry needs a guide line");
     mirrorEntity(entities[size_t(br.entity)], entities[size_t(ar.entity)], guide->a, guide->b, params);
     return;

@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <memory>
 
 #include "engine.h"
@@ -71,6 +72,26 @@ TEST_CASE("sketch relations: symmetry about a guide line") {
   applySketchRelations(entities, json::array({{{"type", "symmetric"}, {"a", 0}, {"b", 1}, {"guide", 2}}}), {});
   near(entities[1]["center"], -10, 5);
   CHECK(entities[1]["r"].get<double>() == doctest::Approx(2));
+}
+
+TEST_CASE("sketch relations: stable entity ids survive reordering") {
+  json entities = lines();
+  entities[0]["id"] = "horizontal";
+  entities[1]["id"] = "upright";
+  const json relation = json::array({{{"type", "parallel"},
+                                      {"a", {{"entity", "horizontal"}}},
+                                      {"b", {{"entity", "upright"}}}}});
+  std::swap(entities[0], entities[1]);
+  applySketchRelations(entities, relation, {});
+  REQUIRE(entities[0]["id"] == "upright");
+  near(entities[0]["a"], -2.5, 7.5);
+  near(entities[0]["b"], 2.5, 7.5);
+}
+
+TEST_CASE("sketch relations: unresolved stable entity ids are errors") {
+  json entities = lines();
+  const json relation = json::array({{{"type", "parallel"}, {"a", 0}, {"b", {{"entity", "deleted"}}}}});
+  CHECK_THROWS_WITH(applySketchRelations(entities, relation, {}), "a sketch relation refers to a missing entity");
 }
 
 TEST_CASE("sketch relations: symmetry rejects missing entities") {

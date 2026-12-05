@@ -319,8 +319,9 @@ int main(int argc, char** argv) {
     else {
       QJsonArray relations = sketch["relations"].toArray();
       check(relations.size() == 1 && relations[0].toObject()["type"].toString() == "tangent" &&
-                relations[0].toObject()["a"].toInt() == 1 && relations[0].toObject()["b"].toInt() == 2,
-            "sketch relation: touch/tangent is saved between the guide and circle");
+                relations[0].toObject()["a"].toObject()["entity"].toString() == "e2" &&
+                relations[0].toObject()["b"].toObject()["entity"].toString() == "e3",
+            "sketch relation: touch/tangent uses stable entity ids between the guide and circle");
       check(rep["sketchRelations"].toInt() == 1, "sketch relation: the editor displays the saved relation");
     }
     QImage offscreen(base + ".png"), real(base + "-screen.png");

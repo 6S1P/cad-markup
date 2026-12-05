@@ -67,7 +67,7 @@ private:
   void addPoint(QPointF mm);
   void finishRelation();
   void emitFeature(const cad::json& next, const cad::json& op, const QString& label);
-  cad::json relationRef(Ref ref) const;
+  cad::json relationRef(const cad::json& feature, Ref ref) const;
 
   Viewer* viewer_;
   cad::json feature_ = cad::json::object();
