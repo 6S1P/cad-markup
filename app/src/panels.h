@@ -26,6 +26,10 @@ class FeatureTree : public QTreeWidget {
 public:
   explicit FeatureTree(QWidget* parent = nullptr);
   void refresh(const cad::json& doc, BuildPtr build, const QSet<QString>& aiChanged);
+  void collapseParts(const cad::json& doc);
+  void setPartCollapsed(const QString& id, bool collapsed);
+  QStringList collapsedParts() const;
+  void setFolderSuppressed(const QString& part, const QString& path, bool suppressed);
   void selectIds(const QStringList& ids);
   // Assembly parts: the one under the mouse in the 3D view, and which are hidden / see-through.
   void setHoverPart(const QString& id);

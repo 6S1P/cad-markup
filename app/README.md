@@ -131,11 +131,11 @@ as a skill and in the MCP server later).
   Middle-drag rotates about the point under the cursor, Ctrl+middle or right-drag pans,
   wheel zooms at the cursor (a notch goes ~3x as far as before). Ctrl+1–8 standard views,
   F fit, X x-ray; Section and Edges in View.
-- **Folders:** click a folder label to highlight all its features, including nested folders; click
-  a part or folder chevron to fold it. Right-click features → *Move to folder…*
-  ("Bezel/Boss ears" nests); right-click a folder to rename or remove it (its features stay).
-  A folder is a feature's `"folder"` field: display only, it never changes the build order,
-  the geometry or the rebuild. Claude uses folders too.
+- **Folders:** parts start collapsed when a file opens; click a part or folder chevron to open or
+  fold it. Click a folder label to highlight all its features, including nested folders. Right-click
+  features → *Move to folder…* ("Bezel/Boss ears" nests); right-click a folder to rename, remove,
+  suppress or unsuppress everything in it and its nested folders (one undo step). A folder is a
+  feature's `"folder"` field: it never changes the build order. Claude uses folders too.
 - Tree: double-click to edit a feature, F2 to rename, drag to reorder (the engine refuses
   impossible orders), right-click for edit / rename / suppress / roll back / delete. Properties:
   edit any value (numbers or expressions like `w/2 + 3`). Errors show the engine's suggestion
@@ -151,17 +151,19 @@ chamfer, shell, hole, pattern or mirror; unknown fields remain editable as gener
 fields accept parameters and expressions and show their evaluated values. **Edit sketch** opens
 the referenced sketch in the same panel (a graphical constraint editor is a separate follow-up).
 
-Changes rebuild immediately as one preview. **✓ / Enter** keeps the whole session as one undo
-step; **✕ / Esc** restores the document and previous dirty state exactly, without leaving a redo
-entry. Opening another feature offers Apply / Discard / Cancel. Opening a file or closing the
-window cancels the preview. An outside edit or toolbar undo/redo closes the session first rather
-than leaving stale fields.
+Opening the editor temporarily rolls the model back to that feature, so later features are skipped
+and the tree shows the rollback line. Changes rebuild immediately as one preview. **✓ / Enter**
+restores later features and keeps the whole session as one undo step; **✕ / Esc** restores the
+document and previous dirty state exactly, without leaving a redo entry. Opening another feature
+offers Apply / Discard / Cancel. Opening a file or closing the window cancels the preview. An outside
+edit or toolbar undo/redo closes the session first rather than leaving stale fields.
 
 Fillet and chamfer editing picks edges, and shell editing picks faces, on the body immediately
 before that feature. Click to add or remove; the list shows the resolved items and ×/Delete
 removes one. Original geometric rules are preserved with `near` additions and `exclude` entries,
-never converted to raw `ids`. Uncheck **Pick on the pre-feature body** to see the full rebuilt
-model with later features. Double-clicking while picking is just one pick; it never opens another
+never converted to raw `ids`. Uncheck **Pick on the pre-feature body** to see the rebuilt model
+through this feature; later features remain rolled back until editing finishes. Double-clicking
+while picking is just one pick; it never opens another
 editor. Selected items and hover use different highlight colors. Normal picking and markup are
 restored when the editor closes.
 

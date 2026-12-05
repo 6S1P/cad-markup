@@ -456,6 +456,30 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
   emit countChanged(number, meshNo, sheetNo);
 }
 
+void FeatureTree::collapseParts(const json& doc) {
+  collapsed_.clear();
+  for (const auto& p : doc.value("parts", json::array())) collapsed_.insert("part:" + QString::fromStdString(p.value("id", "")));
+  applyCollapse();
+}
+
+void FeatureTree::setPartCollapsed(const QString& id, bool collapsed) {
+  const QString key = "part:" + id;
+  if (collapsed) collapsed_.insert(key);
+  else collapsed_.remove(key);
+  applyCollapse();
+  viewport()->update();
+}
+
+QStringList FeatureTree::collapsedParts() const {
+  QStringList out;
+  for (int i = 0; i < topLevelItemCount(); ++i) {
+    const QTreeWidgetItem* it = topLevelItem(i);
+    if (it->data(0, KindRole).toString() == "part" && it->data(0, CollapsedRole).toBool())
+      out << it->data(0, IdRole).toString();
+  }
+  return out;
+}
+
 // Hides the rows under collapsed parts and folders (the rows stay in the list, so numbering,
 // selection and reordering work as before).
 void FeatureTree::applyCollapse() {
@@ -481,7 +505,8 @@ void FeatureTree::toggleCollapsed(const QString& key) {
 }
 
 // Features (of one part) in this folder or below it, and the folder ops for them.
-static std::vector<json> folderOps(const json& doc, const QString& part, const QString& path, const std::function<json(const QString&)>& newFolder) {
+static std::vector<json> folderOps(const json& doc, const QString& part, const QString& path, const std::function<json(const QString&)>& newFolder,
+                                   const std::string& field = "folder") {
   std::vector<json> ops;
   const bool hasParts = doc.contains("parts") && doc["parts"].is_array() && !doc["parts"].empty();
   for (const auto& f : doc["features"]) {
@@ -489,9 +514,14 @@ static std::vector<json> folderOps(const json& doc, const QString& part, const Q
     if (fpart.empty() && hasParts) fpart = doc["parts"][0].value("id", "");
     QString fp = QString::fromStdString(f.value("folder", std::string()));
     if (QString::fromStdString(fpart) != part || !(fp == path || fp.startsWith(path + "/"))) continue;
-    ops.push_back({{"op", "set"}, {"id", f.value("id", "")}, {"path", "folder"}, {"value", newFolder(fp)}});
+    ops.push_back({{"op", "set"}, {"id", f.value("id", "")}, {"path", field}, {"value", newFolder(fp)}});
   }
   return ops;
+}
+
+void FeatureTree::setFolderSuppressed(const QString& part, const QString& path, bool suppressed) {
+  auto ops = folderOps(lastDoc_, part, path, [suppressed](const QString&) { return json(suppressed); }, "suppressed");
+  if (!ops.empty()) emit editOps(OpList(ops), suppressed ? "Suppress folder" : "Unsuppress folder");
 }
 
 int FeatureTree::numberOf(const QString& id) const {
@@ -601,6 +631,9 @@ void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
       });
       if (!ops.empty()) emit editOps(OpList(ops), "Remove folder");
     });
+    m.addSeparator();
+    m.addAction("Suppress all features in folder", [this, path, part]() { setFolderSuppressed(part, path, true); });
+    m.addAction("Unsuppress all features in folder", [this, path, part]() { setFolderSuppressed(part, path, false); });
     m.exec(e->globalPos());
     return;
   }

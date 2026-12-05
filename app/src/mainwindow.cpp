@@ -918,6 +918,7 @@ void MainWindow::openEditFeature(const QString& id, int pick) {
   editPreShape_.reset();
   editPreDisplayId_.clear();
   closingEdit_ = false;
+  edit({{{"op", "rollback"}, {"id", id.toStdString()}}}, "Edit " + ownerLabel(id), editGroup_);
   editPanel_->showFeature(feature, model_->doc(), model_->last());
   editPanel_->setStatus(model_->last() ? model_->last()->status(id.toStdString()) : nullptr);
   propertyStack_->setCurrentWidget(editPanel_);
@@ -935,6 +936,8 @@ void MainWindow::openEditFeature(const QString& id, int pick) {
 void MainWindow::acceptEdit() {
   if (editId_.isEmpty()) return;
   editPanel_->flush();
+  const json rollback = editDocBefore_.value("rollback", json());
+  edit({{{"op", "rollback"}, {"id", rollback}}}, "Edit " + ownerLabel(editId_), editGroup_);
   model_->history().closeGroup();
   finishEditUi();
   updateUndo();
@@ -1510,6 +1513,7 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
         });
     }
     QTimer::singleShot(wait, this, [this, path, snap]() {
+      const QStringList initiallyCollapsed = tree_->collapsedParts();
       // CAD_MARKUP_DEMO_EDIT with a send: click the first mark row of the sent message, which
       // shows its marks on the model again.
       if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_EDIT"))
@@ -1525,22 +1529,32 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
         for (QLabel* l : chat_->findChildren<QLabel*>())
           if (l->text().contains("(" + url + ")")) { emit l->linkActivated(url); break; }
       }
-      // CAD_MARKUP_DEMO_FOLDER=name: click a folder label (not its chevron) to select its features.
-      const QString folder = qEnvironmentVariable("CAD_MARKUP_DEMO_FOLDER");
-      if (!folder.isEmpty()) {
+      auto treeClick = [this](QTreeWidgetItem* it, double x) {
+        tree_->scrollToItem(it);
+        QApplication::processEvents();
+        QPointF at(tree_->visualItemRect(it).left() + x, tree_->visualItemRect(it).center().y());
+        for (QEvent::Type type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+          QMouseEvent click(type, at, tree_->viewport()->mapToGlobal(at.toPoint()), Qt::LeftButton,
+                            type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+          QApplication::sendEvent(tree_->viewport(), &click);
+        }
+      };
+      // CAD_MARKUP_DEMO_FOLDER=part/name: open the part, then click a folder label to select its features.
+      const QString folderSpec = qEnvironmentVariable("CAD_MARKUP_DEMO_FOLDER");
+      if (!folderSpec.isEmpty()) {
+        const QString part = folderSpec.section('/', 0, 0), folder = folderSpec.section('/', 1);
+        tree_->setPartCollapsed(part, false);
         for (int i = 0; i < tree_->topLevelItemCount(); ++i) {
           QTreeWidgetItem* it = tree_->topLevelItem(i);
           if (it->text(0) != folder || !it->toolTip(0).startsWith("Folder \"")) continue;
-          tree_->scrollToItem(it);
-          QApplication::processEvents();
-          QPointF at(tree_->visualItemRect(it).left() + 100, tree_->visualItemRect(it).center().y());
-          for (QEvent::Type type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
-            QMouseEvent click(type, at, tree_->viewport()->mapToGlobal(at.toPoint()), Qt::LeftButton,
-                              type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
-            QApplication::sendEvent(tree_->viewport(), &click);
-          }
+          treeClick(it, 100);
           break;
         }
+      }
+      const QString suppressFolder = qEnvironmentVariable("CAD_MARKUP_DEMO_FOLDER_SUPPRESS");
+      if (!suppressFolder.isEmpty()) {
+        tree_->setFolderSuppressed(suppressFolder.section('/', 0, 0), suppressFolder.section('/', 1), true);
+        if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_FOLDER_UNDO")) model_->undo();
       }
       // CAD_MARKUP_DEMO_PARTS="hide=bezel;transparent=acrylic_window;hover": part view states, and
       // a mouse move over the middle of the view (hovering lights up that part's tree row).
@@ -1607,7 +1621,15 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       json selected = json::array();
       for (const QString& id : tree_->selectedIds()) selected.push_back(id.toStdString());
       report["selected"] = selected;
+      json collapsedParts = json::array(), suppressedFeatures = json::array();
+      for (const QString& id : initiallyCollapsed) collapsedParts.push_back(id.toStdString());
+      for (const auto& f : model_->doc().value("features", json::array()))
+        if (f.value("suppressed", false)) suppressedFeatures.push_back(f.value("id", ""));
+      report["collapsedParts"] = collapsedParts;
+      report["suppressedFeatures"] = suppressedFeatures;
+      report["historySize"] = model_->history().size();
       report["editFeature"] = editId_.toStdString();
+      report["editRollback"] = model_->doc().value("rollback", "");
       json viewerPicks = json::array();
       for (const Pick& p : viewer_->picks()) viewerPicks.push_back({{"kind", p.kind.toStdString()}, {"feature", p.feature.toStdString()}});
       report["picks"] = viewerPicks;
@@ -1643,12 +1665,16 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
           report["editCancelExact"] = model_->doc() == original && model_->history().size() == start &&
                                       !model_->history().canRedo() && model_->dirty() == dirty;
         } else if (sessionCheck == "accept") {
+          json expected = edited;
+          if (original.contains("rollback")) expected["rollback"] = original["rollback"];
+          else expected.erase("rollback");
           acceptEdit();
           const bool oneStep = model_->history().size() == start + 1;
           model_->undo();
           const bool undoExact = model_->doc() == original;
           model_->redo();
-          report["editAcceptUndoRedo"] = oneStep && undoExact && model_->doc() == edited;
+          report["editRollbackRestored"] = model_->doc() == expected;
+          report["editAcceptUndoRedo"] = oneStep && undoExact && model_->doc() == expected;
         } else if (sessionCheck == "external") {
           edit({{{"op", "set"}, {"id", "base"}, {"path", "depth"}, {"value", 12}}}, "AI: outside edit", "ai-outside-test");
           report["editExternalClosed"] = editId_.isEmpty() && model_->history().size() == start + 2;
@@ -1710,6 +1736,7 @@ bool MainWindow::openFile(const QString& path) {
   importWarnings_ = guardImports(doc);
   viewer_->showAllParts();  // hidden / see-through parts belong to the file that was open
   tree_->setPartStates({}, {});
+  tree_->collapseParts(doc);
   aiChanged_.clear();
   markup_->clear();
   model_->load(doc, path);

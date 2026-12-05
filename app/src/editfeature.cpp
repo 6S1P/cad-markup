@@ -465,7 +465,7 @@ void EditFeaturePanel::addSelectionFields(const QString&, const QString& label) 
   rows_->addRow(selection_);
   pickDisplay_ = new QCheckBox("Pick on the pre-feature body", form_);
   pickDisplay_->setChecked(true);
-  pickDisplay_->setToolTip("Uncheck to see the full model with this feature and all later features applied");
+  pickDisplay_->setToolTip("Uncheck to see the model through this feature; later features stay rolled back until editing finishes");
   rows_->addRow(pickDisplay_);
   connect(pickDisplay_, &QCheckBox::toggled, this, [this](bool on) { if (!refreshing_) emit pickDisplayRequested(on); });
   connect(selection_, &QListWidget::currentRowChanged, this, [this](int row) { if (row >= 0) emit hoverPickRequested(row); });

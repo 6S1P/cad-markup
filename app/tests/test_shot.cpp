@@ -241,8 +241,12 @@ int main(int argc, char** argv) {
     check(done && p.exitCode() == 0, "feature " + action + ": app ran and quit");
     QFile rf(base + "-report.json");
     QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+    check(rep["editRollback"].toString() == "top_fillet", "feature " + action + ": editing rolls later features back temporarily");
     if (action == "cancel") check(rep["editCancelExact"].toBool(), "feature cancel: document, history, redo and dirty state restored exactly");
-    if (action == "accept") check(rep["editAcceptUndoRedo"].toBool(), "feature accept: one undo step, exact undo and redo");
+    if (action == "accept") {
+      check(rep["editAcceptUndoRedo"].toBool(), "feature accept: one undo step, exact undo and redo");
+      check(rep["editRollbackRestored"].toBool(), "feature accept: later features are restored after editing");
+    }
     if (action == "external") {
       check(rep["editExternalClosed"].toBool(), "feature external: session closed before the outside edit");
       check(rep["editExternalApplied"].toBool(), "feature external: outside edit applied");
@@ -311,7 +315,7 @@ int main(int argc, char** argv) {
     QProcess p;
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
     env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-folder-selection"));
-    env.insert("CAD_MARKUP_DEMO_FOLDER", "Cover");
+    env.insert("CAD_MARKUP_DEMO_FOLDER", "lid/Cover");
     env.remove("CAD_MARKUP_DEMO_SEND");
     p.setProcessEnvironment(env);
     QString fixture = QDir(examples.filePath("../../app/tests")).absoluteFilePath("part_folders.cad.json");
@@ -327,6 +331,37 @@ int main(int argc, char** argv) {
     QStringList expected = {"lid_sketch", "lid_plate", "lip_sketch", "lip", "lid_hole"};
     expected.sort();
     check(selected == expected, "folder selection: parent folder selects all five nested features (" + selected.join(",") + ")");
+    QStringList collapsed;
+    for (const QJsonValue& id : rep["collapsedParts"].toArray()) collapsed << id.toString();
+    collapsed.sort();
+    check(collapsed == QStringList({"box", "lid"}), "folder selection: every part starts collapsed when the file opens");
+  }
+  // Folder suppression includes nested folders and forms one undo step.
+  for (const QString& action : {QString("suppressed"), QString("restored")}) {
+    QString base = tmp.filePath("folder-suppress-" + action);
+    QProcess p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-folder-suppress-" + action));
+    env.insert("CAD_MARKUP_DEMO_FOLDER_SUPPRESS", "lid/Cover");
+    if (action == "restored") env.insert("CAD_MARKUP_DEMO_FOLDER_UNDO", "1");
+    env.remove("CAD_MARKUP_DEMO_SEND");
+    p.setProcessEnvironment(env);
+    QString fixture = QDir(examples.filePath("../../app/tests")).absoluteFilePath("part_folders.cad.json");
+    p.start(exe, {fixture, "--shot", base + ".png", "--light"});
+    bool done = p.waitForFinished(90000);
+    if (!done) p.kill();
+    check(done && p.exitCode() == 0, "folder suppress " + action + ": app ran and quit");
+    QFile rf(base + "-report.json");
+    QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+    QStringList suppressed;
+    for (const QJsonValue& id : rep["suppressedFeatures"].toArray()) suppressed << id.toString();
+    suppressed.sort();
+    QStringList lid = {"lid_sketch", "lid_plate", "lip_sketch", "lip", "lid_hole"};
+    lid.sort();
+    check(suppressed == (action == "suppressed" ? lid : QStringList()),
+          "folder suppress " + action + ": the whole nested folder changes together");
+    check(rep["historySize"].toInt() == (action == "suppressed" ? 1 : 0),
+          "folder suppress " + action + ": suppression is one history step and undo restores it");
   }
   // Visibility changes update their states and restore them without a document rebuild.
   for (const QString& action : {QString("changed"), QString("restored")}) {
