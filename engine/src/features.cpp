@@ -8,6 +8,7 @@
 
 #include "expr.h"
 #include "selectors.h"
+#include "sketchrelations.h"
 
 // need() returns a reference into the feature JSON, not into its temporary message
 // argument; GCC 13+ cannot tell and warns.
@@ -368,18 +369,20 @@ OpResult withBisect(Kernel& k, double valueIn, const char* noun, const char* let
 std::string sketch(Kernel& k, const Feature& f, const Params& p, State& st) {
   auto sk = std::make_shared<SketchData>();
   sk->profile.frame = resolvePlane(k, need(f.data, "plane", "sketch"), f.data, p, st);
-  const json& ents = need(f.data, "entities", "sketch");
+  json ents = need(f.data, "entities", "sketch");
   if (!ents.is_array() || ents.empty()) throw FeatureError("sketch \"entities\" must be a non-empty array");
+  applySketchRelations(ents, f.data.value("relations", json()), p);
   for (size_t i = 0; i < ents.size(); ++i) {
     const json& e = ents[i];
     std::string type = str(e, "type", "");
     std::string where = "entity " + std::to_string(i + 1) + " (" + type + ")";
+    if (type == "line" || e.value("construction", false)) continue;
     if (type == "rectangle") sk->profile.loops.push_back(rectangle(e, p, where));
     else if (type == "circle") sk->profile.loops.push_back(circle(e, p, where));
     else if (type == "polygon") sk->profile.loops.push_back(polygon(e, p, where));
     else if (type == "path") sk->profile.loops.push_back(path(e, p, where));
     else throw FeatureError("entity " + std::to_string(i + 1) + " has unknown type \"" + type + "\"",
-                            "use rectangle, circle, polygon or path");
+                            "use rectangle, circle, polygon, path or a construction line");
   }
   sk->region = k.region(sk->profile);
   st.sketches[f.id] = sk;

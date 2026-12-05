@@ -25,6 +25,7 @@ struct BuildResult {
   std::vector<cad::FeatureStatus> features;
   std::vector<cad::PartResult> parts;  // assemblies: one per part (empty = a single part)
   std::map<std::string, cad::State> before;  // pre-feature bodies and owners for edit picking
+  std::map<std::string, cad::Frame> sketchFrames;  // evaluated planes for graphical sketch editing
   std::map<std::string, double> params;
   QString error;  // the whole document failed (bad parameters, unreadable)
   double volume = 0;

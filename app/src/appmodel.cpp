@@ -135,6 +135,7 @@ void AppModel::scheduleRebuild() {
       r->features = rr.features;
       r->parts = rr.parts;
       r->before = std::move(rr.before);
+      r->sketchFrames = std::move(rr.sketchFrames);
       r->params = rr.parameters;
       r->rebuilt = rr.rebuilt;
       r->reused = rr.reused;

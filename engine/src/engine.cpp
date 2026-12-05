@@ -138,6 +138,10 @@ RebuildResult Engine::rebuild(const Document& doc) {
       next[key] = Step{st, fs};
     }
     res.features.push_back(fs);
+    if (f.type == "sketch") {
+      auto sketch = st.sketches.find(f.id);
+      if (sketch != st.sketches.end()) res.sketchFrames[f.id] = sketch->second->profile.frame;
+    }
     if (f.id == doc.rollback) pastRollback = true;
   }
 

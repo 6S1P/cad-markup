@@ -161,6 +161,16 @@ inside another is a hole, a loop inside that hole is solid again.
 | `circle` | `center` (default 0,0), `r` or `d` |
 | `polygon` | `points: [[x,y], ...]` (closed automatically) |
 | `path` | `start: [x,y]`, `segments: [{"line": [x,y]}, {"arc": {"through": [x,y], "to": [x,y]}}]`, must end at `start` |
+| `line` | `a: [x,y]`, `b: [x,y]`; construction/guide geometry, not a profile loop |
+
+Any entity can also have `"construction": true` to keep it out of the solid profile. A sketch's
+optional `"relations"` array stores geometric constraints as `{"type", "a", "b"}`. References
+are entity indices or `{"entity": index, "segment": index}`; segments select rectangle sides
+(0–3) or straight path segments. Supported types are `parallel`, `perpendicular`, `collinear`,
+`touch`/`tangent`, `equal`, and `symmetric` (which also has a line in `"guide"`). The second
+entity moves to satisfy the relation against the first; circles can be tangent or equal, and
+symmetry mirrors lines, circles, rectangles, polygons and paths. Relations are evaluated on
+every rebuild and parameters/expressions still work in the untouched fields.
 
 **`extrude`**: `sketch`, `depth` or `through_all: true`, `direction`
 (`normal` | `reverse` | `both`), `op` (`new` | `add` | `cut`).
