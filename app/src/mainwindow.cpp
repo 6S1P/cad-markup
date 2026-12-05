@@ -1667,6 +1667,13 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       for (const auto& f : model_->doc().value("features", json::array()))
         if (f.value("suppressed", false)) suppressedFeatures.push_back(f.value("id", ""));
       report["collapsedParts"] = collapsedParts;
+      json datumReferences = json::array();
+      for (const QString& id : tree_->datumIds()) datumReferences.push_back(id.toStdString());
+      report["datumReferences"] = datumReferences;
+      if (auto* plane = editPanel_->findChild<QComboBox*>("edit:plane")) {
+        report["planeReference"] = plane->currentData().toString().toStdString();
+        report["planeChoices"] = plane->count();
+      }
       report["suppressedFeatures"] = suppressedFeatures;
       report["historySize"] = model_->history().size();
       report["editFeature"] = editId_.toStdString();

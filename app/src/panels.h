@@ -30,6 +30,7 @@ public:
   void collapseParts(const cad::json& doc);
   void setPartCollapsed(const QString& id, bool collapsed);
   QStringList collapsedParts() const;
+  QStringList datumIds() const;
   void setFolderSuppressed(const QString& part, const QString& path, bool suppressed);
   void selectIds(const QStringList& ids);
   // Assembly parts: the one under the mouse in the 3D view, and which are hidden / see-through.

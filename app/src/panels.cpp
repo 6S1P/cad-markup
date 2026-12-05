@@ -135,7 +135,7 @@ public:
     }
     // Inside a part / folder: indented. Part and folder rows get a chevron (click to collapse).
     r.setLeft(r.left() + kIndent * idx.data(DepthRole).toInt());
-    if (kind == "part" || kind == "folder") {
+    if (kind == "part" || kind == "folder" || kind == "datumHeader") {
       const bool collapsed = idx.data(CollapsedRole).toBool();
       QPointF c(r.left() + 11, r.center().y());
       QPainterPath chev;
@@ -146,7 +146,7 @@ public:
       p->drawPath(chev);
       r.setLeft(r.left() + 16);
     }
-    if (kind == "folder") {  // folder icon, name, and how many features it holds
+    if (kind == "folder" || kind == "datumHeader") {  // group icon, name, and optional feature count
       QRectF ic(r.left() + 6, r.center().y() - 7, 18, 14);
       QPainterPath folder;
       folder.moveTo(ic.left(), ic.top() + 2);
@@ -252,6 +252,7 @@ FeatureTree::FeatureTree(QWidget* parent) : QTreeWidget(parent) {
     if (!it) return;
     const QString kind = it->data(0, KindRole).toString();
     if (kind == "sheet") emit openSheet(it->data(0, IdRole).toString());
+    if (kind == "datumHeader") toggleCollapsed(it->data(0, HeaderKeyRole).toString());
     if (kind == "folder") {
       int x = viewport()->mapFromGlobal(QCursor::pos()).x();
       if (x < 6 + kIndent * it->data(0, DepthRole).toInt() + 24) {
@@ -332,6 +333,31 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
   // groups it under collapsible folder rows inside its part. Consecutive features in the same
   // folder share the rows; the build order never changes.
   lastDoc_ = doc;
+  auto* references = new QTreeWidgetItem(this);
+  references->setText(0, "Reference geometry");
+  references->setData(0, KindRole, "datumHeader");
+  references->setData(0, HeaderKeyRole, "references");
+  references->setData(0, CollapsedRole, collapsed_.contains("references"));
+  references->setToolTip(0, "Permanent global references. They are not features and never change position in the feature history.");
+  references->setFlags(Qt::ItemIsEnabled);
+  const struct { const char* id; const char* name; const char* type; const char* tip; } datums[] = {
+    {"origin", "Origin", "point", "Global origin [0, 0, 0] · the permanent zero point for sketch coordinates"},
+    {"XY", "XY plane", "plane", "Permanent global XY datum · use \"XY\" as a sketch plane"},
+    {"XZ", "XZ plane", "plane", "Permanent global XZ datum · use \"XZ\" as a sketch plane"},
+    {"YZ", "YZ plane", "plane", "Permanent global YZ datum · use \"YZ\" as a sketch plane"},
+  };
+  for (const auto& datum : datums) {
+    auto* it = new QTreeWidgetItem(this);
+    it->setText(0, datum.name);
+    it->setData(0, IdRole, datum.id);
+    it->setData(0, NumRole, datum.id == std::string("origin") ? "O" : "");
+    it->setData(0, TypeRole, datum.type);
+    it->setData(0, KindRole, "datum");
+    it->setData(0, DepthRole, 1);
+    it->setData(0, AncestorsRole, QStringList{"references"});
+    it->setToolTip(0, datum.tip);
+    it->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+  }
   QString curPart;          // part id of the rows being added ("" without parts)
   QStringList curFolder;    // folder path segments open right now
   QStringList ancestors;    // header keys above the next row
@@ -479,6 +505,13 @@ void FeatureTree::collapseParts(const json& doc) {
   applyCollapse();
 }
 
+QStringList FeatureTree::datumIds() const {
+  QStringList out;
+  for (int i = 0; i < topLevelItemCount(); ++i)
+    if (topLevelItem(i)->data(0, KindRole).toString() == "datum") out << topLevelItem(i)->data(0, IdRole).toString();
+  return out;
+}
+
 void FeatureTree::setPartCollapsed(const QString& id, bool collapsed) {
   const QString key = "part:" + id;
   if (collapsed) collapsed_.insert(key);
@@ -609,6 +642,12 @@ void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
   auto* it = itemAt(e->pos());
   QString id = it ? it->data(0, Qt::UserRole).toString() : QString();
   QMenu m(this);
+  if (it && it->data(0, KindRole).toString() == "datum") {
+    auto* permanent = m.addAction("Permanent global reference");
+    permanent->setEnabled(false);
+    m.exec(e->globalPos());
+    return;
+  }
   if (it && it->data(0, KindRole).toString() == "mesh") {
     m.addAction("Remove mesh", [this, id]() { emit removeMesh(id); });
     m.exec(e->globalPos());

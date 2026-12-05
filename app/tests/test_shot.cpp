@@ -329,6 +329,13 @@ int main(int argc, char** argv) {
     QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
     check(rep["sketchEditorActive"].toBool() && rep["sketchDimensions"].toInt() == 4,
           "sketch " + action + ": geometry and all four dimensions are active on the model");
+    QJsonArray datums = rep["datumReferences"].toArray();
+    check(datums.size() == 4 && datums[0].toString() == "origin" && datums[1].toString() == "XY" &&
+              datums[2].toString() == "XZ" && datums[3].toString() == "YZ",
+          "sketch " + action + ": permanent origin and global reference planes are in the tree");
+    if (action == "dimension")
+      check(rep["planeChoices"].toInt() == 4 && rep["planeReference"].toString().contains("face"),
+            "sketch plane: global datums are offered without replacing a custom face reference");
     QJsonObject sketch = rep["editedSketch"].toObject();
     QJsonArray entities = sketch["entities"].toArray();
     check(entities.size() == 3, "sketch " + action + ": the original geometry is retained");

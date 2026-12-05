@@ -261,7 +261,7 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
     addSelectionFields("faces", "Faces to remove (click the model to add or remove)");
   } else if (type_ == "hole") {
     consumed_ << "plane" << "points" << "size" << "kind" << "d" << "depth" << "through";
-    addText("plane", "Plane / face");
+    addPlaneField("plane", "Plane / face");
     addText("points", "Points [[x, y], …]");
     if (feature_.contains("size")) {
       auto* size = addCombo("size", "Thread size", {"M2", "M2.5", "M3", "M4", "M5", "M6", "M8", "M10", "M12"},
@@ -311,10 +311,10 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
   } else if (type_ == "mirror") {
     consumed_ << "features" << "plane";
     addText("features", "Features [id, …]");
-    addText("plane", "Mirror plane");
+    addPlaneField("plane", "Mirror plane");
   } else if (type_ == "sketch") {
     consumed_ << "plane" << "entities" << "relations";
-    addText("plane", "Plane");
+    addPlaneField("plane", "Plane");
     auto* note = new QLabel("Draw and edit geometry directly on the model. Click a dimension to change its value or expression; use the view's relation tools for parallel, perpendicular, collinear, tangent, equal and symmetric geometry.", form_);
     note->setWordWrap(true);
     note->setObjectName("panelHint");
@@ -433,6 +433,41 @@ QComboBox* EditFeaturePanel::addCombo(const QString& path, const QString& label,
     if (!refreshing_) emitNow(path, combo->currentData().toString().toStdString());
   });
   return combo;
+}
+
+void EditFeaturePanel::addPlaneField(const QString& path, const QString& label) {
+  if (expressionMode()) {
+    addText(path, label + " (datum ID or JSON)");
+    return;
+  }
+  auto* combo = new QComboBox(form_);
+  combo->setObjectName("edit:" + path);
+  combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+  combo->setMinimumContentsLength(12);
+  combo->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+  auto add = [combo](const QString& text, const json& value) {
+    combo->addItem(text, QString::fromStdString(value.dump()));
+  };
+  add("XY — global top plane", "XY");
+  add("XZ — global front plane", "XZ");
+  add("YZ — global right plane", "YZ");
+  const json current = valueAt(feature_, path);
+  int index = combo->findData(QString::fromStdString(current.dump()));
+  if (index < 0) {
+    add(current.is_string() ? "Custom reference — " + showValue(current) : "Custom face / frame — " + showValue(current), current);
+    index = combo->count() - 1;
+  }
+  combo->setCurrentIndex(index);
+  combo->setToolTip("Global datum IDs never depend on face numbering. Turn on Expressions to edit a custom face or frame reference.");
+  rows_->addRow(label, combo);
+  containers_[path] = combo;
+  connect(combo, &QComboBox::activated, this, [this, combo, path](int) {
+    if (refreshing_) return;
+    try {
+      emitNow(path, json::parse(combo->currentData().toString().toStdString()));
+    } catch (...) {
+    }
+  });
 }
 
 QCheckBox* EditFeaturePanel::addCheck(const QString& path, const QString& label, bool checked) {

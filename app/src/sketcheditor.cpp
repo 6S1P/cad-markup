@@ -287,6 +287,26 @@ void SketchEditor::draw(QPainter& painter) {
     return out;
   };
 
+  const QPointF origin = screen({0, 0});
+  const QPointF xDirection = screen({10, 0}) - origin;
+  const QPointF yDirection = screen({0, 10}) - origin;
+  painter.setPen(QPen(QColor("#e86a61"), 1.4));
+  if (length(xDirection) > 1e-6) {
+    const QPointF end = origin + unit(xDirection) * 44;
+    painter.drawLine(origin, end);
+    painter.drawText(end + QPointF(4, 4), "X");
+  }
+  painter.setPen(QPen(QColor("#62bd82"), 1.4));
+  if (length(yDirection) > 1e-6) {
+    const QPointF end = origin + unit(yDirection) * 44;
+    painter.drawLine(origin, end);
+    painter.drawText(end + QPointF(4, 4), "Y");
+  }
+  painter.setPen(QPen(theme::t().text, 1.2));
+  painter.setBrush(QColor(28, 29, 32, 220));
+  painter.drawEllipse(origin, 4, 4);
+  painter.drawText(origin + QPointF(8, 14), "Origin");
+
   for (int i = 0; i < int(entities_.size()); ++i) {
     const json& e = entities_[i];
     const std::string type = e.value("type", "");

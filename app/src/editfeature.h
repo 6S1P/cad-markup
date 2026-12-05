@@ -42,6 +42,7 @@ private:
   QLineEdit* addText(const QString& path, const QString& label, bool numeric = false);
   QComboBox* addCombo(const QString& path, const QString& label, const QStringList& values,
                       const QString& current);
+  void addPlaneField(const QString& path, const QString& label);
   QCheckBox* addCheck(const QString& path, const QString& label, bool checked);
   void addGenericRows(const cad::json& node, const QString& path, int depth);
   void addSketchFields(const QString& path);
