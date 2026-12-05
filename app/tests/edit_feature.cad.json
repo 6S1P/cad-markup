@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "units": "mm",
+  "parameters": {
+    "width": 60,
+    "depth": 40,
+    "height": 10,
+    "fillet_radius": 2
+  },
+  "features": [
+    {
+      "id": "base_sketch",
+      "type": "sketch",
+      "name": "Base sketch",
+      "plane": "XY",
+      "entities": [
+        {"type": "rectangle", "width": "width", "height": "depth"}
+      ]
+    },
+    {
+      "id": "base",
+      "type": "extrude",
+      "name": "Base plate",
+      "sketch": "base_sketch",
+      "depth": "height"
+    },
+    {
+      "id": "top_fillet",
+      "type": "fillet",
+      "name": "Top fillet",
+      "edges": {"feature": "base", "at": "+z"},
+      "r": "fillet_radius"
+    },
+    {
+      "id": "pocket_sketch",
+      "type": "sketch",
+      "name": "Pocket sketch",
+      "plane": {"face": {"feature": "base", "at": "+z"}},
+      "entities": [
+        {"type": "circle", "center": [0, 0], "r": 5}
+      ]
+    },
+    {
+      "id": "pocket",
+      "type": "extrude",
+      "name": "Center pocket",
+      "sketch": "pocket_sketch",
+      "depth": 4,
+      "op": "cut",
+      "direction": "reverse"
+    }
+  ]
+}

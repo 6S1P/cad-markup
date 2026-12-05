@@ -6,10 +6,12 @@
 #include "mainwindow.h"
 #include "updater.h"
 
-// cadmarkup [file] [--shot out.png] [--demo] [--dark | --light]
-//   file     a .cad.json part, or a STEP / STL model to import
-//   --shot   save a screenshot of the window to out.png once it has loaded, then quit
-//   --demo   draw a few marks first (pin, stroke, arrow, measure), as a user would
+// cadmarkup [file] [--shot out.png] [--demo] [--edit id [--edit-pick n]] [--dark | --light]
+//   file        a .cad.json part, or a STEP / STL model to import
+//   --shot      save a screenshot of the window to out.png once it has loaded, then quit
+//   --demo      draw a few marks first (pin, stroke, arrow, measure), as a user would
+//   --edit      open feature id's Edit Feature panel before the screenshot
+//   --edit-pick toggle zero-based edge n in that feature's pre-feature body
 int main(int argc, char** argv) {
   Updater::startup();  // first: Velopack's install / update hooks run here and exit
 
@@ -24,10 +26,13 @@ int main(int argc, char** argv) {
   }
 
   QStringList args = QApplication::arguments().mid(1);
-  QString shot, file;
+  QString shot, file, edit;
+  int editPick = -1;
   bool demo = false;
   for (int i = 0; i < args.size(); ++i) {
     if (args[i] == "--shot" && i + 1 < args.size()) shot = args[++i];
+    else if (args[i] == "--edit" && i + 1 < args.size()) edit = args[++i];
+    else if (args[i] == "--edit-pick" && i + 1 < args.size()) editPick = args[++i].toInt();
     else if (args[i] == "--demo") demo = true;
     else if (args[i] == "--dark") QSettings().setValue("dark", true);
     else if (args[i] == "--light") QSettings().setValue("dark", false);
@@ -41,6 +46,9 @@ int main(int argc, char** argv) {
   // A file passed on the command line (double-click / "Open with") wins over recovery.
   if (!file.isEmpty()) QTimer::singleShot(0, &w, [&w, file]() { w.openFile(file); });
   else if (shot.isEmpty()) QTimer::singleShot(0, &w, &MainWindow::checkRecovery);
+  if (!edit.isEmpty()) QTimer::singleShot(0, &w, [&w, edit, editPick]() {
+    w.openEditFeature(edit, editPick);
+  });
   if (shot.isEmpty()) QTimer::singleShot(300, &w, &MainWindow::showWhatsNew);
   if (!shot.isEmpty()) w.runShot(shot, demo);
   return app.exec();

@@ -116,6 +116,27 @@ TEST_CASE("history: undo, redo, grouping, single-line revert") {
   CHECK_FALSE(h.canRedo());
 }
 
+TEST_CASE("history: an edge selector set undoes and redoes exactly") {
+  History h(sample());
+  json original = h.doc()["features"][2]["edges"];
+  json edited = json::parse(R"([
+    {"feature": "base", "at": "+z", "exclude": {"near": [[0, -15, 10]]}},
+    {"near": [[0, 15, 10]]}
+  ])");
+  h.apply({{{"op", "set"}, {"id", "round"}, {"path", "edges"}, {"value", edited}}}, "Edit round", "edit:round:1");
+  CHECK(h.doc()["features"][2]["edges"] == edited);
+  h.closeGroup();
+  h.undo();
+  CHECK(h.doc() == sample());
+  CHECK(h.doc()["features"][2]["edges"] == original);
+  h.redo();
+  CHECK(h.doc()["features"][2]["edges"] == edited);
+  h.discardLast();
+  CHECK(h.doc() == sample());
+  CHECK_FALSE(h.canRedo());
+  CHECK_FALSE(h.canUndo());
+}
+
 TEST_CASE("meshes: add, change, remove reference meshes, each undoable") {
   json doc = sample();
   json one = json::array({{{"id", "m1"}, {"name", "Housing"}, {"file", "housing.stl"}}});

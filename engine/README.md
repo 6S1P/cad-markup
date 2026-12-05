@@ -264,13 +264,22 @@ A selector is an object; all its keys must match. An array of selectors is a uni
 | `axis: "z"` | cylinders/cones around that axis | circles around that axis |
 | `radius: 3` | cylinders with that radius | circles with that radius |
 | `at: "+z"` | the extreme ones along that direction (by centroid) | the extreme ones (by midpoint) |
+| `near: [[x,y,z], ...]` | nearest face to each point (exact distance) | nearest edge to each point (exact distance) |
+| `tol: 0.5` | maximum `near` distance in mm (default 0.5) | same |
+| `exclude: selector` | subtract a selector object or array | same |
 | `all: true` | everything | everything |
 | `component: "J1"` | of that imported component (a STEP assembly's first-level part, e.g. a KiCad footprint by reference: `"J1"` matches `"J1 · USB_C"`) | – |
 | `ids: [0, 3]` | raw indices (discouraged: they change when the model does) | same |
 
-`at` is applied last, among what the other keys left: `{"feature": "boss", "type":
+`at` and `exclude` are applied after the other keys: `{"feature": "boss", "type":
 "circle", "at": "+z"}` is the top rim of the boss even if the boss is not the highest
 thing in the model. Seam edges of round faces are never selected (except by `ids`).
+Each `near` point selects one nearest item. Outside an exclusion, a point farther than `tol` is an
+error naming the point, nearest distance and tolerance; its suggested fix explicitly asks to use
+the different nearest item. Inside `exclude`, a stale point instead warns with its nearest distance
+and is ignored, without a fix, so other exclusions and the feature still work. An exact-distance tie
+chooses the lower index and warns. An exclusion that removes nothing warns, and one that removes
+everything is an error.
 
 If a selector matches nothing, the error lists what exists, e.g. `12 edges: 4x line
 parallel x; 4x line parallel y; 4x line parallel z`.
@@ -280,6 +289,17 @@ Examples:
 - vertical edges: `{"parallel": "z"}`
 - the top face: `{"normal": "+z", "at": "+z"}`
 - the bore of a hole: `{"feature": "h1", "type": "cylinder"}`
+- one clicked top edge: `{"feature": "base", "at": "+z", "near": [[0, -20, 10]]}`
+- three of the four top edges, keeping the geometric rule:
+  `[{"feature": "base", "at": "+z", "exclude": {"near": [[0, -20, 10]]}}]`
+- a rule plus one manually added edge (the canonical clicked-edit union):
+  `[{"feature": "base", "at": "+z", "exclude": {"near": [[0, -20, 10]]}}, {"near": [[30, 0, 0]]}]`
+
+`near` points are absolute world coordinates, rounded to 0.001 mm by clicked edits. They do not
+move when an upstream sketch changes. The original rule still does most of the work. A stale manual
+addition reports the nearest current midpoint and asks before using that different edge. A stale
+exclusion is only a warning and is never moved automatically. This keeps manual additions and
+exclusions visible instead of silently changing which edges are rounded.
 
 ## How rebuilds work
 

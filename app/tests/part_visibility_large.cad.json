@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "units": "mm",
+  "parameters": {
+    "block_size": 2,
+    "block_height": 2
+  },
+  "parts": [
+    {"id": "heavy", "name": "Large block grid"},
+    {"id": "lid", "name": "Small separate lid", "at": [400, 0, 0]}
+  ],
+  "features": [
+    {
+      "id": "block_sketch",
+      "type": "sketch",
+      "part": "heavy",
+      "plane": "XY",
+      "entities": [
+        {"type": "rectangle", "width": "block_size", "height": "block_size"}
+      ]
+    },
+    {
+      "id": "block",
+      "type": "extrude",
+      "part": "heavy",
+      "sketch": "block_sketch",
+      "depth": "block_height"
+    },
+    {
+      "id": "block_grid",
+      "type": "linear_pattern",
+      "part": "heavy",
+      "features": ["block"],
+      "direction": "x",
+      "count": 42,
+      "spacing": 8,
+      "direction2": "y",
+      "count2": 42,
+      "spacing2": 8
+    },
+    {
+      "id": "lid_sketch",
+      "type": "sketch",
+      "part": "lid",
+      "plane": "XY",
+      "entities": [
+        {"type": "rectangle", "width": 30, "height": 20}
+      ]
+    },
+    {
+      "id": "lid",
+      "type": "extrude",
+      "part": "lid",
+      "sketch": "lid_sketch",
+      "depth": 2
+    }
+  ]
+}

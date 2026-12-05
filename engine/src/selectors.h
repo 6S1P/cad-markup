@@ -12,6 +12,9 @@
 //   radius:  number            circle edges / cylinder faces with that radius
 //   at:      "+z", "-x", ...   keep only the extreme ones along that direction
 //                              (applied last, among what the other keys left)
+//   near:    [[x,y,z], ...]    closest item to each point (exact distance)
+//   tol:     number            maximum near distance in mm (default 0.5)
+//   exclude: selector          subtract another selector (applied last)
 //   all:     true              everything
 //   ids:     [0, 3]            raw indices (allowed, but they change when the model does)
 #pragma once
@@ -23,7 +26,16 @@
 
 namespace cad {
 
-std::vector<int> selectFaces(Kernel& k, const State& s, const json& selector, const Params& params);
-std::vector<int> selectEdges(Kernel& k, const State& s, const json& selector, const Params& params);
+std::vector<int> selectFaces(Kernel& k, const State& s, const json& selector, const Params& params,
+                             std::vector<std::string>* warnings = nullptr);
+std::vector<int> selectEdges(Kernel& k, const State& s, const json& selector, const Params& params,
+                             std::vector<std::string>* warnings = nullptr);
+
+// Toggles a picked item without replacing the existing rules with fragile indices. `before`
+// is the state immediately before the fillet/chamfer/shell, including its face owners.
+json toggleEdge(Kernel& k, const json& selector, const State& before, int edge, bool add,
+                const Params& params = {});
+json toggleFace(Kernel& k, const json& selector, const State& before, int face, bool add,
+                const Params& params = {});
 
 }  // namespace cad

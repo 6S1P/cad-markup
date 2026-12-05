@@ -1,0 +1,70 @@
+#pragma once
+
+#include <QCheckBox>
+#include <QComboBox>
+#include <QFormLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QMap>
+#include <QPushButton>
+#include <QSet>
+#include <QTimer>
+
+#include "panels.h"
+
+class EditFeaturePanel : public QWidget {
+  Q_OBJECT
+public:
+  explicit EditFeaturePanel(QWidget* parent = nullptr);
+  void showFeature(const cad::json& feature, const cad::json& doc, BuildPtr build);
+  void setStatus(const cad::FeatureStatus* status);
+  void setBuild(BuildPtr build);
+  void setPickDisplay(bool on);
+  void setSelection(const QString& rule, const QStringList& rows);
+  void flush();
+  void discardPending();
+  QString featureId() const { return id_; }
+  QString pickKind() const;
+
+signals:
+  void editOps(const OpList& ops, const QString& label);
+  void accepted();
+  void cancelled();
+  void editSketchRequested(const QString& id);
+  void removePickRequested(int index);
+  void hoverPickRequested(int index);
+  void pickDisplayRequested(bool on);
+
+private:
+  QLineEdit* addText(const QString& path, const QString& label, bool numeric = false);
+  QComboBox* addCombo(const QString& path, const QString& label, const QStringList& values,
+                      const QString& current);
+  QCheckBox* addCheck(const QString& path, const QString& label, bool checked);
+  void addGenericRows(const cad::json& node, const QString& path, int depth);
+  void addSketchFields(const QString& path);
+  void addSelectionFields(const QString& path, const QString& label);
+  void updateEvaluated(const QString& path);
+  void emitNow(const QString& path, const cad::json& value);
+
+  QString id_, type_;
+  cad::json feature_, doc_;
+  BuildPtr build_;
+  bool refreshing_ = false;
+  QSet<QString> consumed_;
+  QLabel* title_;
+  QLabel* error_;
+  QPushButton* fix_;
+  QWidget* form_;
+  QFormLayout* rows_;
+  QLabel* selectionRule_ = nullptr;
+  QListWidget* selection_ = nullptr;
+  QCheckBox* pickDisplay_ = nullptr;
+  cad::json fixOp_;
+  QTimer debounce_;
+  QMap<QString, QLineEdit*> edits_;
+  QMap<QString, QLabel*> evaluated_;
+  QMap<QString, QWidget*> containers_;
+  QMap<QString, QString> originals_;
+  QSet<QString> pending_, numeric_;
+};

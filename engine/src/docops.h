@@ -68,6 +68,8 @@ public:
   const Change* nextRedo() const { return redo_.empty() ? nullptr : &redo_.back(); }
   void undo();
   void redo();
+  // Cancels the latest change without leaving a redo entry (for a live-preview session).
+  void discardLast();
   // Undoes one op of an earlier change (a line of an AI change card) as a new undo step.
   const Change& revertOne(const Change& change, size_t opIndex);
   // Ends the current group, so the next change with the same group starts a new step.

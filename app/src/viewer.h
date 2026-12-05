@@ -49,6 +49,8 @@ public:
   void setXray(bool on);
   void setSection(bool on);
   void setEdges(bool on);
+  // "edge" / "face" restricts picking for Edit Feature; empty restores normal picking.
+  void setPickMode(const QString& kind);
   bool xray() const { return xray_; }
   bool section() const { return section_; }
   QList<Pick> picks() const { return picks_; }
@@ -91,12 +93,16 @@ public:
   bool cancelDrafting();              // drops a mark being drawn; false if there was none
   QString hint() const;
   bool hasGeometry() const;
+  BuildPtr displayedResult() const { return result_; }
+  quint64 displayCount() const { return displayCount_; }
+  quint64 skippedDisplayCount() const { return skippedDisplayCount_; }
+  cad::json visibilityStats() const;
 
   QPaintEngine* paintEngine() const override { return nullptr; }
 
 signals:
   void picked(const QList<Pick>& picks);
-  void bodyRequested(const QString& featureId);  // double-click on a face of this feature
+  void bodyRequested(const QString& featureId, bool wholeBody);  // double-click a face; Alt selects its whole body
   void hoverPartChanged(const QString& partId);  // the part under the mouse ("" = none)
   void partMenuRequested(const QString& partId, const QPoint& globalPos);  // right-click without dragging
   void markClicked(int uid);
@@ -125,6 +131,11 @@ private:
   };
   void init();
   void restyle();
+  void restylePartStates(bool onlyChanged, const QSet<QString>& affectedParts = {});
+  bool hasBodyPresentation() const;
+  bool isBodyPresentation(const Handle(SelectMgr_SelectableObject)& object) const;
+  Handle(AIS_ColoredShape) partPresentation(const QString& part) const;
+  QList<Handle(AIS_ColoredShape)> presentations() const;
   Graphic3d_Vec2i pos(const QPointF& p) const;
   Aspect_VKeyFlags flags(Qt::KeyboardModifiers m) const;
   Aspect_VKeyMouse buttons(Qt::MouseButtons b) const;
@@ -148,14 +159,18 @@ private:
   Handle(V3d_View) view_;
   Handle(AIS_InteractiveContext) ctx_;
   Handle(AIS_ColoredShape) shape_;
+  QHash<QString, Handle(AIS_ColoredShape)> partShapes_;
+  QHash<QString, QString> displayedPartMap_;
   Handle(AIS_Shape) ghost_;
   Handle(Graphic3d_ClipPlane) clip_;
   BuildPtr result_;
+  quint64 displayCount_ = 0, skippedDisplayCount_ = 0;
   TopTools_IndexedMapOfShape faceMap_;
   TopTools_IndexedDataMapOfShapeListOfShape edgeMap_;
   QList<Pick> picks_;
   QTimer flashTimer_;
   bool xray_ = false, section_ = false, edges_ = true, dark_ = false, firstFit_ = true;
+  QString pickMode_;
   int drawnW_ = -1, drawnH_ = -1;  // window size the view last drew at (see paintEvent)
 
   // Reference meshes.
@@ -182,6 +197,10 @@ private:
   QHash<QString, QString> partMap_;               // feature id -> part id
   QSet<QString> hiddenParts_, transparentParts_;
   QSet<int> hiddenFaces_;                         // faces of hidden parts (not pickable)
+  QVector<int> facePartStates_;                   // last drawn state: visible, hidden, transparent
+  QHash<QString, QVector<int>> partFaces_;         // global face indices for each assembly part
+  quint64 visibilityUpdates_ = 0, visibilityConsidered_ = 0, visibilityChanged_ = 0;
+  qint64 visibilityRestyleMs_ = 0, visibilityRedisplayMs_ = 0, visibilityClearSelectionMs_ = 0;
   QString hoverPart_;
   bool hasComponents_ = false;  // the build has imported components with names
   QString componentOf(int face) const;

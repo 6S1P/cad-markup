@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "units": "mm",
+  "parameters": {"w": 60, "d": 40, "h": 25, "wall": 2, "lid_t": 3, "lift": 15},
+  "parts": [
+    {"id": "box", "name": "Box"},
+    {"id": "lid", "name": "Lid", "at": [0, 0, "h + lift"]}
+  ],
+  "features": [
+    {"id": "box_sketch", "type": "sketch", "name": "Box outline", "folder": "Housing", "plane": "XY",
+     "entities": [{"type": "rectangle", "width": "w", "height": "d", "r": 4}]},
+    {"id": "box_body", "type": "extrude", "name": "Box body", "folder": "Housing", "sketch": "box_sketch", "depth": "h"},
+    {"id": "box_shell", "type": "shell", "name": "Hollow out", "folder": "Housing", "faces": {"feature": "box_body", "at": "+z"}, "thickness": "wall"},
+    {"id": "lid_sketch", "type": "sketch", "name": "Lid outline", "part": "lid", "folder": "Cover", "plane": "XY",
+     "entities": [{"type": "rectangle", "width": "w", "height": "d", "r": 4}]},
+    {"id": "lid_plate", "type": "extrude", "name": "Lid plate", "part": "lid", "folder": "Cover", "sketch": "lid_sketch", "depth": "lid_t"},
+    {"id": "lip_sketch", "type": "sketch", "name": "Lip outline", "part": "lid", "folder": "Cover/Details", "plane": "XY",
+     "entities": [{"type": "rectangle", "width": "w - 2 * wall - 0.4", "height": "d - 2 * wall - 0.4", "r": 2}]},
+    {"id": "lip", "type": "extrude", "name": "Lip", "part": "lid", "folder": "Cover/Details", "sketch": "lip_sketch", "depth": 3, "direction": "reverse", "op": "add"},
+    {"id": "lid_hole", "type": "hole", "name": "Vent", "part": "lid", "folder": "Cover/Details", "plane": {"face": {"feature": "lid_plate", "normal": "+z"}},
+     "points": [[0, 0]], "d": 8, "through": true}
+  ]
+}
