@@ -276,8 +276,7 @@ void SketchEditor::evaluate() {
   }
   if (build_) {
     try {
-      cad::applySketchRelations(entities_, feature_.value("relations", json()), build_->params);
-      notice_.clear();
+      notice_ = QString::fromStdString(cad::applySketchRelations(entities_, feature_.value("relations", json()), build_->params));
     } catch (const std::exception& e) {
       notice_ = e.what();
     }
@@ -707,6 +706,10 @@ void SketchEditor::mousePressEvent(QMouseEvent* event) {
   if (tool_ == "select") {
     const int dimension = dimensionAt(event->position());
     if (dimension >= 0) { editDimension(dimension); return; }
+    // A free point under the cursor starts a drag (a dimensioned one just selects).
+    for (const PointHandle& handle : pointHandles()) {
+      if (length(screen({handle.mm.x(), handle.mm.y()}) - event->position()) <= 8 && startDrag(handle)) return;
+    }
     selected_ = entityAt(event->position());
     update();
     return;
@@ -730,6 +733,10 @@ void SketchEditor::mouseMoveEvent(QMouseEvent* event) {
   }
   hover_ = local(event->position());
   hasHover_ = true;
+  if (dragging_) {
+    dragTo(hover_);
+    return;
+  }
   const RelationMark* hovered = nullptr;
   if (relationsVisible_) {
     for (const RelationMark& mark : relationMarks_) {
@@ -746,6 +753,102 @@ void SketchEditor::mouseMoveEvent(QMouseEvent* event) {
 
 void SketchEditor::mouseReleaseEvent(QMouseEvent* event) {
   if (event->button() == Qt::MiddleButton || event->button() == Qt::RightButton) QApplication::sendEvent(viewer_, event);
+  if (event->button() == Qt::LeftButton && dragging_) finishDrag();
+}
+
+std::vector<SketchEditor::PointHandle> SketchEditor::pointHandles() const {
+  std::vector<PointHandle> out;
+  for (int i = 0; i < int(entities_.size()); ++i) {
+    const json& e = entities_[size_t(i)];
+    auto add = [&](const std::string& field, const json& value) {
+      try {
+        out.push_back({i, field, point(value)});
+      } catch (const std::exception&) {
+      }
+    };
+    const std::string type = e.value("type", "");
+    if (type == "line") {
+      add("a", e["a"]);
+      add("b", e["b"]);
+    } else if (type == "circle" && e.contains("center")) {
+      add("center", e["center"]);
+    } else if (type == "rectangle") {
+      if (e.contains("center")) add("center", e["center"]);
+      else if (e.contains("corner")) add("corner", e["corner"]);
+    } else if (type == "polygon") {
+      for (size_t k = 0; k < e["points"].size(); ++k) add("points." + std::to_string(k), e["points"][k]);
+    } else if (type == "path") {
+      add("start", e["start"]);
+      for (size_t k = 0; k < e["segments"].size(); ++k) {
+        const json& segment = e["segments"][k];
+        const std::string prefix = "segments." + std::to_string(k);
+        if (segment.contains("line")) add(prefix + ".line", segment["line"]);
+        else {
+          add(prefix + ".arc.through", segment["arc"]["through"]);
+          add(prefix + ".arc.to", segment["arc"]["to"]);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+bool SketchEditor::startDrag(const PointHandle& handle) {
+  // Only a point with a free coordinate moves; the solver says so without moving anything.
+  json probe = entities_;
+  const cad::SketchDrag at{handle.entity, handle.field, handle.mm.x(), handle.mm.y()};
+  try {
+    const cad::SketchSolve s = cad::solveSketch(probe, feature_.value("relations", json()), build_ ? build_->params : cad::Params{}, &at);
+    if (!s.message.empty() && !s.moved) {
+      notice_ = QString::fromStdString(s.message);
+      update();
+      return false;
+    }
+  } catch (const std::exception&) {
+    return false;
+  }
+  dragging_ = true;
+  dragMoved_ = false;
+  drag_ = handle;
+  dragBase_ = entities_;
+  return true;
+}
+
+void SketchEditor::dragTo(QPointF mm) {
+  json next = dragBase_;
+  const cad::SketchDrag at{drag_.entity, drag_.field, mm.x(), mm.y()};
+  const cad::Params params = build_ ? build_->params : cad::Params{};
+  try {
+    const cad::SketchSolve s = cad::solveSketch(next, feature_.value("relations", json()), params, &at);
+    if (!s.solved) return;  // the cursor is somewhere the relations cannot follow
+    entities_ = next;
+    dragMoved_ = true;
+    definition_ = cad::analyzeSketchDefinition(entities_, feature_.value("relations", json()), params);
+    definitionValid_ = true;
+  } catch (const std::exception&) {
+    return;
+  }
+  update();
+}
+
+void SketchEditor::finishDrag() {
+  dragging_ = false;
+  if (!dragMoved_) return;
+  json next = feature_;
+  next["entities"] = entities_;
+  emitFeature(next, {{"op", "set"}, {"id", feature_.value("id", "")}, {"path", "entities"}, {"value", next["entities"]}},
+              "Drag sketch geometry");
+}
+
+bool SketchEditor::dragPoint(int entity, const QString& field, double x, double y) {
+  for (const PointHandle& handle : pointHandles()) {
+    if (handle.entity != entity || handle.field != field.toStdString()) continue;
+    if (!startDrag(handle)) return false;
+    dragTo({x, y});
+    finishDrag();
+    return dragMoved_;
+  }
+  return false;
 }
 
 void SketchEditor::mouseDoubleClickEvent(QMouseEvent*) {}
@@ -912,13 +1015,15 @@ void SketchEditor::finishRelation() {
   next["relations"].push_back(relation);
   json test = next["entities"];
   try {
-    cad::applySketchRelations(test, next["relations"], build_ ? build_->params : cad::Params{});
+    const std::string conflict = cad::applySketchRelations(test, next["relations"], build_ ? build_->params : cad::Params{});
+    if (!conflict.empty()) throw std::runtime_error(conflict);
   } catch (const std::exception& e) {
     notice_ = e.what();
     picked_.clear();
     update();
     return;
   }
+  next["entities"] = test;  // the free geometry where the relation put it
   json ops = json::array({{{"op", "set"}, {"id", feature_.value("id", "")}, {"path", "relations"}, {"value", next["relations"]}}});
   if (next["entities"] != feature_["entities"]) {
     json entitiesOp = {{"op", "set"}, {"id", feature_.value("id", "")}, {"path", "entities"}, {"value", next["entities"]}};

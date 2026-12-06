@@ -1742,6 +1742,10 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       if (sketchAction == "expression") sketchEditor_->setDimensionText(0, "10 * 4 + 2", true);
       if (sketchAction == "invalid") sketchEditor_->setDimensionText(0, "-1");
       if (sketchAction == "relation") sketchEditor_->addRelation("tangent", 1, 2);
+      if (sketchAction == "drag") {
+        sketchEditor_->dragPoint(1, "b", 50, 50);  // a dimensioned point: refused, nothing changes
+        sketchEditor_->dragPoint(2, "b", 40, 30);  // the free post: follows up, stays perpendicular
+      }
       QApplication::processEvents();
       // captured even when other windows cover it.
       QString screenPath = path;

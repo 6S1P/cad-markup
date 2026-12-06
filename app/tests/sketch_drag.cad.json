@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "units": "mm",
+  "features": [
+    {
+      "id": "drag_sketch",
+      "type": "sketch",
+      "name": "Drag me",
+      "plane": "XY",
+      "entities": [
+        {"id": "plate", "type": "rectangle", "center": [0, 0], "width": 80, "height": 60},
+        {"id": "base", "type": "line", "a": [0, 0], "b": [30, 0], "construction": true},
+        {"id": "post", "type": "line", "a": [30, 0], "b": [30, 10], "construction": true, "free": true}
+      ],
+      "relations": [
+        {"type": "perpendicular", "a": {"entity": "base"}, "b": {"entity": "post"}},
+        {"type": "touch", "a": {"entity": "base"}, "b": {"entity": "post"}}
+      ]
+    }
+  ]
+}

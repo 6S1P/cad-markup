@@ -24,6 +24,9 @@ public:
   const cad::Frame& frame() const { return frame_; }
   bool setDimensionText(int index, const QString& text, bool expression = false);
   bool addRelation(const QString& type, int a, int b, int guide = -1);
+  // Drags a point of an entity ("a", "center", "points.2", "segments.0.line", ...) to x, y (mm)
+  // and lets go, as the mouse would. False if the point is fixed by its numbers.
+  bool dragPoint(int entity, const QString& field, double x, double y);
 
 signals:
   void editOps(const OpList& ops, const QString& label);
@@ -98,4 +101,18 @@ private:
   bool definitionValid_ = false;
   bool relationsVisible_ = true;
   std::vector<RelationMark> relationMarks_;
+
+  // Dragging a free point: the solver moves the other free values so the relations hold.
+  struct PointHandle {
+    int entity = -1;
+    std::string field;
+    QPointF mm;
+  };
+  std::vector<PointHandle> pointHandles() const;
+  bool startDrag(const PointHandle& handle);
+  void dragTo(QPointF mm);
+  void finishDrag();
+  bool dragging_ = false, dragMoved_ = false;
+  PointHandle drag_;
+  cad::json dragBase_;
 };

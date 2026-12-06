@@ -388,6 +388,34 @@ int main(int argc, char** argv) {
     QImage offscreen(base + ".png"), real(base + "-screen.png");
     check(!offscreen.isNull() && !real.isNull(), "sketch " + action + ": both view captures are written");
   }
+  // Dragging a free point: the solver moves it, keeps the relations, and never moves numbers.
+  {
+    QString base = tmp.filePath("sketch-drag");
+    QProcess p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-sketch-drag"));
+    env.insert("CAD_MARKUP_DEMO_SKETCH", "drag");
+    env.remove("CAD_MARKUP_DEMO_SEND");
+    p.setProcessEnvironment(env);
+    QString fixture = QDir(examples.filePath("../../app/tests")).absoluteFilePath("sketch_drag.cad.json");
+    p.start(exe, {fixture, "--shot", base + ".png", "--edit-sketch", "drag_sketch", "--light"});
+    bool done = p.waitForFinished(90000);
+    if (!done) p.kill();
+    check(done && p.exitCode() == 0, "sketch drag: app ran and quit");
+    QFile rf(base + "-report.json");
+    QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+    QJsonArray entities = rep["editedSketch"].toObject()["entities"].toArray();
+    QJsonArray baseEnd = entities.size() == 3 ? entities[1].toObject()["b"].toArray() : QJsonArray();
+    QJsonArray postEnd = entities.size() == 3 ? entities[2].toObject()["b"].toArray() : QJsonArray();
+    QJsonArray postStart = entities.size() == 3 ? entities[2].toObject()["a"].toArray() : QJsonArray();
+    check(baseEnd.size() == 2 && baseEnd[0].toDouble() == 30 && baseEnd[1].toDouble() == 0,
+          "sketch drag: a dimensioned point does not move");
+    check(postEnd.size() == 2 && std::abs(postEnd[0].toDouble() - 30) < 1e-6 && std::abs(postEnd[1].toDouble() - 30) < 1e-6 &&
+              postStart.size() == 2 && std::abs(postStart[0].toDouble() - 30) < 1e-6 && std::abs(postStart[1].toDouble()) < 1e-6,
+          "sketch drag: the free end follows the cursor and the relations still hold");
+    check(rep["historySize"].toInt() == 1 && rep["sketchDegreesOfFreedom"].toInt() == 1,
+          "sketch drag: one undoable edit; the post's length is still free");
+  }
   // Edit Feature opens a sketch's dependent solid; Edit Sketch returns to the same 2D session.
   {
     QString base = tmp.filePath("edit-modes");
