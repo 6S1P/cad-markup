@@ -358,7 +358,17 @@ void EditFeaturePanel::setStatus(const cad::FeatureStatus* status) {
 
 void EditFeaturePanel::setBuild(BuildPtr build) {
   build_ = std::move(build);
-  for (auto it = edits_.begin(); it != edits_.end(); ++it) updateEvaluated(it.key());
+  refreshing_ = true;
+  for (auto it = edits_.begin(); it != edits_.end(); ++it) {
+    const QString path = it.key();
+    if (numeric_.contains(path) && !expressionMode() && !pending_.contains(path)) {
+      const QString shown = displayValue(path);
+      it.value()->setText(shown);
+      originals_[path] = shown;
+    }
+    updateEvaluated(path);
+  }
+  refreshing_ = false;
 }
 
 void EditFeaturePanel::setPickDisplay(bool on) {
