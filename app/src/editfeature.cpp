@@ -227,28 +227,88 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
     consumed_ << "sketch" << "through_all" << "depth" << "direction" << "op";
     sketch();
     editSketch();
-    auto* end = addCombo("through_all", "End condition", {"false", "true"}, feature_.value("through_all", false) ? "true" : "false");
-    end->setItemText(0, "Blind");
-    end->setItemText(1, "Through all");
+    // SolidWorks end conditions: Blind, Through All, Through All - Both, Mid-Plane, and Reverse
+    // Direction. They map onto "through_all" and "direction".
+    const json through = value("through_all", false);
+    const bool isThrough = through.is_boolean() ? through.get<bool>() : through == json("true");
+    const std::string defaultDirection = feature_.value("op", "") == "cut" ? (isThrough ? "both" : "reverse") : "normal";
+    const json dirValue = value("direction", defaultDirection);
+    const std::string direction = dirValue.is_string() ? dirValue.get<std::string>() : defaultDirection;
+    auto* end = new QComboBox(form_);
+    end->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    end->addItem("Blind", "blind");
+    end->addItem("Through All", "through");
+    end->addItem("Through All - Both", "through-both");
+    end->addItem("Mid-Plane", "mid");
+    end->setCurrentIndex(end->findData(isThrough ? (direction == "both" ? "through-both" : "through") : direction == "both" ? "mid" : "blind"));
+    rows_->addRow("End condition", end);
+    containers_["through_all"] = end;
+    auto* reverse = new QCheckBox("Reverse direction", form_);
+    reverse->setChecked(direction == "reverse");
+    rows_->addRow("", reverse);
+    containers_["direction"] = reverse;
     addText("depth", "Depth", true);
     if (!feature_.contains("depth")) {
       edits_["depth"]->setText("10");
       originals_["depth"] = "10";
     }
-    std::string defaultDirection = feature_.value("op", "") == "cut" ? (feature_.value("through_all", false) ? "both" : "reverse") : "normal";
-    auto* direction = addCombo("direction", "Direction", {"normal", "reverse", "both"}, QString::fromStdString(value("direction", defaultDirection).get<std::string>()));
-    direction->setItemText(0, "Normal");
-    direction->setItemText(1, "Reverse");
-    direction->setItemText(2, "Both");
     op();
-    auto depthVisible = [this, end]() { if (containers_.contains("depth")) containers_["depth"]->setVisible(end->currentData().toString() != "true"); };
-    connect(end, &QComboBox::activated, this, depthVisible);
-    depthVisible();
+    auto sync = [this, end, reverse]() {
+      const QString mode = end->currentData().toString();
+      const bool both = mode == "mid" || mode == "through-both";
+      reverse->setEnabled(!both);
+      if (containers_.contains("depth")) containers_["depth"]->setVisible(mode == "blind" || mode == "mid");
+    };
+    auto apply = [this, end, reverse, sync]() {
+      sync();
+      if (refreshing_) return;
+      const QString mode = end->currentData().toString();
+      const bool through = mode == "through" || mode == "through-both";
+      const std::string dir = mode == "mid" || mode == "through-both" ? "both" : reverse->isChecked() ? "reverse" : "normal";
+      std::vector<json> ops;
+      if (valueAt(feature_, "through_all") != json(through)) {
+        setAt(feature_, "through_all", through);
+        ops.push_back({{"op", "set"}, {"id", id_.toStdString()}, {"path", "through_all"}, {"value", through}});
+      }
+      if (valueAt(feature_, "direction") != json(dir)) {
+        setAt(feature_, "direction", dir);
+        ops.push_back({{"op", "set"}, {"id", id_.toStdString()}, {"path", "direction"}, {"value", dir}});
+      }
+      if (!ops.empty()) emit editOps(OpList(std::move(ops)), "Edit feature");
+    };
+    connect(end, &QComboBox::activated, this, apply);
+    connect(reverse, &QCheckBox::toggled, this, apply);
+    sync();
   } else if (type_ == "revolve") {
     consumed_ << "sketch" << "axis" << "angle" << "op";
     sketch();
     editSketch();
-    addText("axis", "Axis");
+    // Axis: the sketch's horizontal or vertical axis, or one of its centerlines (as in SolidWorks).
+    auto* axis = new QComboBox(form_);
+    axis->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    axis->addItem("Sketch horizontal axis", QString::fromStdString(json("x").dump()));
+    axis->addItem("Sketch vertical axis", QString::fromStdString(json("y").dump()));
+    for (const auto& f : doc_.value("features", json::array())) {
+      if (f.value("id", "") != feature_.value("sketch", "") || !feature_["sketch"].is_string()) continue;
+      int n = 0;
+      for (const json& e : f.value("entities", json::array())) {
+        if (e.value("type", "") != "line" || !e["a"].is_array() || !e["b"].is_array()) continue;
+        try {
+          const double ax = e["a"][0].get<double>(), ay = e["a"][1].get<double>();
+          const json a = {{"point", {ax, ay}}, {"dir", {e["b"][0].get<double>() - ax, e["b"][1].get<double>() - ay}}};
+          axis->addItem(QString("Centerline%1").arg(++n), QString::fromStdString(a.dump()));
+        } catch (const std::exception&) {
+        }
+      }
+    }
+    const QString current = QString::fromStdString(value("axis", "y").dump());
+    if (axis->findData(current) < 0) axis->addItem("Custom: " + current, current);
+    axis->setCurrentIndex(axis->findData(current));
+    rows_->addRow("Axis of revolution", axis);
+    containers_["axis"] = axis;
+    connect(axis, &QComboBox::activated, this, [this, axis](int) {
+      if (!refreshing_) emitNow("axis", json::parse(axis->currentData().toString().toStdString()));
+    });
     addText("angle", "Angle (degrees)", true);
     if (!feature_.contains("angle")) {
       edits_["angle"]->setText("360");

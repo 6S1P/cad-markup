@@ -668,6 +668,13 @@ int main(int argc, char** argv) {
     QJsonObject onFace = commandRun("sketch-face", bracket, "pick=face:5;sketch;at=0,0;at=4,0;at=4,4;at=0,4;at=0,0;extrude;accept");
     check(onFace["statuses"].toObject()["sketch1"].toString() == "ok" && onFace["statuses"].toObject()["extrude1"].toString() == "ok",
           "sketch: a sketch on a picked flat face extrudes");
+    // Revolve (M3): a centerline in the sketch is the axis. A 10 x 10 profile 10..20 mm from it
+    // makes a ring of pi (20^2 - 10^2) 10.
+    QJsonObject plain = commandRun("revolve-none", bracket, "");
+    QJsonObject ring = commandRun("revolve-axis", bracket, "sketch=XZ;tool=rectangle;at=60,0;at=70,10;tool=centerline;at=50,-10;at=50,20;revolve;accept");
+    check(ring["statuses"].toObject()["revolve1"].toString() == "ok" &&
+              std::abs(ring["volume"].toDouble() - plain["volume"].toDouble() - M_PI * 300 * 10) < 1,
+          "revolve: the sketch centerline is the axis");
   }
   // Folder suppression includes nested folders and forms one undo step.
   for (const QString& action : {QString("suppressed"), QString("restored")}) {

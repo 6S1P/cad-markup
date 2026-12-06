@@ -490,6 +490,14 @@ void MainWindow::insertFeature(const QString& command) {
     if (type == "extrude") f["depth"] = std::string(kind.op) == "cut" ? 5 : 10;
     else {
       f["axis"] = "y";
+      // A centerline in the sketch is the axis, as in SolidWorks.
+      for (const json& e : featureOf(sketchId).value("entities", json::array()))
+        if (e.value("type", "") == "line" && e["a"].is_array() && e["b"].is_array() && e["a"][0].is_number() && e["a"][1].is_number() &&
+            e["b"][0].is_number() && e["b"][1].is_number()) {
+          const double ax = e["a"][0].get<double>(), ay = e["a"][1].get<double>();
+          f["axis"] = {{"point", {ax, ay}}, {"dir", {e["b"][0].get<double>() - ax, e["b"][1].get<double>() - ay}}};
+          break;
+        }
       f["angle"] = 360;
     }
     if (std::string(kind.op) == "cut") f["op"] = "cut";
