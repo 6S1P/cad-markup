@@ -2,6 +2,7 @@
 
 #include <cctype>
 #include <cmath>
+#include <map>
 #include <set>
 
 namespace cad {
@@ -82,6 +83,18 @@ private:
       double v = 0;
       try { v = std::stod(s_.substr(i_), &used); } catch (...) { fail("bad number"); }
       i_ += used;
+      // A unit right after the number (SolidWorks number boxes): 1in, 2", 3cm, 0.5ft, 45deg, 1rad.
+      if (i_ < s_.size() && s_[i_] == '"') { ++i_; return v * 25.4; }
+      size_t e = i_;
+      while (e < s_.size() && std::isalpha(static_cast<unsigned char>(s_[e]))) ++e;
+      if (e > i_ && (e == s_.size() || !(std::isalnum(static_cast<unsigned char>(s_[e])) || s_[e] == '_'))) {
+        static const std::map<std::string, double> units = {{"mm", 1}, {"cm", 10}, {"m", 1000}, {"in", 25.4}, {"inch", 25.4},
+                                                            {"ft", 304.8}, {"deg", 1}, {"rad", 180 / kPi}, {"um", 0.001}};
+        const auto u = units.find(s_.substr(i_, e - i_));
+        if (u == units.end()) fail("unknown unit \"" + s_.substr(i_, e - i_) + "\" (use mm, cm, m, in, ft, deg or rad)");
+        i_ = e;
+        v *= u->second;
+      }
       return v;
     }
     if (std::isalpha(static_cast<unsigned char>(c)) || c == '_') {

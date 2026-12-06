@@ -101,6 +101,7 @@ public:
   }
 
 private:
+  void applyMates(const Document& doc, RebuildResult& res, std::map<std::string, State>& states, std::vector<Shape>& bodies);
   struct Step {
     State state;  // state after this feature
     FeatureStatus status;

@@ -23,6 +23,7 @@
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBndLib.hxx>
+#include <BRepAlgoAPI_Common.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
@@ -41,6 +42,7 @@
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepOffsetAPI_DraftAngle.hxx>
 #include <BRepOffsetAPI_MakePipe.hxx>
+#include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepTools.hxx>
 #include <BRepOffsetAPI_MakeOffset.hxx>
@@ -56,6 +58,8 @@
 #include <GCPnts_AbscissaPoint.hxx>
 #include <GC_MakeArcOfCircle.hxx>
 #include <GProp_GProps.hxx>
+#include <GProp_PrincipalProps.hxx>
+#include <gp_Mat.hxx>
 #include <IFSelect_ReturnStatus.hxx>
 #include <Message.hxx>
 #include <Message_Messenger.hxx>
@@ -650,6 +654,39 @@ public:
     });
   }
 
+  Shape polyline3d(const std::vector<Vec3>& pts, double r) override {
+    return guarded("3D sketch", [&] {
+      if (pts.size() < 2) throw KernelError("a 3D sketch needs two or more points");
+      BRepBuilderAPI_MakeWire mw;
+      // Rounded corners: each inner corner becomes an arc of radius r tangent to both lines.
+      gp_Pnt from = P(pts[0]);
+      for (size_t i = 1; i < pts.size(); ++i) {
+        const gp_Pnt at = P(pts[i]);
+        if (r > 0 && i + 1 < pts.size()) {
+          const gp_Vec in(at, from), out(at, P(pts[i + 1]));
+          const double angle = in.Angle(out);  // between the two legs at the corner
+          if (in.Magnitude() > 1e-9 && out.Magnitude() > 1e-9 && angle > 1e-6 && angle < M_PI - 1e-6) {
+            const double cut = r / std::tan(angle / 2);
+            if (cut < in.Magnitude() && cut < out.Magnitude()) {
+              const gp_Pnt a = at.Translated(in.Normalized() * cut), b = at.Translated(out.Normalized() * cut);
+              const gp_Vec bis = (in.Normalized() + out.Normalized()).Normalized();
+              const gp_Pnt c = at.Translated(bis * (r / std::sin(angle / 2)));
+              const gp_Pnt m = c.Translated(gp_Vec(c, at).Normalized() * r);
+              if (from.Distance(a) > 1e-9) mw.Add(BRepBuilderAPI_MakeEdge(from, a).Edge());
+              mw.Add(BRepBuilderAPI_MakeEdge(GC_MakeArcOfCircle(a, m, b).Value()).Edge());
+              from = b;
+              continue;
+            }
+          }
+        }
+        if (from.Distance(at) > 1e-9) mw.Add(BRepBuilderAPI_MakeEdge(from, at).Edge());
+        from = at;
+      }
+      if (!mw.IsDone()) throw KernelError("3D sketch: the pieces do not join up");
+      return wrap(mw.Wire());
+    });
+  }
+
   Shape sweep(const Shape& region, const Shape& path) override {
     return guarded("sweep", [&] {
       BRepOffsetAPI_MakePipe pipe(TopoDS::Wire(occ(path)), occ(region));
@@ -789,6 +826,14 @@ public:
     });
   }
 
+  double minDistance(const Shape& a, const Shape& b) override {
+    return guarded("distance", [&] {
+      BRepExtrema_DistShapeShape d(occ(a), occ(b));
+      if (!d.IsDone()) throw KernelError("distance failed");
+      return d.Value();
+    });
+  }
+
   OpResult draft(const Shape& body, const std::vector<int>& faces, Vec3 pull, Vec3 neutralPoint, double angleDeg) override {
     std::lock_guard<std::mutex> lock(blendMutex());
     return guarded("draft", [&] {
@@ -901,6 +946,48 @@ public:
     int n = 0;
     for (TopExp_Explorer ex(occ(s), TopAbs_SOLID); ex.More(); ex.Next()) ++n;
     return n;
+  }
+
+  MassProps massProps(const Shape& s) override {
+    return guarded("mass properties", [&] {
+      MassProps m;
+      GProp_GProps v, a;
+      BRepGProp::VolumeProperties(occ(s), v);
+      BRepGProp::SurfaceProperties(occ(s), a);
+      m.volume = v.Mass();
+      m.area = a.Mass();
+      const gp_Pnt c = v.CentreOfMass();
+      m.centroid = {c.X(), c.Y(), c.Z()};
+      const gp_Mat I = v.MatrixOfInertia();  // about the center of mass
+      m.inertia = {I(1, 1), I(2, 2), I(3, 3), I(1, 2), I(1, 3), I(2, 3)};
+      double p1 = 0, p2 = 0, p3 = 0;
+      v.PrincipalProperties().Moments(p1, p2, p3);
+      std::array<double, 3> p{p1, p2, p3};
+      std::sort(p.begin(), p.end());
+      m.principal = p;
+      return m;
+    });
+  }
+
+  MassProps sectionProps(const Shape& s, Vec3 o, Vec3 n) override {
+    return guarded("section properties", [&] {
+      MassProps m;
+      Bnd_Box box;
+      BRepBndLib::Add(occ(s), box);
+      if (box.IsVoid()) return m;
+      const double size = std::sqrt(box.SquareExtent()) * 2 + 10;
+      const TopoDS_Face plane = BRepBuilderAPI_MakeFace(gp_Pln(P(o), gp_Dir(n.x, n.y, n.z)), -size, size, -size, size).Face();
+      BRepAlgoAPI_Common cut(occ(s), plane);
+      if (!cut.IsDone()) throw KernelError("the section cut failed");
+      GProp_GProps g;
+      BRepGProp::SurfaceProperties(cut.Shape(), g);
+      m.area = g.Mass();
+      if (m.area > 1e-12) {
+        const gp_Pnt c = g.CentreOfMass();
+        m.centroid = {c.X(), c.Y(), c.Z()};
+      }
+      return m;
+    });
   }
 
   double volume(const Shape& s) override {

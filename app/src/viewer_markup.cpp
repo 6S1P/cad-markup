@@ -32,6 +32,10 @@
 #include <gp_Cylinder.hxx>
 #include <gp_Lin.hxx>
 #include <gp_Pln.hxx>
+#include <BRepExtrema_DistShapeShape.hxx>
+#include <BRepGProp.hxx>
+#include <GProp_GProps.hxx>
+#include <TopLoc_Location.hxx>
 
 #include "theme.h"
 #include "viewer.h"
@@ -168,7 +172,10 @@ QString Viewer::hint() const {
   if (tool_ == "pin") return "Click the model to pin a note";
   if (tool_ == "pen") return "Draw on the model · middle-drag to rotate";
   if (tool_ == "arrow") return "Drag from the surface to show a direction · click for an arrow at the surface";
-  if (tool_ == "measure") return drafting_ ? "Click the second point · Esc to cancel" : "Click the first point";
+  if (tool_ == "measure") {
+    const QString pre = measureInfo_.isEmpty() ? "" : measureInfo_ + "  ·  ";
+    return pre + (drafting_ ? "Click the second point · Esc to cancel" : "Click the first point");
+  }
   if (tool_ == "erase") return "Click a mark to delete it";
   if (pickMode_ == "edge") return "Click an edge to add or remove it · middle rotate · right pan · wheel zoom";
   if (pickMode_ == "face") return "Click a face to add or remove it · middle rotate · right pan · wheel zoom";
@@ -234,6 +241,44 @@ void Viewer::hideRecalled() {
   recalled_.clear();
   emit hintChanged(hint());
   drawMarks();
+}
+
+// "Face: 120 mm² · perimeter 44 mm" for the clicked face (SolidWorks' Measure shows both).
+QString Viewer::faceInfo(const Hit& h) const {
+  if (h.face < 0 || h.face >= faceMap_.Extent()) return "";
+  try {
+    const TopoDS_Face f = TopoDS::Face(faceMap_(h.face + 1));
+    GProp_GProps area, edges;
+    BRepGProp::SurfaceProperties(f, area);
+    BRepGProp::LinearProperties(f, edges);
+    auto n = [](double v) { return QString::number(v, 'f', v < 100 ? 2 : 1); };
+    return QString("Face: area %1 mm² · perimeter %2 mm").arg(n(area.Mass()), n(edges.Mass()));
+  } catch (const Standard_Failure&) {
+    return "";
+  }
+}
+
+// The XYZ deltas of a measure and, for two faces, their minimum distance.
+QString Viewer::measureExtras(const Mark& m, const Hit& a, const Hit& b) const {
+  if (m.points.size() < 2) return "";
+  auto n = [](double v) { return QString::number(std::abs(v) < 5e-4 ? 0.0 : v, 'f', 2); };
+  QString s;
+  if (m.measure == "angle") s = "Angle " + m.measureText();
+  else s = QString("Distance %1  ·  dX %2  dY %3  dZ %4").arg(m.measureText(), n(m.points[1][0] - m.points[0][0]), n(m.points[1][1] - m.points[0][1]), n(m.points[1][2] - m.points[0][2]));
+  if (a.face >= 0 && b.face >= 0 && a.face < faceMap_.Extent() && b.face < faceMap_.Extent() && a.face != b.face) {
+    try {
+      auto placed = [this](const Hit& h) {
+        TopoDS_Shape f = faceMap_(h.face + 1);
+        Handle(AIS_ColoredShape) p = partShapes_.isEmpty() ? shape_ : partPresentation(partMap_.value(h.owner));
+        if (!p.IsNull()) f = f.Moved(TopLoc_Location(p->LocalTransformation()));
+        return f;
+      };
+      BRepExtrema_DistShapeShape d(placed(a), placed(b));
+      if (d.IsDone() && d.NbSolution() > 0) s += QString("  ·  min %1 mm").arg(n(d.Value()));
+    } catch (const Standard_Failure&) {
+    }
+  }
+  return s;
 }
 
 void Viewer::smartMeasure(Mark& m, const Hit& a, const Hit& b) const {
@@ -387,6 +432,7 @@ bool Viewer::measureBetween(const P3& a, const P3& b) {
   m.owner = ha.owner;
   m.face = ha.face;
   smartMeasure(m, ha, hb);
+  measureInfo_ = measureExtras(m, ha, hb);
   markup_->add(m);
   return true;
 }
@@ -556,6 +602,7 @@ void Viewer::markupPress(QMouseEvent* e) {
     if (!drafting_) {
       start("measure");
       measureFirst_ = h;
+      measureInfo_ = faceInfo(h);
       draft_.points = {p3(h.point), p3(h.point)};
       drafting_ = true;
       emit hintChanged(hint());
@@ -563,6 +610,7 @@ void Viewer::markupPress(QMouseEvent* e) {
       draft_.points[1] = p3(h.point);
       Mark m = draft_;
       smartMeasure(m, measureFirst_, h);
+      measureInfo_ = measureExtras(m, measureFirst_, h);
       drafting_ = false;
       draft_ = Mark();
       emit hintChanged(hint());

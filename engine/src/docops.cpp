@@ -208,8 +208,20 @@ void applyOne(json& root, const json& op, json& inverse, std::string& line, std:
     std::string what = kind == "meshes" ? "reference mesh" : kind == "sheets" ? "sketch sheet" : "part";
     line = after > before ? "Added a " + what : after < before ? "Removed a " + what
          : kind == "meshes" ? "Changed reference meshes" : kind == "sheets" ? "Edited a sketch sheet" : "Moved or renamed a part";
+  } else if (kind == "meta") {
+    // Document-level settings the rebuild ignores: material, appearance (colors), configurations,
+    // display states, tree folders.
+    static const std::set<std::string> keys = {"material", "appearance", "configurations", "configuration", "display_states", "folders"};
+    const std::string key = op.value("key", "");
+    if (!keys.count(key)) throw DocError("meta: \"key\" must be one of material, appearance, configurations, configuration, display_states, folders");
+    json old = root.contains(key) ? root[key] : json();
+    json value = op.contains("value") ? op["value"] : json();
+    if (value.is_null()) root.erase(key);
+    else root[key] = value;
+    inverse = {{"op", "meta"}, {"key", key}, {"value", old}};
+    line = "Changed " + key;
   } else {
-    throw DocError("unknown op \"" + kind + "\" (use set, insert, delete, move, param, rollback, meshes, sheets, parts)");
+    throw DocError("unknown op \"" + kind + "\" (use set, insert, delete, move, param, rollback, meshes, sheets, parts, meta)");
   }
 }
 

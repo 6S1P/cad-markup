@@ -220,3 +220,12 @@ TEST_CASE("a part's own parameter") {
   CHECK_THROWS_AS(applyOps(doc, {{{"op", "param"}, {"part", "nope"}, {"name", "rib"}, {"value", 3}}}), DocError);
   CHECK_THROWS_AS(applyOps(doc, {{{"op", "param"}, {"part", "main"}, {"name", "w"}, {"value", 3}}}), DocError);  // shared name
 }
+
+TEST_CASE("meta: document settings (material, appearance, ...) and their undo") {
+  json doc = sample();
+  auto a = applyOps(doc, {{{"op", "meta"}, {"key", "material"}, {"value", "Aluminum 6061"}}});
+  CHECK(doc["material"] == "Aluminum 6061");
+  applyOps(doc, a.inverse);
+  CHECK(doc == sample());
+  CHECK_THROWS(applyOps(doc, {{{"op", "meta"}, {"key", "features"}, {"value", 1}}}));
+}

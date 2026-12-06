@@ -90,7 +90,7 @@ EditFeaturePanel::EditFeaturePanel(QWidget* parent) : QWidget(parent) {
     auto* shortcut = new QShortcut(QKeySequence(key), this);
     shortcut->setContext(Qt::WidgetWithChildrenShortcut);
     connect(shortcut, &QShortcut::activated, this, [this, key]() {
-      if (key == Qt::Key_Escape) { discardPending(); emit cancelled(); return; }
+      if (key == Qt::Key_Escape) { pressEscape(); return; }
       pressEnter();
     });
   }
@@ -154,6 +154,27 @@ void EditFeaturePanel::pressEnter() {
   }
   flush();
   emit accepted();
+}
+
+void EditFeaturePanel::pressEscape() {
+  QWidget* focus = focusWidget();
+  if (focus && focus != this && isAncestorOf(focus) && qobject_cast<QLineEdit*>(focus)) {
+    for (auto it = edits_.begin(); it != edits_.end(); ++it) {
+      if (it.value() != focus) continue;
+      const QString path = it.key();
+      if (pending_.contains(path) || (originals_.contains(path) && it.value()->text() != originals_[path])) {
+        pending_.remove(path);
+        if (pending_.isEmpty()) debounce_.stop();
+        refreshing_ = true;
+        if (originals_.contains(path)) it.value()->setText(originals_[path]);
+        refreshing_ = false;
+      }
+      setFocus(Qt::OtherFocusReason);
+      return;
+    }
+  }
+  discardPending();
+  emit cancelled();
 }
 
 void EditFeaturePanel::flush() {

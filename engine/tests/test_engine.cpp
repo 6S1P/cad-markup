@@ -959,3 +959,110 @@ TEST_CASE("missing references: a pick whose face is gone says so") {
   CHECK(r.features.at(4).message.find("mm away") != std::string::npos);  // moved: nearest is far
   CHECK(r.features.at(5).message.find("missing reference") != std::string::npos);  // a feature with no faces
 }
+
+TEST_CASE("assembly mates: coincident, distance, concentric") {
+  Engine e(kernel());
+  // A 20 x 20 x 10 box and a 10 x 10 x 4 plate with a pin, built off to the side.
+  auto build2 = [&](const std::string& mates) {
+    return build(e, parseDocument(R"({"version": 1, "units": "mm", "parameters": {}, "parts": [
+      {"id": "box", "name": "Box"},
+      {"id": "plate", "name": "Plate", "at": [50, 30, 7], "mates": )" + mates + R"(}],
+      "features": [
+      {"id": "s1", "type": "sketch", "part": "box", "plane": "XY", "entities": [{"type": "rectangle", "width": 20, "height": 20}, {"type": "circle", "center": [5, 5], "r": 2}]},
+      {"id": "b", "type": "extrude", "part": "box", "sketch": "s1", "depth": 10},
+      {"id": "s2", "type": "sketch", "part": "plate", "plane": "XY", "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+      {"id": "p", "type": "extrude", "part": "plate", "sketch": "s2", "depth": 4},
+      {"id": "s3", "type": "sketch", "part": "plate", "plane": "XY", "entities": [{"type": "circle", "center": [0, 0], "r": 2}]},
+      {"id": "pin", "type": "extrude", "part": "plate", "sketch": "s3", "depth": 6, "direction": "reverse"}]})"));
+  };
+  auto plate = [](const RebuildResult& r) { return r.parts.at(1); };
+  // The plate's bottom on the box's top.
+  auto c = build2(R"([{"type": "coincident", "face": {"feature": "p", "normal": "-z"}, "to": {"part": "box", "face": {"normal": "+z"}}}])");
+  CHECK(plate(c).error.empty());
+  CHECK(plate(c).bounds[0].z == doctest::Approx(4));  // pin goes 6 below the plate's bottom at z 10
+  // 3 mm above it.
+  auto d = build2(R"([{"type": "distance", "face": {"feature": "p", "normal": "-z"}, "to": {"part": "box", "face": {"normal": "+z"}}, "distance": 3}])");
+  CHECK(plate(d).bounds[0].z == doctest::Approx(7));
+  // And the pin in the hole: x, y follow the hole's axis (5, 5).
+  auto k = build2(R"([{"type": "coincident", "face": {"feature": "p", "normal": "-z"}, "to": {"part": "box", "face": {"normal": "+z"}}},
+                      {"type": "concentric", "face": {"feature": "pin", "type": "cylinder"}, "to": {"part": "box", "face": {"type": "cylinder"}}}])");
+  CHECK(plate(k).error.empty());
+  CHECK((plate(k).bounds[0].x + plate(k).bounds[1].x) / 2 == doctest::Approx(5));
+  CHECK((plate(k).bounds[0].y + plate(k).bounds[1].y) / 2 == doctest::Approx(5));
+}
+
+TEST_CASE("sub-assembly mates: the group moves as one; its parts' own mates still apply") {
+  Engine e(kernel());
+  // A base box; a group "arm" holding two 4 mm cubes, built 30 mm up. The group mates through
+  // cube a: a's bottom on the base's top; cube b follows. Then b's own mate (flexible) slides it 5 up.
+  auto r = build(e, parseDocument(R"({"version": 1, "units": "mm", "parameters": {}, "parts": [
+    {"id": "base", "name": "Base"},
+    {"id": "arm", "name": "Arm", "mates": [{"type": "coincident", "of": "a", "face": {"normal": "-z"}, "to": {"part": "base", "face": {"normal": "+z"}}}]},
+    {"id": "a", "name": "A", "in": "arm", "at": [0, 0, 30]},
+    {"id": "b", "name": "B", "in": "arm", "at": [10, 0, 30],
+     "mates": [{"type": "distance", "face": {"normal": "-z"}, "to": {"part": "base", "face": {"normal": "+z"}}, "distance": 5}]}],
+    "features": [
+    {"id": "s0", "type": "sketch", "part": "base", "plane": "XY", "entities": [{"type": "rectangle", "width": 40, "height": 20}]},
+    {"id": "e0", "type": "extrude", "part": "base", "sketch": "s0", "depth": 10},
+    {"id": "s1", "type": "sketch", "part": "a", "plane": "XY", "entities": [{"type": "rectangle", "width": 4, "height": 4}]},
+    {"id": "e1", "type": "extrude", "part": "a", "sketch": "s1", "depth": 4},
+    {"id": "s2", "type": "sketch", "part": "b", "plane": "XY", "entities": [{"type": "rectangle", "width": 4, "height": 4}]},
+    {"id": "e2", "type": "extrude", "part": "b", "sketch": "s2", "depth": 4}]})"));
+  auto part = [&](const std::string& id) { for (const auto& p : r.parts) if (p.id == id) return p; return PartResult(); };
+  CHECK(part("arm").error.empty());
+  CHECK(part("a").bounds[0].z == doctest::Approx(10));  // on the base
+  CHECK(part("b").bounds[0].z == doctest::Approx(15));  // followed the group to 10, then its own mate: 5 above
+}
+
+TEST_CASE("reference geometry: mid plane, normal to edge, coordinate system, point") {
+  Engine e(kernel());
+  auto r = build(e, doc(std::string("[") + kBox + R"(,
+    {"id": "mid", "type": "plane", "midplane": [{"normal": "+z"}, {"normal": "-z"}]},
+    {"id": "nt", "type": "plane", "normal_to": {"parallel": "x", "near": [[0, -15, 10]]}},
+    {"id": "cs", "type": "coordinate_system", "origin": [1, 2, 3], "x": [0, 1, 0], "z": [0, 0, 1]},
+    {"id": "pt", "type": "point", "face": {"normal": "+z"}},
+    {"id": "s2", "type": "sketch", "plane": "mid", "entities": [{"type": "rectangle", "width": 4, "height": 4}]},
+    {"id": "e2", "type": "extrude", "sketch": "s2", "end": "up_to_vertex", "vertex": "pt", "op": "add"}])", kBoxParams));
+  CHECK(r.sketchFrames.at("mid").origin.z == doctest::Approx(5));
+  CHECK(std::abs(r.sketchFrames.at("nt").normal.x) == doctest::Approx(1));
+  CHECK(r.sketchFrames.at("cs").xdir.y == doctest::Approx(1));
+  CHECK(r.refAxes.at("cs/y").second.x == doctest::Approx(-1));
+  CHECK(r.refAxes.at("pt").first.z == doctest::Approx(10));
+}
+
+TEST_CASE("3D sketch: a bent path in space for a sweep") {
+  Engine e(kernel());
+  // A circle r 1 swept along 10 up, then 10 along x, then 10 along y (corners rounded r 3).
+  auto r = build(e, doc(R"([{"id": "p", "type": "sketch", "plane": "XY", "entities": [{"type": "circle", "center": [0, 0], "r": 1}]},
+    {"id": "path", "type": "sketch3d", "points": [[0, 0, 0], [0, 0, 10], [10, 0, 10], [10, 10, 10]], "corner_r": 3},
+    {"id": "sw", "type": "sweep", "sketch": "p", "path": "path"}])"));
+  // Length: 3 legs of 10 minus 2 x 3 per corner, plus two quarter arcs of r 3.
+  const double len = 30 - 4 * 3 + 2 * (kPi / 2 * 3);
+  CHECK(kernel().volume(r.body) == doctest::Approx(kPi * len).epsilon(0.01));
+}
+
+TEST_CASE("mass properties of a box") {
+  Engine e(kernel());
+  auto r = build(e, doc(R"([{"id": "s", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "center": [5, 10], "width": 10, "height": 20}]},
+    {"id": "x", "type": "extrude", "sketch": "s", "depth": 30}])"));
+  const MassProps m = kernel().massProps(r.body);
+  CHECK(m.volume == doctest::Approx(6000));
+  CHECK(m.area == doctest::Approx(2 * (200 + 300 + 600)));
+  CHECK(m.centroid.x == doctest::Approx(5));
+  CHECK(m.centroid.y == doctest::Approx(10));
+  CHECK(m.centroid.z == doctest::Approx(15));
+  // Ixx per unit density = V (b² + c²) / 12 with b 20, c 30.
+  CHECK(m.inertia[0] == doctest::Approx(6000 * (400 + 900) / 12.0));
+  CHECK(m.principal[0] == doctest::Approx(6000 * (100 + 400) / 12.0));
+  CHECK(densityOf("Aluminum 6061") == doctest::Approx(2.70));
+}
+
+TEST_CASE("section properties: the area of a cut") {
+  Engine e(kernel());
+  auto r = build(e, doc(R"([{"id": "s", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 10, "height": 20}]},
+    {"id": "x", "type": "extrude", "sketch": "s", "depth": 30}])"));
+  const MassProps m = kernel().sectionProps(r.body, {0, 0, 12}, {0, 0, 1});
+  CHECK(m.area == doctest::Approx(200));
+  CHECK(m.centroid.z == doctest::Approx(12));
+  CHECK(kernel().sectionProps(r.body, {0, 0, 50}, {0, 0, 1}).area == doctest::Approx(0));
+}

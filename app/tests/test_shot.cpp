@@ -684,8 +684,8 @@ int main(int argc, char** argv) {
     }
     {  // Sketch tools: Convert Entities, Tangent Arc, Sketch Chamfer
       const QString bracket = examples.filePath("bracket.cad.json");
-      const QJsonArray c = commandRun("convert", bracket, "sketch=XY;tool=convert;at=30,0")["sketchEntities"].toArray();
-      check(c.size() == 1 && c[0].toObject()["converted"].toBool(), "sketch: Convert Entities copies a model edge into the sketch");
+      const QJsonArray c = commandRun("convert", bracket, "sketch=XY;tool=convert;at=21.7,-8")["sketchEntities"].toArray();
+      check(c.size() == 1 && c[0].toObject()["converted"].toBool(), "sketch: Convert Entities copies a model edge (a hole) into the sketch");
       const QJsonArray t = commandRun("tangent-arc", bracket, "sketch=XY;tool=line;at=0,0;at=10,0;endchain;tool=tangent-arc;at=10,0;at=20,10")["sketchEntities"].toArray();
       const QJsonArray through = t.size() == 2 ? t[1].toObject()["segments"].toArray()[0].toObject()["arc"].toObject()["through"].toArray() : QJsonArray();
       check(through.size() == 2 && std::abs(through[0].toDouble() - (10 + 10 * std::sqrt(0.5))) < 1e-6 && std::abs(through[1].toDouble() - (10 - 10 * std::sqrt(0.5))) < 1e-6,
@@ -733,6 +733,40 @@ int main(int argc, char** argv) {
       check(items.size() == 1 && items[0].toObject()["feature"].toString() == "chamfer1" && !items[0].toObject()["fix"].toString().isEmpty() &&
                 wrong["whatsWrongButton"].toString().contains("1 error"),
             "What's Wrong lists the failed chamfer with its fix, and the status bar button shows 1 error");
+    }
+    {  // Views, Select Other, assemblies (isolate, mates, interference, explode, edit in context), reference geometry
+      const QString bracket = examples.filePath("bracket.cad.json");
+      const QString pf = QDir(examples.filePath("../../app/tests")).absoluteFilePath("part_folders.cad.json");
+      QJsonObject views = commandRun("view-history", bracket, "view=top;view=front;prevview");
+      check(views["viewCube"].toBool() && views["viewHistory"].toInt() == 1 && std::abs(views["viewDir"].toArray()[2].toDouble() + 1) < 1e-6,
+            "view cube shown; Previous View goes back from Front to Top");
+      check(commandRun("select-other", bracket, "view=front")["underCenter"].toArray().size() >= 2, "Select Other lists the faces behind the front one");
+      check(commandRun("isolate", pf, "partaction=isolate:lid")["hiddenParts"].toArray() == QJsonArray({"box"}), "Isolate hides every other part");
+      QJsonObject ctx = commandRun("edit-in-context", pf, "partaction=editpart:lid;select=box_sketch;fillet");
+      const QJsonArray df = ctx["docFeatures"].toArray();
+      check(ctx["activePart"].toString() == "lid" && ctx["transparentParts"].toArray() == QJsonArray({"box"}) &&
+                !df.isEmpty() && df.last().toObject()["part"].toString() == "lid",
+            "Edit Part in context: the other parts fade and a new feature goes into the part being edited");
+      const QJsonArray before = commandRun("interference", pf, "interference")["interference"].toArray();
+      check(before.size() == 1 && before[0].toObject()["overlap"].toDouble() == 0 && std::abs(before[0].toObject()["clearance"].toDouble() - 12) < 0.01,
+            "Interference Detection: the lifted lid clears the box by 12 mm");
+      const QJsonArray mated = commandRun("mate", pf, "pick=face:22,9;mate;wait=2000;interference")["interference"].toArray();
+      check(mated.size() == 1 && mated[0].toObject()["clearance"].toDouble() == 0, "Mate: the lid's underside goes onto the box rim (they touch)");
+      check(commandRun("explode", pf, "explode")["exploded"].toInt() == 2, "Exploded View moves both parts apart");
+    }
+    {  // Drag handles, Instant3D, Measure extras, Mass / Section Properties, Draft Analysis, hover tooltips
+      const QString bracket = examples.filePath("bracket.cad.json");
+      check(commandRun("section-arrow", bracket, "section=front:2:0:0;depthdrag=6")["section"].toArray()[1].toDouble() == 6,
+            "Section View: dragging the plane's arrow moves the cut from 2 to 6 mm");
+      check(std::abs(commandRun("instant3d", bracket, "pick=face:0;depthdrag=8;wait=1500")["volume"].toDouble() - 34183.62) < 1,
+            "Instant3D: dragging a picked extrude face's arrow sets its depth 5 to 8");
+      check(commandRun("measure-xyz", bracket, "measure=-20,-15,5/25,-5,5")["measureInfo"].toString().contains("dX 44.92  dY 10.06  dZ 0.00"),
+            "Measure shows the XYZ deltas");
+      const QJsonObject mass = commandRun("mass", bracket, R"(meta=material:"Aluminum 6061";mass;draftanalysis;tip=base;section=front:0:0:0;wait=1500)");
+      check(std::abs(mass["mass"].toObject()["mass"].toDouble() - 60.115) < 0.01, "Mass Properties: the aluminum bracket weighs 60.1 g");
+      check(mass["draftAnalysis"].toArray() == QJsonArray({6, 1, 9}), "Draft Analysis counts positive, negative and need-draft faces");
+      check(mass["lastTip"].toString().contains("Depth: 5 mm = t"), "hover tooltip shows the feature's dimensions");
+      check(std::abs(mass["sectionProps"].toObject()["area"].toDouble() - 300) < 0.01, "Section Properties: the cut's area");
     }
     QJsonObject dropped = commandRun("extrude-cancel", folders, "select=lid_sketch;extrude-cut;cancel");
     check(dropped["editing"].toString().isEmpty() && !hasFeature(dropped, "Cut-Extrude1"),

@@ -29,6 +29,7 @@ struct SketchData {
   Profile profile;
   Shape region;
   std::vector<Loop> paths;  // open contours (sweep paths), in sketch coordinates
+  Shape wire3d;             // a 3D sketch: its polyline (world coordinates), else null
 };
 
 // Everything one step hands to the next. Geometry handles are shared; face metadata is copied.

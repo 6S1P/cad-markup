@@ -82,6 +82,31 @@ struct EdgeInfo {
   bool seam = false;       // seam of a closed surface or a degenerate edge: rules never pick it
 };
 
+// Mass properties of a solid (SolidWorks' Mass Properties): mm, mm², mm³, and the moments of
+// inertia per unit density (mm⁵) about the center of mass, along the world axes.
+struct MassProps {
+  double volume = 0, area = 0;
+  Vec3 centroid;
+  std::array<double, 6> inertia{};  // Ixx, Iyy, Izz, Ixy, Ixz, Iyz
+  std::array<double, 3> principal{};  // principal moments, small to large
+};
+
+// Common materials and their density in g/cm³ (the document's or a part's "material").
+struct Material { const char* name; double density; };
+inline const std::vector<Material>& materials() {
+  static const std::vector<Material> m = {
+      {"Aluminum 6061", 2.70}, {"Aluminum 7075", 2.81}, {"Stainless steel 316", 8.00}, {"Steel 1018", 7.87},
+      {"Titanium Ti-6Al-4V", 4.43}, {"Brass", 8.50}, {"Copper", 8.96}, {"ABS", 1.04}, {"PLA", 1.24},
+      {"PETG", 1.27}, {"Nylon (PA12)", 1.01}, {"Polycarbonate", 1.20}, {"Acetal (POM)", 1.41},
+      {"Acrylic (PMMA)", 1.18}, {"Silicone", 1.10}, {"FR-4", 1.85}};
+  return m;
+}
+inline double densityOf(const std::string& material) {
+  for (const auto& m : materials())
+    if (material == m.name) return m.density;
+  return 0;
+}
+
 struct Mesh {
   std::vector<float> positions;   // xyz per vertex
   std::vector<float> normals;     // xyz per vertex
@@ -134,6 +159,8 @@ public:
   virtual Shape draftPrism(const Shape& region, Vec3 vec, double angleDeg) { (void)angleDeg; return prism(region, vec); }
   // An open wire through the segments (a sweep path), in the frame's plane.
   virtual Shape spine(const Loop& open, const Frame& frame) { (void)open; (void)frame; throw KernelError("this kernel cannot sweep"); }
+  // A 3D polyline through the points (a 3D sketch), optionally with rounded corners.
+  virtual Shape polyline3d(const std::vector<Vec3>& points, double cornerRadius) { (void)points; (void)cornerRadius; throw KernelError("this kernel cannot draw 3D sketches"); }
   // The region moved along the spine (Sweep).
   virtual Shape sweep(const Shape& region, const Shape& spine) { (void)region; (void)spine; throw KernelError("this kernel cannot sweep"); }
   // A solid through the outer boundaries of the regions, in order (Loft).
@@ -149,6 +176,8 @@ public:
   virtual OpResult boolean(const Shape& body, const Shape& tool, Bool op) = 0;
   virtual OpResult fillet(const Shape& body, const std::vector<int>& edges, double radius) = 0;
   virtual OpResult chamfer(const Shape& body, const std::vector<int>& edges, double distance) = 0;
+  // The shortest distance between two shapes (0 when they touch or overlap).
+  virtual double minDistance(const Shape& a, const Shape& b) { (void)a; (void)b; throw KernelError("this kernel cannot measure distances"); }
   // Draft: the faces lean angleDeg away from the pull direction, keeping their size on the neutral plane.
   virtual OpResult draft(const Shape& body, const std::vector<int>& faces, Vec3 pull, Vec3 neutralPoint, double angleDeg) {
     (void)body; (void)faces; (void)pull; (void)neutralPoint; (void)angleDeg;
@@ -166,6 +195,10 @@ public:
   virtual double distanceToEdge(const Shape& s, int edge, Vec3 point) = 0;
   virtual int solidCount(const Shape& s) = 0;
   virtual double volume(const Shape& s) = 0;
+  virtual MassProps massProps(const Shape& s) { MassProps m; m.volume = volume(s); return m; }
+  // Section properties: the area and centroid of the solid's cut by a plane (SolidWorks' Section
+  // Properties). centroid is the area's center; area 0 when the plane misses.
+  virtual MassProps sectionProps(const Shape& s, Vec3 origin, Vec3 normal) { (void)s; (void)origin; (void)normal; throw KernelError("this kernel cannot cut sections"); }
   virtual std::array<Vec3, 2> bounds(const Shape& s) = 0;
   // Bounding box of some faces of a shape (indices as in faces()).
   virtual std::array<Vec3, 2> faceBounds(const Shape& s, const std::vector<int>& faces) = 0;

@@ -111,11 +111,29 @@ private:
   class QComboBox* secRef_ = nullptr;
   class QDoubleSpinBox *secOffset_ = nullptr, *secRotX_ = nullptr, *secRotY_ = nullptr;
   class QCheckBox* secFlip_ = nullptr;
+  class QLabel* secProps_ = nullptr;  // Section Properties: area and centroid of the cut
+  void updateSectionProps();
+  cad::json lastSectionProps_;
+  void toggleDraftAnalysis();
   int secFace_ = -1;
   void showLint();
   // What's Wrong (SolidWorks): every rebuild error and warning, with how to fix it.
   cad::json whatsWrongItems() const;
   void showWhatsWrong();
+  // Mate (SolidWorks): two faces picked on two parts; the second part slides onto the first.
+  void addMate(const QString& type);
+  // Interference Detection (SolidWorks): parts that overlap (mm³) and the clearance between the others.
+  void checkInterference(bool showDialog);
+  void massProperties(bool showDialog);  // SolidWorks' Mass Properties: material, mass, center of gravity, moments
+  cad::json lastMass_;
+  bool isolated_ = false;
+  QString featureTip(const QString& featureId) const;  // "Extrude1 (extrude): depth 10 mm, ..."
+  QString lastTip_;
+  void escapeStep();  // Esc in the view with nothing selected: leave analysis, edit-in-context, isolate
+  // Exploded view: parts move apart (a part's own "explode": [x, y, z], else away from the middle).
+  void toggleExplode();
+  bool exploded_ = false;
+  cad::json lastInterference_;
   QPushButton* whatsWrong_ = nullptr;
   void runFlexTest();
   QWidget* buildLeftPanel();
@@ -158,6 +176,11 @@ private:
   // The part a new feature goes in: the part of the feature named first (a picked face's owner,
   // the sketch), else the selected part row, else a selected feature's part, else the last one's.
   std::string targetPart(const QStringList& hints) const;
+  // Edit Part in context (SolidWorks): new sketches and features go into this part; the others
+  // are faded but can still be picked and referenced (Convert Entities, up-to-surface).
+  QString activePart_;
+  QString instantId_;  // Instant3D: the extrude whose end face is selected (its arrow drags its depth)
+  QSet<QString> fadedForContext_;
   void setEditDepth(double depth);
   void closeEditForExternal(const QString& reason);
   void refreshEditSelection(BuildPtr build);

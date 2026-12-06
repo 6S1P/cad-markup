@@ -11,6 +11,7 @@
 #include <sstream>
 
 #include "expr.h"
+#include "selectors.h"
 
 namespace cad {
 namespace {
@@ -219,7 +220,11 @@ RebuildResult Engine::rebuild(const Document& doc) {
         if (sketch != st.sketches.end()) out.frames[f.id] = sketch->second->profile.frame;
       }
       if (f.type == "plane" && st.planes.count(f.id)) out.frames[f.id] = st.planes.at(f.id);
-      if (f.type == "axis" && st.axes.count(f.id)) out.axes[f.id] = {st.axes.at(f.id).point, st.axes.at(f.id).dir};
+      if ((f.type == "axis" || f.type == "point") && st.axes.count(f.id)) out.axes[f.id] = {st.axes.at(f.id).point, st.axes.at(f.id).dir};
+      if (f.type == "coordinate_system")
+        for (const char* s : {"/x", "/y", "/z"})
+          if (st.axes.count(f.id + s)) out.axes[f.id + s] = {st.axes.at(f.id + s).point, st.axes.at(f.id + s).dir};
+      if (f.type == "coordinate_system" && st.planes.count(f.id)) out.frames[f.id] = st.planes.at(f.id);
     }
   };
 
@@ -399,11 +404,111 @@ RebuildResult Engine::rebuild(const Document& doc) {
       res.parts.push_back(pr);
     }
     placed_ = std::move(placedNow);
+    applyMates(doc, res, states, bodies);
     if (bodies.size() == 1) res.body = bodies[0];
     else if (!bodies.empty()) res.body = kernel_.compound(bodies);
   }
   res.ms = msSince(t0);
   return res;
+}
+
+// Assembly mates (SolidWorks), on the part that moves:
+//   "mates": [{"type": "coincident" | "distance" | "concentric", "face": selector on this part,
+//              "to": {"part": id, "face": selector}, "distance": mm}]
+// Core: the part slides (no turning) so its face lies on the other part's face (coincident),
+// distance away from it along that face's normal (distance), or so the two cylinders share an
+// axis (concentric). Mates are applied in order, parts in document order. Angle mates are later.
+void Engine::applyMates(const Document& doc, RebuildResult& res, std::map<std::string, State>& states, std::vector<Shape>& bodies) {
+  size_t bodyIndex = 0;
+  std::map<std::string, size_t> bodyOf;
+  for (const PartResult& pr : res.parts)
+    if (pr.shape) bodyOf[pr.id] = bodyIndex++;
+  auto partResult = [&](const std::string& id) -> PartResult* {
+    for (PartResult& pr : res.parts)
+      if (pr.id == id) return &pr;
+    return nullptr;
+  };
+  auto faceOf = [&](const std::string& partId, const json& sel, const Params& params) -> FaceInfo {
+    PartResult* pr = partResult(partId);
+    if (!pr || !pr->shape) throw FeatureError("mate: part \"" + partId + "\" has no solid");
+    State st;
+    st.body = pr->shape;
+    st.faceOwner = states[partId].faceOwner;
+    const std::vector<int> faces = selectFaces(kernel_, st, sel, params, nullptr);
+    if (faces.empty()) throw FeatureError("mate: no face on \"" + partId + "\" matches " + sel.dump());
+    return kernel_.faces(pr->shape).at(size_t(faces.front()));
+  };
+  for (const Part& p : doc.parts) {
+    if (!p.placement.contains("mates") || !p.placement["mates"].is_array()) continue;
+    PartResult* me = partResult(p.id);
+    if (!me) continue;
+    const Params& params = res.paramsFor(p.id);
+    try {
+      Vec3 moved{0, 0, 0};
+      std::map<std::string, Vec3> viaMoved;  // parts of this sub-assembly moved already, by how much
+      for (const json& m : p.placement["mates"]) {
+        const std::string type = m.value("type", "coincident");
+        if (!m.contains("face") || !m.contains("to") || !m["to"].is_object()) throw FeatureError("a mate needs \"face\" and \"to\": {\"part\", \"face\"}");
+        const std::string other = m["to"].value("part", "");
+        if (other == p.id) throw FeatureError("a part cannot mate to itself");
+        // A sub-assembly (no solid of its own) mates through one of its parts: "of": part id.
+        const std::string mine = m.value("of", p.id);
+        const FaceInfo a = faceOf(mine, m["face"], params), b = faceOf(other, m["to"]["face"], params);
+        Vec3 delta{0, 0, 0};
+        if (type == "coincident" || type == "distance") {
+          if (a.kind != SurfaceKind::Plane || b.kind != SurfaceKind::Plane) throw FeatureError(type + " mates join two flat faces");
+          if (std::abs(dot(a.normal, b.normal)) < 0.999) throw FeatureError("the faces are not parallel (angle mates, which turn the part, come later)");
+          const double d = type == "distance" ? evalValue(m.value("distance", json(0)), params, "mate distance") : 0;
+          const double s = dot(a.centroid - b.centroid, b.normal);
+          delta = b.normal * (d - s);
+        } else if (type == "concentric") {
+          auto round = [](SurfaceKind k) { return k == SurfaceKind::Cylinder || k == SurfaceKind::Cone; };
+          if (!round(a.kind) || !round(b.kind)) throw FeatureError("concentric mates join two round faces");
+          if (std::abs(dot(a.axis, b.axis)) < 0.999) throw FeatureError("the axes are not parallel (angle mates come later)");
+          const Vec3 v = b.center - a.center;
+          delta = v - b.axis * dot(v, b.axis);
+        } else {
+          throw FeatureError("mate type must be coincident, distance or concentric (got \"" + type + "\")");
+        }
+        if (dot(delta, delta) < 1e-18) continue;
+        if (me->shape) me->shape = kernel_.translate(me->shape, delta);
+        if (mine != p.id)  // the part it mated through moves now, so the next mate sees it there
+          if (PartResult* via = partResult(mine); via && via->shape) {
+            via->shape = kernel_.translate(via->shape, delta);
+            via->bounds = kernel_.bounds(via->shape);
+            bodies[bodyOf[mine]] = via->shape;
+            viaMoved[mine] = viaMoved[mine] + delta;
+          }
+        moved = moved + delta;
+      }
+      if (dot(moved, moved) > 0) {
+        if (me->shape) {
+          bodies[bodyOf[p.id]] = me->shape;
+          me->bounds = kernel_.bounds(me->shape);
+        }
+        // A sub-assembly moves as one: every part in it follows. Its parts' own mates (later in
+        // the list) still apply after this, so a flexible sub-assembly's parts can move inside it.
+        std::set<std::string> inside{p.id};
+        for (bool grew = true; grew;) {
+          grew = false;
+          for (const Part& q : doc.parts)
+            if (!q.in.empty() && inside.count(q.in) && inside.insert(q.id).second) grew = true;
+        }
+        for (const std::string& child : inside) {
+          if (child == p.id) continue;
+          PartResult* c = partResult(child);
+          if (!c || !c->shape) continue;
+          const Vec3 rest = moved - viaMoved[child];
+          if (dot(rest, rest) < 1e-18) continue;
+          c->shape = kernel_.translate(c->shape, rest);
+          c->bounds = kernel_.bounds(c->shape);
+          bodies[bodyOf[child]] = c->shape;
+        }
+      }
+    } catch (const std::exception& e) {
+      me->error = std::string("part ") + p.id + " mates: " + e.what();
+    }
+  }
 }
 
 std::string nextRevision(const std::string& rev) {

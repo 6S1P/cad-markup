@@ -433,8 +433,12 @@ std::string extrude(Kernel& k, const Feature& f, const Params& p, State& st) {
     double s = 0;  // signed distance from the sketch plane along its normal
     if (end == "up_to_vertex") {
       const json& v = need(f.data, "vertex", "extrude up to vertex");
-      if (!v.is_array() || v.size() != 3) throw FeatureError("\"vertex\" must be [x, y, z]");
-      const Vec3 at{evalValue(v[0], p, "vertex"), evalValue(v[1], p, "vertex"), evalValue(v[2], p, "vertex")};
+      Vec3 at;
+      if (v.is_string() && st.axes.count(v.get<std::string>())) at = st.axes.at(v.get<std::string>()).point;  // a reference point
+      else {
+        if (!v.is_array() || v.size() != 3) throw FeatureError("\"vertex\" must be [x, y, z] or a reference point id");
+        at = {evalValue(v[0], p, "vertex"), evalValue(v[1], p, "vertex"), evalValue(v[2], p, "vertex")};
+      }
       s = dot(at - sk.profile.frame.origin, n);
     } else {
       if (!st.body) throw FeatureError("up to surface needs a body to reach");
@@ -480,14 +484,28 @@ std::string extrude(Kernel& k, const Feature& f, const Params& p, State& st) {
 }
 
 // {"type": "sweep", "sketch": profile, "path": a sketch with an open contour (or a line), "op"}
+// {"type": "sketch3d", "points": [[x, y, z], ...], "corner_r": mm}: a 3D sketch (SolidWorks), a
+// polyline through space with optionally rounded corners, used as a sweep path.
+std::string sketch3d(Kernel& k, const Feature& f, const Params& p, State& st) {
+  const json& pts = need(f.data, "points", "3D sketch");
+  if (!pts.is_array() || pts.size() < 2) throw FeatureError("a 3D sketch needs \"points\": two or more [x, y, z]");
+  std::vector<Vec3> points;
+  for (const json& q : pts) points.push_back(vec3(q, p, "3D sketch point"));
+  auto sk = std::make_shared<SketchData>();
+  sk->wire3d = k.polyline3d(points, numOr(f.data, "corner_r", 0, p, "3D sketch"));
+  st.sketches[f.id] = sk;
+  return "";
+}
+
 std::string sweep(Kernel& k, const Feature& f, const Params& p, State& st) {
   (void)p;
   const SketchData& sk = sketchOf(f.data, st, "sweep");
   const std::string pathId = str(f.data, "path", "");
   const auto it = st.sketches.find(pathId);
   if (pathId.empty() || it == st.sketches.end()) throw FeatureError("sweep needs \"path\": the id of a sketch drawn before it");
-  if (it->second->paths.empty()) throw FeatureError("the path sketch needs an open contour (a chain of lines or arcs)");
-  const Shape tool = k.sweep(sk.region, k.spine(it->second->paths.front(), it->second->profile.frame));
+  if (it->second->paths.empty() && !it->second->wire3d) throw FeatureError("the path sketch needs an open contour (a chain of lines or arcs)");
+  const Shape spine = it->second->wire3d ? it->second->wire3d : k.spine(it->second->paths.front(), it->second->profile.frame);
+  const Shape tool = k.sweep(sk.region, spine);
   return applyOp(k, st, tool, str(f.data, "op", st.body ? "add" : "new"), f.id);
 }
 
@@ -1041,6 +1059,36 @@ std::string refPlane(Kernel& k, const Feature& f, const Params& p, State& st) {
     if (dot(n, n) < 1e-12) throw FeatureError("the three plane points are in a line");
     fr = makeFrame(a, n, b - a);
     fr.origin = fr.origin + fr.normal * numOr(f.data, "offset", 0, p, "plane");
+  } else if (f.data.contains("midplane")) {
+    // Mid Plane (SolidWorks): halfway between two parallel flat faces.
+    const json& two = f.data["midplane"];
+    if (!two.is_array() || two.size() != 2) throw FeatureError("\"midplane\" needs two face selectors");
+    if (!st.body) throw FeatureError("a mid plane needs a body with the two faces");
+    std::vector<std::string> warnings;
+    const auto fa = selectFaces(k, st, two[0], p, &warnings), fb = selectFaces(k, st, two[1], p, &warnings);
+    if (fa.empty() || fb.empty()) throw FeatureError("mid plane: a face selector matched nothing");
+    const FaceInfo& a = k.faces(st.body).at(size_t(fa.front()));
+    const FaceInfo& b = k.faces(st.body).at(size_t(fb.front()));
+    if (a.kind != SurfaceKind::Plane || b.kind != SurfaceKind::Plane || std::abs(dot(a.normal, b.normal)) < 0.999)
+      throw FeatureError("a mid plane needs two parallel flat faces");
+    const double gap = dot(b.centroid - a.centroid, a.normal);
+    const Vec3 x = std::abs(a.normal.z) < 0.9 ? normalized(cross(Vec3{0, 0, 1}, a.normal)) : Vec3{1, 0, 0};
+    fr = makeFrame(a.centroid + a.normal * (gap / 2), a.normal, x);
+  } else if (f.data.contains("normal_to")) {
+    // Normal to Curve (SolidWorks): through the middle of an edge, square to it.
+    if (!st.body) throw FeatureError("a plane normal to an edge needs a body");
+    std::vector<std::string> warnings;
+    const auto es = selectEdges(k, st, f.data["normal_to"], p, &warnings);
+    if (es.empty()) throw FeatureError("normal_to: the edge selector matched nothing");
+    const EdgeInfo& e = k.edges(st.body).at(size_t(es.front()));
+    Vec3 t;
+    if (e.kind == CurveKind::Line) t = e.dir;
+    else if (e.kind == CurveKind::Circle) t = cross(e.dir, e.mid - e.center);
+    else throw FeatureError("normal_to works on straight or round edges");
+    if (dot(t, t) < 1e-12) throw FeatureError("normal_to: the edge has no direction");
+    t = normalized(t);
+    const Vec3 x = std::abs(t.z) < 0.9 ? normalized(cross(Vec3{0, 0, 1}, t)) : Vec3{1, 0, 0};
+    fr = makeFrame(e.mid, t, x);
   } else {
     fr = resolvePlane(k, need(f.data, "plane", "plane"), f.data, p, st);
     if (f.data.contains("angle")) {
@@ -1052,6 +1100,50 @@ std::string refPlane(Kernel& k, const Feature& f, const Params& p, State& st) {
   }
   st.planes[f.id] = fr;
   return "";
+}
+
+// Coordinate system: {"type": "coordinate_system", "origin": [x, y, z], "x": [..], "z": [..]}. Its
+// planes are "<id>" (XY), "<id>/xz", "<id>/yz"; its axes "<id>/x", "<id>/y", "<id>/z".
+std::string coordinateSystem(Kernel& k, const Feature& f, const Params& p, State& st) {
+  (void)k;
+  const Vec3 o = f.data.contains("origin") ? vec3(f.data["origin"], p, "origin") : Vec3{0, 0, 0};
+  Vec3 x = f.data.contains("x") ? vec3(f.data["x"], p, "x") : Vec3{1, 0, 0};
+  Vec3 z = f.data.contains("z") ? vec3(f.data["z"], p, "z") : Vec3{0, 0, 1};
+  if (dot(x, x) < 1e-12 || dot(z, z) < 1e-12) throw FeatureError("coordinate system x and z must not be zero");
+  z = normalized(z);
+  x = x - z * dot(x, z);
+  if (dot(x, x) < 1e-12) throw FeatureError("coordinate system x and z must not be parallel");
+  x = normalized(x);
+  const Vec3 y = cross(z, x);
+  st.planes[f.id] = makeFrame(o, z, x);
+  st.planes[f.id + "/xz"] = makeFrame(o, y * -1, x);
+  st.planes[f.id + "/yz"] = makeFrame(o, x, y);
+  st.axes[f.id + "/x"] = {o, x};
+  st.axes[f.id + "/y"] = {o, y};
+  st.axes[f.id + "/z"] = {o, z};
+  return "";
+}
+
+// Reference point: {"type": "point", "at": [x, y, z]} or {"type": "point", "edge": selector}
+// (the edge's middle) or {"face": selector} (the face's center). Use it as an extrude's "vertex".
+std::string refPoint(Kernel& k, const Feature& f, const Params& p, State& st) {
+  Vec3 at;
+  std::vector<std::string> warnings;
+  if (f.data.contains("at")) at = vec3(f.data["at"], p, "point");
+  else if (f.data.contains("edge") || f.data.contains("face")) {
+    if (!st.body) throw FeatureError("a point on an edge or face needs a body");
+    if (f.data.contains("edge")) {
+      const auto es = selectEdges(k, st, f.data["edge"], p, &warnings);
+      if (es.empty()) throw FeatureError("point: the edge selector matched nothing");
+      at = k.edges(st.body).at(size_t(es.front())).mid;
+    } else {
+      const auto fs = selectFaces(k, st, f.data["face"], p, &warnings);
+      if (fs.empty()) throw FeatureError("point: the face selector matched nothing");
+      at = k.faces(st.body).at(size_t(fs.front())).centroid;
+    }
+  } else throw FeatureError("a point needs \"at\", \"edge\" or \"face\"");
+  st.axes[f.id] = {at, {0, 0, 0}};  // a point: an axis with no direction
+  return selectorWarnings(warnings);
 }
 
 // Reference axis: {"type": "axis", "axis": "z" | {"point", "dir"} | {"edge": selector} | {"face": selector}}
@@ -1139,8 +1231,11 @@ std::string runFeature(Kernel& k, const Feature& f, const Params& p, State& st) 
   if (f.type == "extrude") return extrude(k, f, p, st);
   if (f.type == "revolve") return revolve(k, f, p, st);
   if (f.type == "sweep") return sweep(k, f, p, st);
+  if (f.type == "sketch3d") return sketch3d(k, f, p, st);
   if (f.type == "draft") return draft(k, f, p, st);
   if (f.type == "rib") return rib(k, f, p, st);
+  if (f.type == "coordinate_system") return coordinateSystem(k, f, p, st);
+  if (f.type == "point") return refPoint(k, f, p, st);
   if (f.type == "wrap") return wrap(k, f, p, st);
   if (f.type == "loft") return loft(k, f, p, st);
   if (f.type == "fillet") {

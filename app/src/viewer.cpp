@@ -10,6 +10,9 @@
 #include <QWheelEvent>
 
 #include <AIS_Shape.hxx>
+#include <AIS_ViewCube.hxx>
+#include <StdSelect_ViewerSelector3d.hxx>
+#include <QDateTime>
 #include <AIS_Triangulation.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepLib_ToolTriangulatedShape.hxx>
@@ -20,6 +23,8 @@
 #include <TColStd_HArray1OfInteger.hxx>
 #include <Aspect_DisplayConnection.hxx>
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepLProp_SLProps.hxx>
+#include <BRepTools.hxx>
 #include <BRep_Builder.hxx>
 #include <QKeyEvent>
 #include <OpenGl_GraphicDriver.hxx>
@@ -110,6 +115,13 @@ Viewer::Viewer(QWidget* parent) : QWidget(parent) {
 
   pulseTimer_.setSingleShot(true);
   connect(&pulseTimer_, &QTimer::timeout, this, [this]() { pulseUid_ = 0; drawMarks(); });
+  tipTimer_.setSingleShot(true);
+  connect(&tipTimer_, &QTimer::timeout, this, [this]() {
+    if (tool_ != "select" || drafting_ || !result_ || !underMouse()) return;
+    const int f = faceAt(tipAt_);
+    if (f < 0 || size_t(f) >= result_->faceOwner.size()) return;
+    emit featureTipRequested(QString::fromStdString(result_->faceOwner[size_t(f)]), mapToGlobal(tipAt_.toPoint()) + QPoint(14, 18), false);
+  });
   flashTimer_.setSingleShot(true);
   connect(&flashTimer_, &QTimer::timeout, this, [this]() {
     if (!ghost_.IsNull()) { ctx_->Remove(ghost_, false); ghost_.Nullify(); }
@@ -139,6 +151,18 @@ void Viewer::init() {
   view_->ChangeRenderingParams().NbMsaaSamples = 4;
   view_->TriedronDisplay(Aspect_TOTP_LEFT_LOWER, Quantity_NOC_GRAY50, 0.08, V3d_ZBUFFER);
   view_->SetProj(V3d_XposYnegZpos);
+  {  // View cube (SolidWorks View Selector), top right: click a face, edge or corner to look from there.
+    Handle(AIS_ViewCube) cube = new AIS_ViewCube();
+    cube->SetSize(42);
+    cube->SetBoxColor(Quantity_Color(0.86, 0.86, 0.84, Quantity_TOC_sRGB));
+    cube->SetTransparency(0.25);
+    cube->SetFontHeight(11);
+    cube->SetAxesLabels("", "", "");
+    cube->SetDrawAxes(false);
+    cube->SetTransformPersistence(new Graphic3d_TransformPers(Graphic3d_TMF_TriedronPers, Aspect_TOTP_RIGHT_UPPER, Graphic3d_Vec2i(80, 80)));
+    ctx_->Display(cube, false);
+    viewCube_ = cube;
+  }
   setDark(dark_);
   if (result_) showResult(result_);
   if (!pendingMeshes_.isEmpty()) showMeshes(pendingMeshes_);
@@ -234,6 +258,7 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
   // it never turns the view. Middle = rotate, right = pan, wheel = zoom.
   if (e->button() == Qt::LeftButton) { leftFrom_ = e->position(); leftDown_ = true; return; }
   if (e->button() == Qt::RightButton) { rightFrom_ = e->position(); rightDown_ = true; }  // a click (no drag) opens the part menu
+  if (e->button() == Qt::MiddleButton || e->button() == Qt::RightButton) rememberView();  // rotate / pan start a view step
   if (PressMouseButton(pos(e->position()), buttons(e->button()), flags(e->modifiers()), false)) update();
 }
 
@@ -241,6 +266,7 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
 // Shift adds / removes; a click on empty space clears the selection.
 void Viewer::clickSelect(const QPointF& at, Qt::KeyboardModifiers mods) {
   if (ctx_.IsNull() || view_.IsNull()) return;
+  if (clickViewCube(at)) return;
   Graphic3d_Vec2i p = pos(at);
   ctx_->MoveTo(p.x(), p.y(), view_, false);
   const bool add = !pickMode_.isEmpty() || (mods & (Qt::ControlModifier | Qt::ShiftModifier));
@@ -277,8 +303,12 @@ void Viewer::mouseDoubleClickEvent(QMouseEvent* e) {
     int ei = edgeMap_.FindIndex(s);
     if (ei > 0 && !edgeMap_(ei).IsEmpty()) f = faceMap_.FindIndex(edgeMap_(ei).First()) - 1;
   }
-  if (result_ && f >= 0 && size_t(f) < result_->faceOwner.size())
-    emit bodyRequested(QString::fromStdString(result_->faceOwner[f]), e->modifiers() & Qt::AltModifier);
+  if (result_ && f >= 0 && size_t(f) < result_->faceOwner.size()) {
+    tipTimer_.stop();
+    const QString owner = QString::fromStdString(result_->faceOwner[f]);
+    emit bodyRequested(owner, e->modifiers() & Qt::AltModifier);
+    if (!(e->modifiers() & Qt::AltModifier)) emit featureTipRequested(owner, e->globalPosition().toPoint() + QPoint(14, 18), true);
+  }
 }
 
 void Viewer::selectBody(const QString& partId, const QStringList& featureIds) {
@@ -346,7 +376,12 @@ void Viewer::mouseMoveEvent(QMouseEvent* e) {
   }
   // The left button is ours (selection), so OCCT never treats it as a view gesture.
   if (UpdateMousePosition(pos(e->position()), buttons(e->buttons() & ~Qt::LeftButton), flags(e->modifiers()), false)) update();
-  if (e->buttons() != Qt::NoButton) return;
+  if (e->buttons() != Qt::NoButton) { tipTimer_.stop(); return; }
+  if (tool_ == "select" && !hasComponents_ && pickMode_.isEmpty()) {  // hover tooltip after a short rest
+    if (QLineF(tipAt_, e->position()).length() > 3) QToolTip::hideText();
+    tipAt_ = e->position();
+    tipTimer_.start(700);
+  }
   int f = (!partMap_.isEmpty() || hasComponents_) ? faceAt(e->position()) : -1;
   // Hovering a part of an assembly lights up its row in the tree.
   if (!partMap_.isEmpty()) {
@@ -383,13 +418,123 @@ void Viewer::keyPressEvent(QKeyEvent* e) {
     if (drafting_) cancelDraft();
     else if (!recalled_.isEmpty()) hideRecalled();
     else if (tool_ != "select") setTool("select");
-    else clearPicks();
+    else if (!picks().isEmpty()) clearPicks();
+    else emit escapedIdle();
     return;
   }
   QWidget::keyPressEvent(e);
 }
 
+void Viewer::rememberView() {
+  if (view_.IsNull()) return;
+  Handle(Graphic3d_Camera) cam = new Graphic3d_Camera(view_->Camera());
+  if (!viewBack_.empty()) {
+    const Handle(Graphic3d_Camera)& last = viewBack_.back();
+    if (last->Eye().Distance(cam->Eye()) < 1e-6 && last->Center().Distance(cam->Center()) < 1e-6 &&
+        std::abs(last->Scale() - cam->Scale()) < 1e-9)
+      return;
+  }
+  viewBack_.push_back(cam);
+  if (viewBack_.size() > 20) viewBack_.erase(viewBack_.begin());
+  viewForward_.clear();
+}
+
+std::array<double, 3> Viewer::viewDirection() const {
+  if (view_.IsNull()) return {0, 0, 0};
+  const gp_Dir d = view_->Camera()->Direction();
+  return {d.X(), d.Y(), d.Z()};
+}
+
+bool Viewer::previousView() {
+  if (view_.IsNull() || viewBack_.empty()) return false;
+  viewForward_.push_back(new Graphic3d_Camera(view_->Camera()));
+  view_->Camera()->Copy(viewBack_.back());
+  viewBack_.pop_back();
+  view_->Invalidate();
+  update();
+  return true;
+}
+
+bool Viewer::nextView() {
+  if (view_.IsNull() || viewForward_.empty()) return false;
+  viewBack_.push_back(new Graphic3d_Camera(view_->Camera()));
+  view_->Camera()->Copy(viewForward_.back());
+  viewForward_.pop_back();
+  view_->Invalidate();
+  update();
+  return true;
+}
+
+bool Viewer::clickViewCube(const QPointF& at) {
+  if (viewCube_.IsNull()) return false;
+  Graphic3d_Vec2i p = pos(at);
+  ctx_->MoveTo(p.x(), p.y(), view_, false);
+  if (!ctx_->HasDetected()) return false;
+  Handle(AIS_ViewCubeOwner) owner = Handle(AIS_ViewCubeOwner)::DownCast(ctx_->DetectedOwner());
+  if (owner.IsNull()) return false;
+  rememberView();
+  view_->SetProj(owner->MainOrientation());
+  fit();
+  return true;
+}
+
+QList<Handle(SelectMgr_EntityOwner)> Viewer::ownersUnder(const QPointF& at) {
+  QList<Handle(SelectMgr_EntityOwner)> out;
+  if (ctx_.IsNull() || view_.IsNull()) return out;
+  Graphic3d_Vec2i p = pos(at);
+  // Everything along the ray, front to back, straight from the selector.
+  const Handle(StdSelect_ViewerSelector3d)& sel = ctx_->MainSelector();
+  sel->Pick(p.x(), p.y(), view_);
+  for (int i = 1; i <= sel->NbPicked(); ++i) {
+    Handle(SelectMgr_EntityOwner) o = sel->Picked(i);
+    Handle(StdSelect_BRepOwner) bo = Handle(StdSelect_BRepOwner)::DownCast(o);
+    if (bo.IsNull() || !bo->HasShape() || !isBodyPresentation(bo->Selectable())) continue;
+    if (!out.contains(o)) out << o;
+  }
+  return out;
+}
+
+Pick Viewer::pickOf(const Handle(SelectMgr_EntityOwner)& owner) const {
+  Pick pk;
+  Handle(StdSelect_BRepOwner) bo = Handle(StdSelect_BRepOwner)::DownCast(owner);
+  if (bo.IsNull() || !bo->HasShape()) return pk;
+  const TopoDS_Shape& s = bo->Shape();
+  int f = -1;
+  if (s.ShapeType() == TopAbs_FACE) {
+    pk.kind = "face";
+    pk.index = f = faceMap_.FindIndex(s) - 1;
+  } else if (s.ShapeType() == TopAbs_EDGE) {
+    pk.kind = "edge";
+    const int ei = edgeMap_.FindIndex(s);
+    pk.index = ei - 1;
+    if (ei > 0 && !edgeMap_(ei).IsEmpty()) f = faceMap_.FindIndex(edgeMap_(ei).First()) - 1;
+  }
+  if (result_ && f >= 0 && size_t(f) < result_->faceOwner.size()) pk.feature = QString::fromStdString(result_->faceOwner[size_t(f)]);
+  return pk;
+}
+
+QList<Pick> Viewer::picksUnder(const QPointF& at) {
+  QList<Pick> out;
+  for (const auto& o : ownersUnder(at)) out << pickOf(o);
+  return out;
+}
+
+void Viewer::selectOther(const QPointF& at, int index, bool add) {
+  const auto owners = ownersUnder(at);
+  if (index < 0 || index >= owners.size()) return;
+  if (!add) ctx_->ClearSelected(false);
+  ctx_->AddOrRemoveSelected(owners[index], false);
+  ctx_->MoveTo(-100, -100, view_, false);  // drop the ray hover
+  ctx_->UpdateCurrentViewer();
+  OnSelectionChanged(ctx_, view_);
+  update();
+}
+
 void Viewer::wheelEvent(QWheelEvent* e) {
+  // A zoom after a pause is a new view step (Previous View goes back to before it).
+  const qint64 now = QDateTime::currentMSecsSinceEpoch();
+  if (now - lastWheelMs_ > 800) rememberView();
+  lastWheelMs_ = now;
   // A wheel notch zooms ~6x as far as OCCT's default: big models needed a lot of scrolling.
   const double steps = e->angleDelta().y() / 120.0 * 6.0;
   if (UpdateZoom(Aspect_ScrollDelta(pos(e->position()), steps))) update();
@@ -614,6 +759,7 @@ void Viewer::showResult(BuildPtr result) {
     reusedParts_.clear();  // later restyles (theme, edges) apply to every part again
     if (section_) setSection(true);
     if (firstFit_) { firstFit_ = false; view_->FitAll(0.08, false); }
+    applyExplode();
   }
   emit picked(picks_);
   view_->Invalidate();
@@ -768,6 +914,52 @@ void Viewer::setPreviewFeature(const QString& id) {
   else applyPreview();
 }
 
+void Viewer::setDraftAnalysis(bool on, const P3& pull, double minDeg) {
+  const bool was = draftOn_;
+  draftOn_ = on;
+  const gp_Vec v(pull[0], pull[1], pull[2]);
+  if (v.Magnitude() > 1e-9) draftPull_ = gp_Dir(v);
+  draftMin_ = minDeg;
+  draftCounts_ = {};
+  if (on || was) restyle();
+  ctx_->UpdateCurrentViewer();
+  update();
+}
+
+void Viewer::applyDraftAnalysis() {
+  if (!draftOn_ || ctx_.IsNull() || !hasBodyPresentation() || !result_) return;
+  draftCounts_ = {};
+  const Quantity_Color pos(0.30, 0.72, 0.40, Quantity_TOC_sRGB), neg(0.88, 0.28, 0.25, Quantity_TOC_sRGB), need(0.98, 0.82, 0.25, Quantity_TOC_sRGB);
+  QList<Handle(AIS_ColoredShape)> changed;
+  const double sinMin = std::sin(draftMin_ * M_PI / 180);
+  for (int i = 0; i < faceMap_.Extent(); ++i) {
+    const QString owner = i < int(result_->faceOwner.size()) ? QString::fromStdString(result_->faceOwner[i]) : QString();
+    const QString part = partMap_.value(owner);
+    if (lightMeshes_.contains(part)) continue;
+    Handle(AIS_ColoredShape) shape = partShapes_.isEmpty() ? shape_ : partPresentation(part);
+    if (shape.IsNull()) continue;
+    try {
+      const TopoDS_Face f = TopoDS::Face(faceMap_(i + 1));
+      double u0, u1, v0, v1;
+      BRepTools::UVBounds(f, u0, u1, v0, v1);
+      BRepAdaptor_Surface ad(f);
+      BRepLProp_SLProps props(ad, (u0 + u1) / 2, (v0 + v1) / 2, 1, 1e-7);
+      if (!props.IsNormalDefined()) continue;
+      gp_Dir n = props.Normal();
+      if (f.Orientation() == TopAbs_REVERSED) n.Reverse();
+      n.Transform(shape->LocalTransformation());
+      const double s = n.Dot(draftPull_);  // sin of the draft angle
+      const int k = std::abs(s) < sinMin - 1e-9 ? 2 : s > 0 ? 0 : 1;
+      ++draftCounts_[k];
+      shape->SetCustomColor(f, k == 0 ? pos : k == 1 ? neg : need);
+      if (!changed.contains(shape)) changed.push_back(shape);
+    } catch (const Standard_Failure&) {
+    }
+  }
+  for (const auto& shape : changed) ctx_->Redisplay(shape, false);
+  view_->Invalidate();
+}
+
 void Viewer::applyPreview() {
   previewFaces_ = 0;
   if (previewId_.isEmpty() || ctx_.IsNull() || !hasBodyPresentation() || !result_) return;
@@ -794,7 +986,7 @@ void Viewer::restyle() {
   if (!hasBodyPresentation()) return;
   struct AfterRestyle {
     Viewer* v;
-    ~AfterRestyle() { v->applyPreview(); }
+    ~AfterRestyle() { v->applyPreview(); v->applyDraftAnalysis(); }
   } after{this};
   keptPartsLast_ = reusedParts_.size();
   keptPartsTotal_ += reusedParts_.size();
@@ -914,6 +1106,7 @@ void Viewer::restylePartStates(bool onlyChanged, const QSet<QString>& affectedPa
 void Viewer::setView(const QString& name) {
   if (view_.IsNull()) return;
   if (sketchMode_) { fit(); return; }
+  rememberView();
   if (name == "normal") {
     for (const Pick& p : picks_) {
       if (p.kind != "face" || p.index < 0) continue;
@@ -1076,6 +1269,33 @@ void Viewer::setPartTransparent(const QString& id, bool on) {
   if (on) { transparentParts_.insert(id); hiddenParts_.remove(id); }
   else transparentParts_.remove(id);
   restylePartStates(true, {id});
+}
+
+void Viewer::setExplode(const QHash<QString, cad::Vec3>& offsets) {
+  QSet<QString> touched;
+  for (auto it = explode_.cbegin(); it != explode_.cend(); ++it) touched.insert(it.key());
+  explode_ = offsets;
+  for (auto it = explode_.cbegin(); it != explode_.cend(); ++it) touched.insert(it.key());
+  if (ctx_.IsNull()) return;
+  for (const QString& id : touched) {
+    const cad::Vec3 v = explode_.value(id);
+    gp_Trsf t;
+    t.SetTranslation(gp_Vec(v.x, v.y, v.z));
+    if (partShapes_.contains(id)) ctx_->SetLocation(partShapes_[id], TopLoc_Location(t));
+    if (lightMeshes_.contains(id)) ctx_->SetLocation(lightMeshes_[id], TopLoc_Location(t));
+  }
+  ctx_->UpdateCurrentViewer();
+  view_->Invalidate();
+  update();
+}
+
+void Viewer::applyExplode() {
+  for (auto it = explode_.cbegin(); it != explode_.cend(); ++it) {
+    gp_Trsf t;
+    t.SetTranslation(gp_Vec(it.value().x, it.value().y, it.value().z));
+    if (partShapes_.contains(it.key())) ctx_->SetLocation(partShapes_[it.key()], TopLoc_Location(t));
+    if (lightMeshes_.contains(it.key())) ctx_->SetLocation(lightMeshes_[it.key()], TopLoc_Location(t));
+  }
 }
 
 void Viewer::showAllParts() {

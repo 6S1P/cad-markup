@@ -14,7 +14,7 @@ const std::vector<std::string>& knownFeatureTypes() {
   static const std::vector<std::string> types = {"sketch", "extrude", "revolve", "fillet",
                                                  "chamfer", "shell", "hole", "import",
                                                  "linear_pattern", "circular_pattern", "mirror", "plane", "axis",
-                                                 "sweep", "loft", "draft", "rib", "wrap"};
+                                                 "sweep", "loft", "draft", "rib", "wrap", "coordinate_system", "point", "sketch3d"};
   return types;
 }
 
@@ -122,7 +122,7 @@ Document parseDocument(const std::string& text) {
       if (part.skeleton && !skeletonId.empty())
         throw ParseError("parts \"" + skeletonId + "\" and \"" + part.id + "\" are both a skeleton; keep one");
       if (part.skeleton) skeletonId = part.id;
-      for (const char* k : {"at", "rotate"})
+      for (const char* k : {"at", "rotate", "mates"})
         if (p.contains(k)) part.placement[k] = p[k];
       if (p.contains("in")) {
         if (!p["in"].is_string()) throw ParseError("part \"" + part.id + "\": \"in\" must be a part id");

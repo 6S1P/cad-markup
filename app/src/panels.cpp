@@ -5,6 +5,7 @@
 
 #include <set>
 
+#include "expr.h"
 #include "model.h"
 
 #include <QContextMenuEvent>
@@ -52,6 +53,16 @@ cad::json parseTyped(const QString& text) {
   try {
     json v = json::parse(t.toStdString());
     if (!v.is_string()) return v;
+  } catch (...) {
+  }
+  // Plain math and units (10/2+3, 1in, 25mm + 2") become the number, as in SolidWorks number
+  // boxes; anything naming a parameter stays an expression.
+  try {
+    const std::string s = t.toStdString();
+    if (cad::exprNames(s).empty()) {
+      const double v = cad::evalExpr(s, nullptr);
+      if (std::isfinite(v)) return v;
+    }
   } catch (...) {
   }
   return t.toStdString();
@@ -819,6 +830,8 @@ void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
     const bool hidden = hiddenParts_.contains(id), clear = transparentParts_.contains(id);
     m.addAction(hidden ? "Show" : "Hide", [this, id, hidden]() { emit partAction(id, hidden ? "show" : "hide"); });
     m.addAction(clear ? "Make opaque" : "Make transparent", [this, id, clear]() { emit partAction(id, clear ? "opaque" : "transparent"); });
+    m.addAction("Isolate", [this, id]() { emit partAction(id, "isolate"); });
+    m.addAction("Edit Part (in context)", [this, id]() { emit partAction(id, "editpart"); });
     if (!hiddenParts_.isEmpty() || !transparentParts_.isEmpty()) m.addAction("Show all parts", [this]() { emit partAction({}, "showall"); });
     m.addSeparator();
     if (partHasBoard(id)) m.addAction("Refresh from KiCad", [this, id]() { emit partAction(id, "kicad"); });

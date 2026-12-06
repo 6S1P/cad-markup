@@ -18,6 +18,9 @@ class EditFeaturePanel : public QWidget {
 public:
   explicit EditFeaturePanel(QWidget* parent = nullptr);
   void pressEnter();  // Enter: leave the box being typed in, or (none) OK
+  // Esc backs out one step (SolidWorks): first leaves the number being typed (its old value
+  // back), then cancels the edit.
+  void pressEscape();
   void showFeature(const cad::json& feature, const cad::json& doc, BuildPtr build);
   void setStatus(const cad::FeatureStatus* status);
   void setBuild(BuildPtr build);
