@@ -375,7 +375,14 @@ void SketchEditor::draw(QPainter& painter) {
 
   for (const json& relation : feature_.value("relations", json::array())) {
     const json ref = relation.value("b", json());
-    const int entity = ref.is_number_integer() ? ref.get<int>() : ref.value("entity", -1);
+    int entity = -1;
+    if (ref.is_number_integer()) entity = ref.get<int>();
+    else if (ref.is_object() && ref.value("entity", json()).is_number_integer()) entity = ref["entity"].get<int>();
+    else if (ref.is_object() && ref.value("entity", json()).is_string()) {
+      const std::string id = ref["entity"].get<std::string>();
+      for (int i = 0; i < int(entities_.size()); ++i)
+        if (entities_[i].value("id", "") == id) { entity = i; break; }
+    }
     if (entity < 0 || entity >= int(entities_.size())) continue;
     const json& e = entities_[entity];
     QPointF at;
@@ -692,8 +699,10 @@ void SketchEditor::finishRelation() {
     return;
   }
   json ops = json::array({{{"op", "set"}, {"id", feature_.value("id", "")}, {"path", "relations"}, {"value", next["relations"]}}});
-  if (next["entities"] != feature_["entities"])
-    ops.insert(ops.begin(), {{"op", "set"}, {"id", feature_.value("id", "")}, {"path", "entities"}, {"value", next["entities"]}});
+  if (next["entities"] != feature_["entities"]) {
+    json entitiesOp = {{"op", "set"}, {"id", feature_.value("id", "")}, {"path", "entities"}, {"value", next["entities"]}};
+    ops.insert(ops.begin(), entitiesOp);
+  }
   emitFeature(next, ops, "Add " + tool_ + " relation");
   setTool("select");
 }

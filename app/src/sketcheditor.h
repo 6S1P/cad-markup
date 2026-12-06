@@ -1,4 +1,4 @@
-// A feature sketch drawn in its evaluated 3D plane. The transparent overlay keeps the
+// A feature sketch drawn in its evaluated 2D plane. The transparent overlay keeps the
 // OpenCascade model visible; dimensions and relation tools edit the ordinary feature JSON.
 #pragma once
 
