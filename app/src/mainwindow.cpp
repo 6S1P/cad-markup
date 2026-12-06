@@ -2573,6 +2573,15 @@ void MainWindow::partAction(const QString& id, const QString& action) {
     return p.empty() && !parts.empty() ? parts[0].value("id", "") : p;
   };
   auto report = [this](const QString& err) { if (!err.isEmpty()) QMessageBox::warning(this, "Parts", err); };
+  if (action == "open-source") {  // a referenced .cad.json: it is edited at its source
+    for (const auto& f : doc["features"])
+      if (QString::fromStdString(f.value("id", "")) == id) {
+        const QString file = QString::fromStdString(f.value("file", ""));
+        if (!QFileInfo::exists(file)) { report("The referenced model is not there: " + QDir::toNativeSeparators(file)); return; }
+        if (maybeSave()) openFile(file);
+      }
+    return;
+  }
   // View only (not saved): hide a part, or make it see-through.
   if (action == "hide" || action == "show" || action == "transparent" || action == "opaque" || action == "showall") {
     if (action == "showall") viewer_->showAllParts();

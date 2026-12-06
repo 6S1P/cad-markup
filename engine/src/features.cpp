@@ -6,6 +6,7 @@
 #include <functional>
 #include <sstream>
 
+#include "engine.h"
 #include "expr.h"
 #include "selectors.h"
 #include "sketchrelations.h"
@@ -480,10 +481,58 @@ std::string shell(Kernel& k, const Feature& f, const Params& p, State& st) {
   return selectorWarnings(warnings);
 }
 
+// A part of another .cad.json, by reference: rebuilt from its source each time the source
+// changes, read only here. {"type": "import", "file": "display.cad.json", "source_part": "window"}
+std::string importModel(Kernel& k, const Feature& f, const Params& p, State& st, const std::string& file) {
+  static thread_local int depth = 0;
+  if (depth >= 8) throw FeatureError("referenced models nest too deep (a model that references itself?)");
+  Document src;
+  try {
+    src = loadDocument(file);
+  } catch (const ParseError& e) {
+    throw FeatureError(std::string("the referenced model cannot be read: ") + e.what(), "check the path and fix it at its source");
+  }
+  ++depth;
+  RebuildResult r;
+  try {
+    Engine engine(k);
+    r = engine.rebuild(src);
+  } catch (...) {
+    --depth;
+    throw;
+  }
+  --depth;
+  for (const auto& fs : r.features)
+    if (fs.status == "error")
+      throw FeatureError("the referenced model has an error in " + fs.id + ": " + fs.message, "fix it at its source, " + file);
+  const std::string want = str(f.data, "source_part", "");
+  Shape s;
+  std::vector<FaceLookPtr> looks;
+  if (src.parts.empty()) {
+    if (!want.empty()) throw FeatureError("the referenced model has no parts; leave out \"source_part\"");
+    s = r.body;
+    looks = r.faceLook;
+  } else {
+    std::string names;
+    for (const auto& pr : r.parts) {
+      names += (names.empty() ? "" : ", ") + pr.id;
+      if (pr.id != want) continue;
+      s = pr.body;
+      looks.assign(r.faceLook.begin() + pr.faceStart, r.faceLook.begin() + pr.faceStart + pr.faceCount);
+    }
+    if (want.empty()) throw FeatureError("the referenced model is an assembly: say which part with \"source_part\" (one of " + names + ")");
+    if (!s) throw FeatureError("the referenced model has no part \"" + want + "\" with a solid (its parts: " + names + ")");
+  }
+  if (!s) throw FeatureError("the referenced model has no solid");
+  if (f.data.contains("at")) s = k.translate(s, vec3(f.data["at"], p, "import \"at\""));
+  return applyOp(k, st, s, str(f.data, "op", st.body ? "add" : "new"), f.id, looks);
+}
+
 // A solid from a STEP file: the start of a design made elsewhere, edited further here.
 std::string importStep(Kernel& k, const Feature& f, const Params& p, State& st) {
   std::string file = str(f.data, "file", "");
-  if (file.empty()) throw FeatureError("import needs \"file\" (a .step / .stp path)");
+  if (file.empty()) throw FeatureError("import needs \"file\" (a .step / .stp path, or a .cad.json to reference)");
+  if (file.size() > 9 && file.compare(file.size() - 9, 9, ".cad.json") == 0) return importModel(k, f, p, st, file);
   std::string ext = file.size() > 4 ? file.substr(file.find_last_of('.') + 1) : "";
   std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return char(std::tolower(c)); });
   if (ext != "step" && ext != "stp") {

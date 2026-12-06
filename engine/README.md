@@ -208,6 +208,13 @@ onto an existing body (`op: add`) doesn't. Solids with voids (`BREP_WITH_VOIDS`)
 outer shell: OpenCascade 7.9 crashes on some of them. `source` is free for the app (the KiCad
 board a STEP came from); the engine ignores it.
 
+**Reference import**: `file` may be another `.cad.json`. The engine rebuilds that model and
+takes `source_part` (a part id; leave it out when the source has no parts): the part's own
+solid, before its placement there, with its colors. It is read only here: edit it at its
+source. The source file's content is part of the cache key, so a changed source rebuilds the
+import and what follows; an error in the source is reported on the import. References may
+nest (up to 8 deep).
+
 **`linear_pattern`**, **`circular_pattern`**, **`mirror`** repeat the solids that earlier
 features added or cut (`extrude`, `revolve`, `hole`, `import`, or another pattern / mirror),
 with the same op: a pattern of a hole drills more holes, a pattern of a boss adds more

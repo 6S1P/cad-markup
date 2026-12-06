@@ -753,6 +753,10 @@ void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
       emit editOps(OpList(ops), "Move to folder");
     });
     m.addAction("Move to part…", [this, id]() { emit partAction(id, "assign"); });
+    for (const auto& f : lastDoc_["features"])
+      if (QString::fromStdString(f.value("id", "")) == id && f.value("type", "") == "import" &&
+          QString::fromStdString(f.value("file", "")).endsWith(".cad.json", Qt::CaseInsensitive))
+        m.addAction("Open referenced model (edit it there)", [this, id]() { emit partAction(id, "open-source"); });
   }
   m.addAction("New part", [this]() { emit partAction({}, "new"); });
   m.addAction("New sketch sheet", [this]() { emit newSheet(); });

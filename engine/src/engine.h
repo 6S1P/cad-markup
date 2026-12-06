@@ -29,6 +29,7 @@ struct PartResult {
   int faceStart = 0, faceCount = 0;
   double volume = 0;
   std::string error;  // bad placement
+  Shape body;         // the part's own solid, before placement (null when it has none)
 };
 
 struct RebuildResult {

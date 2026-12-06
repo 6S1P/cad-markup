@@ -2,7 +2,9 @@
 
 #include <chrono>
 #include <cstdio>
+#include <fstream>
 #include <set>
+#include <sstream>
 
 #include "expr.h"
 
@@ -35,8 +37,21 @@ void collectParams(const json& v, const Params& params, std::set<std::string>& o
 // Cache key: the previous step's key + this feature as written + the values of the
 // parameters it uses. Changing one parameter changes the key of the first feature using
 // it, and through the chain every feature after it.
+// A referenced model (an import of a .cad.json) is part of the key by its content, so editing
+// it at its source rebuilds the import here.
+std::string sourceStamp(const json& data) {
+  const std::string file = data.value("file", std::string());
+  if (file.size() < 9 || file.compare(file.size() - 9, 9, ".cad.json") != 0) return "";
+  std::ifstream in(file, std::ios::binary);
+  if (!in) return "missing";
+  std::stringstream ss;
+  ss << in.rdbuf();
+  return hashKey(ss.str());
+}
+
 std::string stepKey(const std::string& prev, const Feature& f, const Params& params) {
   json data = f.data;
+  if (f.type == "import") data["source content"] = sourceStamp(f.data);
   data.erase("name");    // renaming a feature does not change its geometry
   data.erase("folder");  // nor does putting it in a tree folder (display only)
   std::string text = prev + "\n" + data.dump();
@@ -160,6 +175,7 @@ RebuildResult Engine::rebuild(const Document& doc) {
       pr.name = p.name;
       pr.faceStart = int(res.faceOwner.size());
       const State& st = states[p.id];
+      pr.body = st.body;
       if (st.body) {
         Shape s = st.body;
         try {
