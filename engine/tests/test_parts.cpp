@@ -93,3 +93,33 @@ TEST_CASE("parts: moving a part reuses every cached feature step") {
   CHECK(r.rebuilt == 0);
   CHECK(kernel().bounds(r.body)[1].z == doctest::Approx(52).epsilon(1e-6));
 }
+
+TEST_CASE("parts: a part's key changes exactly when its placed shape does") {
+  Engine e(kernel());
+  auto first = e.rebuild(parseDocument(kTwoParts));
+  REQUIRE(first.parts.size() == 2);
+  CHECK(!first.parts[0].key.empty());
+  CHECK(first.parts[0].key != first.parts[1].key);
+
+  // Nothing changed: both parts come back with the same keys (a viewer keeps both).
+  auto same = e.rebuild(parseDocument(kTwoParts));
+  CHECK(same.parts[0].key == first.parts[0].key);
+  CHECK(same.parts[1].key == first.parts[1].key);
+
+  // Moving the lid changes only the lid.
+  std::string moved = kTwoParts;
+  moved.replace(moved.find("\"gap\": 30"), 9, "\"gap\": 50");
+  auto afterMove = e.rebuild(parseDocument(moved));
+  CHECK(afterMove.parts[0].key == first.parts[0].key);
+  CHECK(afterMove.parts[1].key != first.parts[1].key);
+
+  // Editing a base feature changes only the base.
+  std::string edited = moved;
+  edited.replace(edited.find("\"depth\": 10"), 11, "\"depth\": 12");
+  auto afterEdit = e.rebuild(parseDocument(edited));
+  REQUIRE(afterEdit.ok());
+  CHECK(afterEdit.parts[0].key != afterMove.parts[0].key);
+  CHECK(afterEdit.parts[1].key == afterMove.parts[1].key);
+  CHECK(afterEdit.parts[0].volume > afterMove.parts[0].volume);
+  CHECK(afterEdit.parts[1].volume == doctest::Approx(afterMove.parts[1].volume));
+}

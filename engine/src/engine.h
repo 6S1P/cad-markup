@@ -29,6 +29,9 @@ struct PartResult {
   int faceStart = 0, faceCount = 0;
   double volume = 0;
   std::string error;  // bad placement
+  // Changes exactly when the placed part's shape changes (its features or its placement). A
+  // part whose key is unchanged comes out as the very same shape, so a viewer can keep it.
+  std::string key;
 };
 
 struct RebuildResult {
@@ -53,7 +56,10 @@ public:
   // reused. Throws ParseError for bad parameters; feature failures are reported per
   // feature instead.
   RebuildResult rebuild(const Document& doc);
-  void clearCache() { cache_.clear(); }
+  void clearCache() {
+    cache_.clear();
+    placed_.clear();
+  }
   Kernel& kernel() { return kernel_; }
 
 private:
@@ -61,8 +67,14 @@ private:
     State state;  // state after this feature
     FeatureStatus status;
   };
+  struct Placed {
+    std::string key;  // the part's last step key + its evaluated placement
+    Shape shape;
+    double volume = 0;
+  };
   Kernel& kernel_;
   std::map<std::string, Step> cache_;  // key = hash of everything this step depends on
+  std::map<std::string, Placed> placed_;  // part id -> its placed shape from the last rebuild
 };
 
 }  // namespace cad

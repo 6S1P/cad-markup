@@ -152,8 +152,11 @@ RebuildResult Engine::rebuild(const Document& doc) {
     res.faceLook = states[""].faceLook;
     res.faceLook.resize(res.faceOwner.size());
   } else {
-    // Place each part (rotate about its own origin, then move) and put them side by side.
+    // Place each part (rotate about its own origin, then move) and put them side by side. A
+    // part whose features and placement are unchanged reuses last rebuild's placed shape, so
+    // it is the very same shape (a viewer keeps its display) and nothing is recomputed.
     std::vector<Shape> bodies;
+    std::map<std::string, Placed> placedNow;
     for (const Part& p : doc.parts) {
       PartResult pr;
       pr.id = p.id;
@@ -161,12 +164,12 @@ RebuildResult Engine::rebuild(const Document& doc) {
       pr.faceStart = int(res.faceOwner.size());
       const State& st = states[p.id];
       if (st.body) {
-        Shape s = st.body;
+        Vec3 axis{0, 0, 1}, at{0, 0, 0};
+        double angle = 0;
         try {
           if (p.placement.contains("rotate")) {
             const json& r = p.placement["rotate"];
             if (!r.is_object()) throw FeatureError("\"rotate\" must be {\"axis\": \"z\", \"angle\": degrees}");
-            Vec3 axis{0, 0, 1};
             if (r.contains("axis")) {
               const json& a = r["axis"];
               if (a == "x") axis = {1, 0, 0};
@@ -176,27 +179,44 @@ RebuildResult Engine::rebuild(const Document& doc) {
                 axis = {evalValue(a[0], res.parameters, "axis"), evalValue(a[1], res.parameters, "axis"), evalValue(a[2], res.parameters, "axis")};
               else throw FeatureError("rotate \"axis\" must be \"x\", \"y\", \"z\" or [x, y, z]");
             }
-            double angle = r.contains("angle") ? evalValue(r["angle"], res.parameters, "rotate angle") : 0;
-            if (angle != 0) s = kernel_.rotate(s, {0, 0, 0}, axis, angle);
+            angle = r.contains("angle") ? evalValue(r["angle"], res.parameters, "rotate angle") : 0;
           }
           if (p.placement.contains("at")) {
             const json& a = p.placement["at"];
             if (!a.is_array() || a.size() != 3) throw FeatureError("\"at\" must be [x, y, z]");
-            Vec3 at{evalValue(a[0], res.parameters, "at"), evalValue(a[1], res.parameters, "at"), evalValue(a[2], res.parameters, "at")};
-            if (dot(at, at) > 0) s = kernel_.translate(s, at);
+            at = {evalValue(a[0], res.parameters, "at"), evalValue(a[1], res.parameters, "at"), evalValue(a[2], res.parameters, "at")};
           }
         } catch (const std::exception& e) {
           pr.error = std::string("part ") + p.id + ": " + e.what();
+          angle = 0;  // a bad placement leaves the part where it was built
+          at = {0, 0, 0};
+          axis = {0, 0, 1};
         }
-        bodies.push_back(s);
+        char placement[200];
+        std::snprintf(placement, sizeof placement, "\nplace %.17g %.17g %.17g %.17g %.17g %.17g %.17g", axis.x, axis.y, axis.z,
+                      angle, at.x, at.y, at.z);
+        const std::string key = hashKey(keys[p.id] + placement);
+        Placed placed;
+        auto old = placed_.find(p.id);
+        if (old != placed_.end() && old->second.key == key) {
+          placed = old->second;
+        } else {
+          placed.key = key;
+          placed.shape = (angle == 0 && dot(at, at) == 0) ? st.body : kernel_.place(st.body, axis, angle, at);
+          placed.volume = kernel_.volume(placed.shape);
+        }
+        placedNow[p.id] = placed;
+        bodies.push_back(placed.shape);
         res.faceOwner.insert(res.faceOwner.end(), st.faceOwner.begin(), st.faceOwner.end());
         res.faceLook.insert(res.faceLook.end(), st.faceLook.begin(), st.faceLook.end());
         res.faceLook.resize(res.faceOwner.size());
-        pr.volume = kernel_.volume(s);
+        pr.volume = placed.volume;
+        pr.key = key;
       }
       pr.faceCount = int(res.faceOwner.size()) - pr.faceStart;
       res.parts.push_back(pr);
     }
+    placed_ = std::move(placedNow);
     if (bodies.size() == 1) res.body = bodies[0];
     else if (!bodies.empty()) res.body = kernel_.compound(bodies);
   }

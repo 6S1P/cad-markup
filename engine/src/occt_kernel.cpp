@@ -545,6 +545,17 @@ public:
     });
   }
 
+  // A location, not a copy: the placed part shares its faces' geometry (and their display
+  // triangulation) with the unplaced one, so placing is instant and keeps the mesh.
+  Shape place(const Shape& s, Vec3 axis, double angleDeg, Vec3 by) override {
+    return guarded("place", [&] {
+      gp_Trsf rotation, move;
+      if (angleDeg != 0) rotation.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), D(axis)), angleDeg * M_PI / 180.0);
+      move.SetTranslation(V(by));
+      return wrap(occ(s).Moved(TopLoc_Location(move * rotation)));
+    });
+  }
+
   Shape rotate(const Shape& s, Vec3 origin, Vec3 axis, double angleDeg) override {
     return guarded("rotate", [&] {
       gp_Trsf t;

@@ -124,6 +124,9 @@ public:
   virtual Shape region(const Profile& profile) = 0;
   virtual Shape translate(const Shape& s, Vec3 by) = 0;
   virtual Shape rotate(const Shape& s, Vec3 origin, Vec3 axis, double angleDeg) = 0;
+  // Places a whole part: rotate about the origin (angle 0 = none), then move. Unlike
+  // translate/rotate it shares the geometry (and its display mesh) with `s` instead of copying it.
+  virtual Shape place(const Shape& s, Vec3 axis, double angleDeg, Vec3 by) = 0;
   // Mirror image across the plane through `point` with normal `normal`.
   virtual Shape mirror(const Shape& s, Vec3 point, Vec3 normal) = 0;
   virtual Shape prism(const Shape& region, Vec3 vec) = 0;
