@@ -172,6 +172,12 @@ private:
   Handle(AIS_InteractiveContext) ctx_;
   Handle(AIS_ColoredShape) shape_;
   QHash<QString, Handle(AIS_ColoredShape)> partShapes_;
+  // Lightweight parts (imported boards: only imports, many faces). Their exact shape is only
+  // loaded for picking (never drawn); what is drawn is one colored triangle mesh.
+  QHash<QString, Handle(AIS_InteractiveObject)> lightMeshes_;
+  bool lightweight(const QString& part, int faceCount) const;
+  Handle(AIS_InteractiveObject) buildLightMesh(const QVector<int>& faces) const;
+  void applyLightState(const QString& part, int state);
   QSet<QString> reusedParts_;  // during showResult: parts whose presentation was kept
   int keptPartsLast_ = 0;
   quint64 keptPartsTotal_ = 0;
