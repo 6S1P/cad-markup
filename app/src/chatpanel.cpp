@@ -1190,6 +1190,7 @@ QString ChatPanel::describeTool(const QString& name, const QJsonObject& in) cons
     return "Editing " + (list.isEmpty() ? QString("the model") : list) + (summary.isEmpty() ? QString() : " (" + summary + ")");
   }
   if (name == "cad_select") return "Testing a selector on the " + in["kind"].toString("faces");
+  if (name == "cad_flex") return QString("Flex-testing the parameters");
   if (name == "cad_view") return "Looking at the " + (in["view"].toString().isEmpty() ? QString("view") : in["view"].toString() + " view");
   if (name == "cad_export_step") return "Exporting a STEP file";
   if (name == "cad_save") return "Saving the model as \"" + in["name"].toString() + "\"";

@@ -30,6 +30,7 @@ struct PartResult {
   double volume = 0;
   bool skeleton = false;  // the skeleton part: sketches only, no solid
   std::string error;  // bad placement
+  Shape shape;  // the placed part (null for a part without a solid)
 };
 
 struct RebuildResult {

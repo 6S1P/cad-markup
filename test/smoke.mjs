@@ -58,7 +58,7 @@ try {
 
   await step('lists only the cad_* tools (the web app tools are gone)', async () => {
     const names = (await A.client.listTools()).tools.map(t => t.name).sort();
-    assert.deepEqual(names, ['cad_edit', 'cad_export_step', 'cad_listen', 'cad_open', 'cad_read', 'cad_reply', 'cad_save', 'cad_select', 'cad_view']);
+    assert.deepEqual(names, ['cad_edit', 'cad_export_step', 'cad_flex', 'cad_listen', 'cad_open', 'cad_read', 'cad_reply', 'cad_save', 'cad_select', 'cad_view']);
     assert.match(A.client.getInstructions() || '', /listen to the CAD app/);
   });
 

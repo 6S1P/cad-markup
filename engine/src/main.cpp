@@ -9,6 +9,7 @@
 #include <string>
 
 #include "engine.h"
+#include "flex.h"
 #include "kernel.h"
 #include "lint.h"
 #include "model.h"
@@ -18,7 +19,7 @@ using namespace cad;
 namespace {
 
 int usage() {
-  std::cerr << "usage: cadengine model.cad.json [--step out.step] [--stl out.stl] [--mesh out.json]\n";
+  std::cerr << "usage: cadengine model.cad.json [--step out.step] [--stl out.stl] [--mesh out.json] [--flex] [--flex-range name=low:high]...\n";
   return 2;
 }
 
@@ -62,6 +63,8 @@ json meshJson(const Mesh& m, const std::vector<std::string>& owner, const std::v
 
 int main(int argc, char** argv) {
   std::string input, stepOut, stlOut, meshOut;
+  bool flex = false;
+  std::map<std::string, std::pair<double, double>> flexRanges;
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
     auto value = [&](std::string& out) {
@@ -72,6 +75,19 @@ int main(int argc, char** argv) {
     if (a == "--step") { if (!value(stepOut)) return usage(); }
     else if (a == "--stl") { if (!value(stlOut)) return usage(); }
     else if (a == "--mesh") { if (!value(meshOut)) return usage(); }
+    else if (a == "--flex") flex = true;
+    else if (a == "--flex-range") {
+      std::string r;
+      if (!value(r)) return usage();
+      const size_t eq = r.find('='), colon = r.find(':', eq == std::string::npos ? 0 : eq);
+      if (eq == std::string::npos || colon == std::string::npos) return usage();
+      try {
+        flexRanges[r.substr(0, eq)] = {std::stod(r.substr(eq + 1, colon - eq - 1)), std::stod(r.substr(colon + 1))};
+      } catch (const std::exception&) {
+        return usage();
+      }
+      flex = true;
+    }
     else if (a == "-h" || a == "--help") { usage(); return 0; }
     else if (!a.empty() && a[0] == '-') return usage();
     else if (input.empty()) input = a;
@@ -127,6 +143,7 @@ int main(int argc, char** argv) {
       report["faces"] = 0;
     }
     report["cache"] = {{"rebuilt", res.rebuilt}, {"reused", res.reused}};
+    if (flex) report["flex"] = flexJson(flexTest(*kernel, doc, flexRanges));
 
     auto t1 = std::chrono::steady_clock::now();
     json outputs = json::object();
