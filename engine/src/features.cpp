@@ -8,6 +8,7 @@
 
 #include "expr.h"
 #include "selectors.h"
+#include "sketchrelations.h"
 
 // need() returns a reference into the feature JSON, not into its temporary message
 // argument; GCC 13+ cannot tell and warns.
@@ -368,18 +369,20 @@ OpResult withBisect(Kernel& k, double valueIn, const char* noun, const char* let
 std::string sketch(Kernel& k, const Feature& f, const Params& p, State& st) {
   auto sk = std::make_shared<SketchData>();
   sk->profile.frame = resolvePlane(k, need(f.data, "plane", "sketch"), f.data, p, st);
-  const json& ents = need(f.data, "entities", "sketch");
+  json ents = need(f.data, "entities", "sketch");
   if (!ents.is_array() || ents.empty()) throw FeatureError("sketch \"entities\" must be a non-empty array");
+  applySketchRelations(ents, f.data.value("relations", json()), p);
   for (size_t i = 0; i < ents.size(); ++i) {
     const json& e = ents[i];
     std::string type = str(e, "type", "");
     std::string where = "entity " + std::to_string(i + 1) + " (" + type + ")";
+    if (type == "line" || e.value("construction", false)) continue;
     if (type == "rectangle") sk->profile.loops.push_back(rectangle(e, p, where));
     else if (type == "circle") sk->profile.loops.push_back(circle(e, p, where));
     else if (type == "polygon") sk->profile.loops.push_back(polygon(e, p, where));
     else if (type == "path") sk->profile.loops.push_back(path(e, p, where));
     else throw FeatureError("entity " + std::to_string(i + 1) + " has unknown type \"" + type + "\"",
-                            "use rectangle, circle, polygon or path");
+                            "use rectangle, circle, polygon, path or a construction line");
   }
   sk->region = k.region(sk->profile);
   st.sketches[f.id] = sk;
@@ -427,21 +430,41 @@ std::string revolve(Kernel& k, const Feature& f, const Params& p, State& st) {
   return applyOp(k, st, tool, str(f.data, "op", st.body ? "add" : "new"), f.id);
 }
 
+std::string selectorWarnings(const std::vector<std::string>& warnings) {
+  std::string out;
+  for (const auto& warning : warnings) out += (out.empty() ? "" : "; ") + warning;
+  return out;
+}
+
 std::string filletOrChamfer(Kernel& k, const Feature& f, const Params& p, State& st, bool isFillet) {
   const char* noun = isFillet ? "fillet" : "chamfer";
   const char* letter = isFillet ? "r" : "d";
-  std::vector<int> edges = selectEdges(k, st, need(f.data, "edges", noun), p);
+  std::vector<std::string> warnings;
+  std::vector<int> edges;
+  try {
+    edges = selectEdges(k, st, need(f.data, "edges", noun), p, &warnings);
+  } catch (FeatureError& e) {
+    if (e.fix.is_object() && e.fix.contains("value")) e.fix["path"] = "edges";
+    throw;
+  }
   double v = num(f.data, letter, p, noun);
   if (v <= 0) throw FeatureError(std::string(noun) + " " + letter + " must be > 0");
   OpResult r = withBisect(k, v, noun, letter, edges.size(), [&](double x) {
     return isFillet ? k.fillet(st.body, edges, x) : k.chamfer(st.body, edges, x);
   });
   adopt(st, r, f.id);
-  return "";
+  return selectorWarnings(warnings);
 }
 
 std::string shell(Kernel& k, const Feature& f, const Params& p, State& st) {
-  std::vector<int> faces = selectFaces(k, st, need(f.data, "faces", "shell"), p);
+  std::vector<std::string> warnings;
+  std::vector<int> faces;
+  try {
+    faces = selectFaces(k, st, need(f.data, "faces", "shell"), p, &warnings);
+  } catch (FeatureError& e) {
+    if (e.fix.is_object() && e.fix.contains("value")) e.fix["path"] = "faces";
+    throw;
+  }
   double t = num(f.data, "thickness", p, "shell");
   if (t <= 0) throw FeatureError("shell thickness must be > 0");
   OpResult r;
@@ -454,7 +477,7 @@ std::string shell(Kernel& k, const Feature& f, const Params& p, State& st) {
   }
   requireValid(k, r.shape, "the shell");
   adopt(st, r, f.id);
-  return "";
+  return selectorWarnings(warnings);
 }
 
 // A solid from a STEP file: the start of a design made elsewhere, edited further here.

@@ -1,6 +1,7 @@
 // Feature tree, property panel, parameters panel.
 #pragma once
 
+#include <QCheckBox>
 #include <QLabel>
 #include <QPushButton>
 #include <QSet>
@@ -26,6 +27,11 @@ class FeatureTree : public QTreeWidget {
 public:
   explicit FeatureTree(QWidget* parent = nullptr);
   void refresh(const cad::json& doc, BuildPtr build, const QSet<QString>& aiChanged);
+  void collapseParts(const cad::json& doc);
+  void setPartCollapsed(const QString& id, bool collapsed);
+  QStringList collapsedParts() const;
+  QStringList datumIds() const;
+  void setFolderSuppressed(const QString& part, const QString& path, bool suppressed);
   void selectIds(const QStringList& ids);
   // Assembly parts: the one under the mouse in the 3D view, and which are hidden / see-through.
   void setHoverPart(const QString& id);
@@ -36,6 +42,8 @@ public:
 
 signals:
   void selectionIds(const QStringList& ids);
+  void editFeatureRequested(const QString& id);
+  void editSketchRequested(const QString& id);
   void editOps(const OpList& ops, const QString& label);
   void removeMesh(const QString& id);
   void openSheet(const QString& id);
@@ -64,19 +72,26 @@ class PropertyPanel : public QWidget {
   Q_OBJECT
 public:
   explicit PropertyPanel(QWidget* parent = nullptr);
-  void showFeature(const cad::json& feature, const cad::FeatureStatus* status);
+  void showFeature(const cad::json& feature, const cad::FeatureStatus* status, BuildPtr build = nullptr);
   void clear();
   QString featureId() const { return id_; }
 
 signals:
   void editOps(const OpList& ops, const QString& label);
+  void repairRequested(const QString& id);
 
 private:
   void addRows(const cad::json& node, const QString& path, int depth);
   QString id_;
+  cad::json feature_;
+  BuildPtr build_;
+  cad::FeatureStatus status_;
+  bool hasStatus_ = false;
+  QCheckBox* expressions_;
   QLabel* title_;
   QLabel* error_;
   QPushButton* fix_;
+  QPushButton* repair_;
   QWidget* form_;
   QFormLayout* rows_;
   cad::json fixOp_;
@@ -100,3 +115,5 @@ private:
 // else ("w/2 + 3") is kept as an expression string.
 cad::json parseTyped(const QString& text);
 QString showValue(const cad::json& v);
+bool evaluatedNumber(const cad::json& value, const BuildPtr& build, double& result);
+QString editableValue(const cad::json& value, const BuildPtr& build, bool numeric, bool expressions);

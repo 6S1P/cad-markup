@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "units": "mm",
+  "parameters": {
+    "block_size": 2,
+    "block_height": 2,
+    "outer_radius": 0.4
+  },
+  "features": [
+    {
+      "id": "block_sketch",
+      "type": "sketch",
+      "name": "Block sketch",
+      "plane": "XY",
+      "entities": [
+        {"type": "rectangle", "width": "block_size", "height": "block_size"}
+      ]
+    },
+    {
+      "id": "block",
+      "type": "extrude",
+      "name": "Original block",
+      "sketch": "block_sketch",
+      "depth": "block_height"
+    },
+    {
+      "id": "block_grid",
+      "type": "linear_pattern",
+      "name": "42 by 42 block grid",
+      "features": ["block"],
+      "direction": "x",
+      "count": 42,
+      "spacing": 8,
+      "direction2": "y",
+      "count2": 42,
+      "spacing2": 8
+    },
+    {
+      "id": "outer_fillet",
+      "type": "fillet",
+      "name": "Original block corner fillet",
+      "edges": {"feature": "block", "parallel": "z"},
+      "r": "outer_radius"
+    }
+  ]
+}

@@ -2,6 +2,7 @@
 
 #include <QFutureWatcher>
 #include <QPromise>
+#include <QDebug>
 
 bool BuildResult::ok() const {
   if (!error.isEmpty()) return false;
@@ -53,6 +54,20 @@ void AppModel::redo() {
   changed("Redo " + label);
 }
 
+void AppModel::cancelPreview(const QString& group, bool dirtyBefore) {
+  if (history_.canUndo() && history_.nextUndo()->group == group.toStdString()) {
+    history_.discardLast();
+  } else {
+    history_.closeGroup();
+  }
+  ++version_;
+  dirty_ = dirtyBefore;
+  emit docChanged("Cancel edit");
+  emit historyChanged();
+  emit dirtyChanged(dirty_);
+  scheduleRebuild();
+}
+
 void AppModel::revertOne(const cad::Change& change, size_t opIndex) {
   cad::Change copy = change;  // `change` may live in the history we are about to modify
   history_.revertOne(copy, opIndex);
@@ -77,7 +92,8 @@ void AppModel::changed(const QString& label) {
 }
 
 void AppModel::scheduleRebuild() {
-  if (busy_) { again_ = true; return; }
+  if (busy_) { again_ = true; ++coalescedCount_; return; }
+  ++rebuildCount_;
   busy_ = true;
   emit busyChanged(true);
   cad::json doc = history_.doc();
@@ -90,7 +106,11 @@ void AppModel::scheduleRebuild() {
     watcher->deleteLater();
     last_ = r;
     busy_ = false;
-    emit rebuilt(r);
+    const bool latest = r->version == version_;
+    if (!latest) ++droppedResultCount_;
+    qInfo().noquote() << QString("[perf] rebuild finished version=%1 current=%2 queued=%3 engine_ms=%4%5")
+                             .arg(r->version).arg(version_).arg(again_).arg(r->ms).arg(latest ? "" : " (stale display dropped)");
+    if (latest) emit rebuilt(r);
     for (auto it = waiters_.begin(); it != waiters_.end();) {
       if ((*it)->version <= r->version) {
         (*it)->promise.addResult(r);
@@ -114,6 +134,8 @@ void AppModel::scheduleRebuild() {
       r->faceLook = rr.faceLook;
       r->features = rr.features;
       r->parts = rr.parts;
+      r->before = std::move(rr.before);
+      r->sketchFrames = std::move(rr.sketchFrames);
       r->params = rr.parameters;
       r->rebuilt = rr.rebuilt;
       r->reused = rr.reused;

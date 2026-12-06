@@ -80,6 +80,7 @@ RebuildResult Engine::rebuild(const Document& doc) {
     State& st = states[partId];
     std::string& key = keys[partId];
     if (key.empty()) key = hashKey("cadengine v1 part " + partId);
+    if (f.type == "fillet" || f.type == "chamfer" || f.type == "shell") res.before.emplace(f.id, st);
     FeatureStatus fs;
     fs.id = f.id;
     fs.type = f.type;
@@ -137,6 +138,10 @@ RebuildResult Engine::rebuild(const Document& doc) {
       next[key] = Step{st, fs};
     }
     res.features.push_back(fs);
+    if (f.type == "sketch") {
+      auto sketch = st.sketches.find(f.id);
+      if (sketch != st.sketches.end()) res.sketchFrames[f.id] = sketch->second->profile.frame;
+    }
     if (f.id == doc.rollback) pastRollback = true;
   }
 

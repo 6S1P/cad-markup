@@ -1,0 +1,87 @@
+// A feature sketch drawn in its evaluated 2D plane. The transparent overlay keeps the
+// OpenCascade model visible; dimensions and relation tools edit the ordinary feature JSON.
+#pragma once
+
+#include <QWidget>
+
+#include "panels.h"
+
+class Viewer;
+class QToolButton;
+
+class SketchEditor : public QWidget {
+  Q_OBJECT
+public:
+  explicit SketchEditor(Viewer* viewer);
+  void setSketch(const cad::json& feature, BuildPtr build);
+  void clear();
+  void render(QPainter& painter, const QSize& size);
+  int dimensionCount() const { return int(dimensions_.size()); }
+  int relationCount() const { return int(feature_.value("relations", cad::json::array()).size()); }
+  const cad::Frame& frame() const { return frame_; }
+  bool setDimensionText(int index, const QString& text, bool expression = false);
+  bool addRelation(const QString& type, int a, int b, int guide = -1);
+
+signals:
+  void editOps(const OpList& ops, const QString& label);
+
+protected:
+  bool eventFilter(QObject* watched, QEvent* event) override;
+  void paintEvent(QPaintEvent*) override;
+  void mousePressEvent(QMouseEvent*) override;
+  void mouseMoveEvent(QMouseEvent*) override;
+  void mouseReleaseEvent(QMouseEvent*) override;
+  void mouseDoubleClickEvent(QMouseEvent*) override;
+  void wheelEvent(QWheelEvent*) override;
+  void keyPressEvent(QKeyEvent*) override;
+
+private:
+  struct Ref {
+    int entity = -1;
+    int segment = -1;
+    bool operator==(const Ref& other) const { return entity == other.entity && segment == other.segment; }
+  };
+  struct Dimension {
+    QRectF hit;
+    QString path;
+    double value = 0;
+    int entity = -1;
+    int segment = -1;
+    enum class Kind { Field, Line, Circle } kind = Kind::Field;
+    Dimension(QString p = {}, QRectF h = {}, double v = 0, int e = -1, int s = -1, Kind k = Kind::Field)
+        : hit(h), path(std::move(p)), value(v), entity(e), segment(s), kind(k) {}
+  };
+
+  void syncGeometry();
+  void setTool(const QString& tool);
+  QString hint() const;
+  void evaluate();
+  QPointF screen(cad::Vec2 p) const;
+  QPointF local(QPointF p) const;
+  double number(const cad::json& entity, const char* key) const;
+  QPointF point(const cad::json& value) const;
+  void draw(QPainter& painter);
+  void drawDimension(QPainter& painter, QPointF anchor, const QString& text, Dimension dimension);
+  Ref entityAt(QPointF px) const;
+  int dimensionAt(QPointF px) const;
+  void editDimension(int index);
+  void addPoint(QPointF mm);
+  void finishRelation();
+  void emitFeature(const cad::json& next, const cad::json& op, const QString& label);
+  cad::json relationRef(const cad::json& feature, Ref ref) const;
+
+  Viewer* viewer_;
+  cad::json feature_ = cad::json::object();
+  cad::json entities_ = cad::json::array();
+  BuildPtr build_;
+  cad::Frame frame_;
+  bool hasFrame_ = false;
+  QString tool_ = "select", notice_;
+  QWidget* bar_ = nullptr;
+  QList<Ref> picked_;
+  Ref selected_;
+  QVector<QPointF> drawing_;
+  QPointF hover_;
+  bool hasHover_ = false;
+  std::vector<Dimension> dimensions_;
+};

@@ -283,7 +283,7 @@ json Relay::toolList() {
  },
  {
   "name": "cad_select",
-  "description": "Test a face or edge selector (the rules fillet/chamfer/shell/sketch planes use) on the current model: lists what it matches (with the faces' bounding box in mm) and highlights it in the app. {\"component\": \"J1\"} picks an imported component (a KiCad footprint) by reference: use it to find where a connector, button or mounting hole is.",
+  "description": "Test a face or edge selector (the rules fillet/chamfer/shell/sketch planes use) on the current model: lists what it matches (with the faces' bounding box in mm) and highlights it in the app. Keys include feature/type/normal/parallel/axis/radius/at/all/ids, plus near (nearest item to each [x,y,z] point), tol (near distance, default 0.5 mm), and exclude (subtract a selector). Keep user-made near/exclude parts when changing rules. {\"component\": \"J1\"} picks an imported component (a KiCad footprint) by reference: use it to find where a connector, button or mounting hole is.",
   "inputSchema": {
    "type": "object",
    "properties": {

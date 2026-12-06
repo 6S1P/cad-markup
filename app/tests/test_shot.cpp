@@ -224,6 +224,310 @@ int main(int argc, char** argv) {
     QJsonArray vr = rep["viewRect"].toArray();
     check(!screen.isNull(), "sheet: -screen.png written");
   }
+  // Edit Feature: a real clicked selector edit, then exact cancel, one-step accept + undo/redo,
+  // or an outside edit. The app writes these checks after capturing the images.
+  for (const QString& action : {QString("cancel"), QString("accept"), QString("external")}) {
+    QString base = tmp.filePath("feature-" + action);
+    QProcess p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-feature-" + action));
+    env.insert("CAD_MARKUP_DEMO_EDIT_SESSION", action);
+    env.remove("CAD_MARKUP_DEMO_SEND");
+    p.setProcessEnvironment(env);
+    QString fixture = QDir(examples.filePath("../../app/tests")).absoluteFilePath("edit_feature.cad.json");
+    p.start(exe, {fixture, "--shot", base + ".png", "--edit", "top_fillet", "--edit-pick", "3", "--light"});
+    bool done = p.waitForFinished(90000);
+    if (!done) p.kill();
+    check(done && p.exitCode() == 0, "feature " + action + ": app ran and quit");
+    QFile rf(base + "-report.json");
+    QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+    check(rep["editRollback"].toString() == "top_fillet", "feature " + action + ": editing rolls later features back temporarily");
+    if (action == "cancel") check(rep["editCancelExact"].toBool(), "feature cancel: document, history, redo and dirty state restored exactly");
+    if (action == "accept") {
+      check(rep["editAcceptUndoRedo"].toBool(), "feature accept: one undo step, exact undo and redo");
+      check(rep["editRollbackRestored"].toBool(), "feature accept: later features are restored after editing");
+    }
+    if (action == "external") {
+      check(rep["editExternalClosed"].toBool(), "feature external: session closed before the outside edit");
+      check(rep["editExternalApplied"].toBool(), "feature external: outside edit applied");
+    }
+  }
+  // A non-picking editor also opens after the file-load timer and keeps its sketch dropdown alive.
+  {
+    QString base = tmp.filePath("feature-extrude");
+    QProcess p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-feature-extrude"));
+    env.remove("CAD_MARKUP_DEMO_SEND");
+    p.setProcessEnvironment(env);
+    QString fixture = QDir(examples.filePath("../../app/tests")).absoluteFilePath("edit_feature.cad.json");
+    p.start(exe, {fixture, "--shot", base + ".png", "--edit", "base", "--light"});
+    bool done = p.waitForFinished(90000);
+    if (!done) p.kill();
+    check(done && p.exitCode() == 0, "feature extrude: app ran and quit");
+    QFile rf(base + "-report.json");
+    QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+    check(rep["editFeature"].toString() == "base", "feature extrude: typed panel is open for the base feature");
+  }
+  // Finishing one field must leave another field's debounced preview alive.
+  {
+    QString base = tmp.filePath("feature-debounce");
+    QProcess p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-feature-debounce"));
+    env.insert("CAD_MARKUP_DEMO_DEBOUNCE", "1");
+    env.remove("CAD_MARKUP_DEMO_SEND");
+    p.setProcessEnvironment(env);
+    QString fixture = QDir(examples.filePath("../../app/tests")).absoluteFilePath("edit_feature.cad.json");
+    p.start(exe, {fixture, "--shot", base + ".png", "--edit", "top_fillet", "--light"});
+    bool done = p.waitForFinished(90000);
+    if (!done) p.kill();
+    check(done && p.exitCode() == 0, "feature debounce: app ran and quit");
+    QFile rf(base + "-report.json");
+    QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+    check(rep["editName"].toString() == "Debounced fillet" && rep["editRadius"].toDouble() == 1.25,
+          "feature debounce: the second pending field is previewed after the first field finishes");
+  }
+  // Numeric fields show evaluated values, expose raw expressions only in advanced mode,
+  // and write a local number instead of guessing which parameter to change.
+  {
+    QString base = tmp.filePath("feature-numeric");
+    QProcess p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-feature-numeric"));
+    env.insert("CAD_MARKUP_DEMO_NUMERIC", "1");
+    env.remove("CAD_MARKUP_DEMO_SEND");
+    p.setProcessEnvironment(env);
+    QString fixture = QDir(examples.filePath("../../app/tests")).absoluteFilePath("edit_feature.cad.json");
+    p.start(exe, {fixture, "--shot", base + ".png", "--edit", "top_fillet", "--light"});
+    bool done = p.waitForFinished(90000);
+    if (!done) p.kill();
+    check(done && p.exitCode() == 0, "feature numeric: app ran and quit");
+    QFile rf(base + "-report.json");
+    QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+    QJsonObject edit = rep["numericEdit"].toObject();
+    check(edit["normal"].toString() == "2" && edit["expression"].toString() == "fillet_radius",
+          "feature numeric: normal mode shows 2 and advanced mode shows fillet_radius");
+    check(rep["numericSaved"].isDouble() && rep["numericSaved"].toDouble() == 2.5,
+          "feature numeric: a normal edit writes the local numeric value");
+  }
+  // Ask AI to fix sends the preserved feature value and repair policy through the real chat path.
+  {
+    QString base = tmp.filePath("feature-repair");
+    QString log = tmp.filePath("feature-repair-claude.log");
+    QProcess p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-feature-repair"));
+    env.insert("CAD_MARKUP_CLAUDE", QDir(examples.filePath("../../test")).absoluteFilePath("fake-claude.mjs"));
+    env.insert("FAKE_CLAUDE_LOG", log);
+    env.insert("CAD_MARKUP_DEMO_REPAIR", "1");
+    env.remove("CAD_MARKUP_DEMO_SEND");
+    p.setProcessEnvironment(env);
+    QString fixture = QDir(examples.filePath("../../app/tests")).absoluteFilePath("edit_feature.cad.json");
+    p.start(exe, {fixture, "--shot", base + ".png", "--edit", "top_fillet", "--light"});
+    bool done = p.waitForFinished(90000);
+    if (!done) p.kill();
+    check(done && p.exitCode() == 0, "feature repair: app ran and quit");
+    QFile rf(base + "-report.json");
+    QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+    check(rep["editedSketch"].toObject()["r"].toDouble() == -1,
+          "feature repair: requesting help does not revert the user's value");
+    QFile lf(log);
+    QString args = lf.open(QIODevice::ReadOnly) ? QString::fromUtf8(lf.readAll()) : QString();
+    check(args.contains("preserving my design intent") && args.contains("top_fillet") && args.contains("-1") &&
+              args.contains("never silently rebind"),
+          "feature repair: AI receives the feature, value, error and intent-preserving instructions");
+  }
+  // On-model sketch dimensions and relations edit the normal document in the active edit group.
+  for (const QString& action : {QString("dimension"), QString("expression"), QString("invalid"), QString("relation")}) {
+    QString base = tmp.filePath("sketch-" + action);
+    QProcess p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-sketch-" + action));
+    env.insert("CAD_MARKUP_DEMO_SKETCH", action);
+    env.remove("CAD_MARKUP_DEMO_SEND");
+    p.setProcessEnvironment(env);
+    QString fixture = QDir(examples.filePath("../../app/tests")).absoluteFilePath("sketch_editor.cad.json");
+    p.start(exe, {fixture, "--shot", base + ".png", "--edit-sketch", "detail_sketch", "--light"});
+    bool done = p.waitForFinished(90000);
+    if (!done) p.kill();
+    check(done && p.exitCode() == 0, "sketch " + action + ": app ran and quit");
+    QFile rf(base + "-report.json");
+    QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+    check(rep["sketchEditorActive"].toBool() && rep["sketchDimensions"].toInt() == 4 &&
+              rep["editMode"].toString() == "sketch" && rep["sketchOrthographic"].toBool(),
+          "sketch " + action + ": geometry and dimensions are active in the orthographic 2D editor");
+    QJsonArray datums = rep["datumReferences"].toArray();
+    check(datums.size() == 4 && datums[0].toString() == "origin" && datums[1].toString() == "XY" &&
+              datums[2].toString() == "XZ" && datums[3].toString() == "YZ",
+          "sketch " + action + ": permanent origin and global reference planes are in the tree");
+    if (action == "dimension")
+      check(rep["planeChoices"].toInt() == 4 && rep["planeReference"].toString().contains("face"),
+            "sketch plane: global datums are offered without replacing a custom face reference");
+    QJsonObject sketch = rep["editedSketch"].toObject();
+    QJsonArray entities = sketch["entities"].toArray();
+    check(entities.size() == 3, "sketch " + action + ": the original geometry is retained");
+    if (action == "dimension")
+      check(entities[0].toObject()["width"].toDouble() == 70, "sketch dimension: editing a dimension changes its value");
+    else if (action == "expression")
+      check(entities[0].toObject()["width"].toString() == "10 * 4 + 2", "sketch dimension: an expression stays parametric");
+    else if (action == "invalid")
+      check(entities[0].toObject()["width"].toDouble() == 20 && rep["historySize"].toInt() == 1,
+            "sketch dimension: a non-positive value is rejected without another edit");
+    else {
+      QJsonArray relations = sketch["relations"].toArray();
+      check(relations.size() == 1 && relations[0].toObject()["type"].toString() == "tangent" &&
+                relations[0].toObject()["a"].toObject()["entity"].toString() == "e2" &&
+                relations[0].toObject()["b"].toObject()["entity"].toString() == "e3",
+            "sketch relation: touch/tangent uses stable entity ids between the guide and circle");
+      check(rep["sketchRelations"].toInt() == 1, "sketch relation: the editor displays the saved relation");
+    }
+    QImage offscreen(base + ".png"), real(base + "-screen.png");
+    check(!offscreen.isNull() && !real.isNull(), "sketch " + action + ": both view captures are written");
+  }
+  // Edit Feature opens a sketch's dependent solid; Edit Sketch returns to the same 2D session.
+  {
+    QString base = tmp.filePath("edit-modes");
+    QProcess p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-edit-modes"));
+    env.insert("CAD_MARKUP_DEMO_MODE_SWITCH", "roundtrip");
+    env.remove("CAD_MARKUP_DEMO_SEND");
+    p.setProcessEnvironment(env);
+    QString fixture = QDir(examples.filePath("../../app/tests")).absoluteFilePath("edit_feature.cad.json");
+    p.start(exe, {fixture, "--shot", base + ".png", "--edit-sketch", "base_sketch", "--light"});
+    bool done = p.waitForFinished(90000);
+    if (!done) p.kill();
+    check(done && p.exitCode() == 0, "edit modes: app ran and quit");
+    QFile rf(base + "-report.json");
+    QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+    QJsonObject checks = rep["editChecks"].toObject();
+    check(checks["featureId"].toString() == "base" && checks["featureMode"].toString() == "feature" &&
+              !checks["featureOverlay"].toBool(),
+          "edit modes: Edit Feature shows the dependent extrude's rolled-back 3D body");
+    check(checks["sketchId"].toString() == "base_sketch" && checks["sketchMode"].toString() == "sketch" &&
+              rep["editMode"].toString() == "sketch" && rep["editRollback"].toString() == "base_sketch" &&
+              rep["sketchOrthographic"].toBool(),
+          "edit modes: Edit Sketch returns to the same sketch in a locked orthographic view");
+  }
+  // A model click selects and reveals the owning feature even when its part starts collapsed.
+  {
+    QString base = tmp.filePath("model-click");
+    QProcess p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-model-click"));
+    env.insert("CAD_MARKUP_DEMO_MODEL_CLICK", "1");
+    env.remove("CAD_MARKUP_DEMO_SEND");
+    p.setProcessEnvironment(env);
+    p.start(exe, {examples.filePath("box_and_lid.cad.json"), "--shot", base + ".png", "--light"});
+    bool done = p.waitForFinished(90000);
+    if (!done) p.kill();
+    check(done && p.exitCode() == 0, "model click: app ran and quit");
+    QFile rf(base + "-report.json");
+    QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+    QJsonArray selected = rep["selected"].toArray(), visible = rep["visibleSelected"].toArray(), picks = rep["picks"].toArray();
+    check(selected.size() == 1 && !picks.isEmpty() && picks[0].toObject()["feature"].toString() == selected[0].toString(),
+          "model click: the clicked face selects its owning feature in the tree");
+    check(visible == selected, "model click: the selected feature is revealed inside its initially collapsed part");
+  }
+  // Alt+double-click retains the assembly whole-body selection while plain double-click edits.
+  {
+    QString base = tmp.filePath("body-double-click");
+    QProcess p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-body-double-click"));
+    env.insert("CAD_MARKUP_DEMO_DOUBLE_CLICK", "body");
+    env.remove("CAD_MARKUP_DEMO_SEND");
+    p.setProcessEnvironment(env);
+    p.start(exe, {examples.filePath("box_and_lid.cad.json"), "--shot", base + ".png", "--light"});
+    bool done = p.waitForFinished(90000);
+    if (!done) p.kill();
+    check(done && p.exitCode() == 0, "Alt double-click: app ran and quit");
+    QFile rf(base + "-report.json");
+    QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+    QJsonArray picks = rep["picks"].toArray();
+    check(picks.size() == 1 && picks[0].toObject()["kind"].toString() == "body",
+          "Alt double-click: the whole assembly part is selected");
+    check(rep["editFeature"].toString().isEmpty(),
+          "Alt double-click: body selection does not open the feature editor");
+  }
+  // Folder labels select every feature below them, including nested folders, for model highlighting.
+  {
+    QString base = tmp.filePath("folder-selection");
+    QProcess p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-folder-selection"));
+    env.insert("CAD_MARKUP_DEMO_FOLDER", "lid/Cover");
+    env.remove("CAD_MARKUP_DEMO_SEND");
+    p.setProcessEnvironment(env);
+    QString fixture = QDir(examples.filePath("../../app/tests")).absoluteFilePath("part_folders.cad.json");
+    p.start(exe, {fixture, "--shot", base + ".png", "--light"});
+    bool done = p.waitForFinished(90000);
+    if (!done) p.kill();
+    check(done && p.exitCode() == 0, "folder selection: app ran and quit");
+    QFile rf(base + "-report.json");
+    QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+    QStringList selected;
+    for (const QJsonValue& id : rep["selected"].toArray()) selected << id.toString();
+    selected.sort();
+    QStringList expected = {"lid_sketch", "lid_plate", "lip_sketch", "lip", "lid_hole"};
+    expected.sort();
+    check(selected == expected, "folder selection: parent folder selects all five nested features (" + selected.join(",") + ")");
+    QStringList collapsed;
+    for (const QJsonValue& id : rep["collapsedParts"].toArray()) collapsed << id.toString();
+    collapsed.sort();
+    check(collapsed == QStringList({"box", "lid"}), "folder selection: every part starts collapsed when the file opens");
+  }
+  // Folder suppression includes nested folders and forms one undo step.
+  for (const QString& action : {QString("suppressed"), QString("restored")}) {
+    QString base = tmp.filePath("folder-suppress-" + action);
+    QProcess p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-folder-suppress-" + action));
+    env.insert("CAD_MARKUP_DEMO_FOLDER_SUPPRESS", "lid/Cover");
+    if (action == "restored") env.insert("CAD_MARKUP_DEMO_FOLDER_UNDO", "1");
+    env.remove("CAD_MARKUP_DEMO_SEND");
+    p.setProcessEnvironment(env);
+    QString fixture = QDir(examples.filePath("../../app/tests")).absoluteFilePath("part_folders.cad.json");
+    p.start(exe, {fixture, "--shot", base + ".png", "--light"});
+    bool done = p.waitForFinished(90000);
+    if (!done) p.kill();
+    check(done && p.exitCode() == 0, "folder suppress " + action + ": app ran and quit");
+    QFile rf(base + "-report.json");
+    QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+    QStringList suppressed;
+    for (const QJsonValue& id : rep["suppressedFeatures"].toArray()) suppressed << id.toString();
+    suppressed.sort();
+    QStringList lid = {"lid_sketch", "lid_plate", "lip_sketch", "lip", "lid_hole"};
+    lid.sort();
+    check(suppressed == (action == "suppressed" ? lid : QStringList()),
+          "folder suppress " + action + ": the whole nested folder changes together");
+    check(rep["historySize"].toInt() == (action == "suppressed" ? 1 : 0),
+          "folder suppress " + action + ": suppression is one history step and undo restores it");
+  }
+  // Visibility changes update their states and restore them without a document rebuild.
+  for (const QString& action : {QString("changed"), QString("restored")}) {
+    QString base = tmp.filePath("part-states-" + action);
+    QProcess p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-part-states-" + action));
+    env.insert("CAD_MARKUP_DEMO_PARTS", action == "changed" ? "hide=box;transparent=lid" : "hide=box;hide=lid;show=box;show=lid;transparent=lid;opaque=lid");
+    env.remove("CAD_MARKUP_DEMO_SEND");
+    p.setProcessEnvironment(env);
+    p.start(exe, {examples.filePath("box_and_lid.cad.json"), "--shot", base + ".png", "--dark"});
+    bool done = p.waitForFinished(90000);
+    if (!done) p.kill();
+    check(done && p.exitCode() == 0, "part states " + action + ": app ran and quit");
+    QFile rf(base + "-report.json");
+    QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+    QJsonArray hidden = rep["hiddenParts"].toArray(), transparent = rep["transparentParts"].toArray();
+    if (action == "changed") {
+      check(hidden.size() == 1 && hidden[0].toString() == "box", "part states changed: box is hidden");
+      check(transparent.size() == 1 && transparent[0].toString() == "lid", "part states changed: lid is transparent");
+    } else {
+      check(hidden.isEmpty() && transparent.isEmpty(), "part states restored: show and opaque restore both parts");
+    }
+  }
   if (failures) {
     tmp.setAutoRemove(false);
     std::printf("kept the images in %s\n", qPrintable(QDir::toNativeSeparators(tmp.path())));

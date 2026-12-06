@@ -11,6 +11,7 @@
 #include <QPainterPath>
 #include <QCursor>
 #include <functional>
+#include <cmath>
 #include <QToolButton>
 #include <QStyledItemDelegate>
 #include <QMap>
@@ -55,6 +56,22 @@ QString showValue(const json& v) {
     return QString::number(d, 'g', 10);
   }
   return QString::fromStdString(v.dump());
+}
+
+bool evaluatedNumber(const json& value, const BuildPtr& build, double& result) {
+  if (!value.is_number() && !value.is_string()) return false;
+  try {
+    result = cad::evalValue(value, build ? build->params : cad::Params{}, "value");
+    return std::isfinite(result);
+  } catch (...) {
+    return false;
+  }
+}
+
+QString editableValue(const json& value, const BuildPtr& build, bool numeric, bool expressions) {
+  double result = 0;
+  if (numeric && !expressions && evaluatedNumber(value, build, result)) return QString::number(result, 'g', 12);
+  return showValue(value);
 }
 
 // ── Feature tree ──────────────────────────────────────────────────────────────────
@@ -118,7 +135,7 @@ public:
     }
     // Inside a part / folder: indented. Part and folder rows get a chevron (click to collapse).
     r.setLeft(r.left() + kIndent * idx.data(DepthRole).toInt());
-    if (kind == "part" || kind == "folder") {
+    if (kind == "part" || kind == "folder" || kind == "datumHeader") {
       const bool collapsed = idx.data(CollapsedRole).toBool();
       QPointF c(r.left() + 11, r.center().y());
       QPainterPath chev;
@@ -129,7 +146,7 @@ public:
       p->drawPath(chev);
       r.setLeft(r.left() + 16);
     }
-    if (kind == "folder") {  // folder icon, name, and how many features it holds
+    if (kind == "folder" || kind == "datumHeader") {  // group icon, name, and optional feature count
       QRectF ic(r.left() + 6, r.center().y() - 7, 18, 14);
       QPainterPath folder;
       folder.moveTo(ic.left(), ic.top() + 2);
@@ -229,13 +246,33 @@ FeatureTree::FeatureTree(QWidget* parent) : QTreeWidget(parent) {
   setSelectionMode(QAbstractItemView::ExtendedSelection);
   setDragDropMode(QAbstractItemView::InternalMove);
   setDefaultDropAction(Qt::MoveAction);
-  setEditTriggers(QAbstractItemView::EditKeyPressed | QAbstractItemView::SelectedClicked);
+  setEditTriggers(QAbstractItemView::EditKeyPressed);
   setIconSize(QSize(16, 16));
   connect(this, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* it) {
     if (!it) return;
     const QString kind = it->data(0, KindRole).toString();
     if (kind == "sheet") emit openSheet(it->data(0, IdRole).toString());
-    if (kind == "folder") { toggleCollapsed(it->data(0, HeaderKeyRole).toString()); return; }
+    if (kind == "datumHeader") toggleCollapsed(it->data(0, HeaderKeyRole).toString());
+    if (kind == "folder") {
+      int x = viewport()->mapFromGlobal(QCursor::pos()).x();
+      if (x < 6 + kIndent * it->data(0, DepthRole).toInt() + 24) {
+        toggleCollapsed(it->data(0, HeaderKeyRole).toString());
+      } else {
+        const QString part = it->data(0, PartRole).toString(), path = it->data(0, FolderRole).toString();
+        const json parts = lastDoc_.value("parts", json::array());
+        QStringList ids;
+        for (const auto& f : lastDoc_.value("features", json::array())) {
+          std::string fpart = f.value("part", std::string());
+          if (fpart.empty() && !parts.empty()) fpart = parts[0].value("id", "");
+          const QString folder = QString::fromStdString(f.value("folder", std::string()));
+          if (QString::fromStdString(fpart) == part && (folder == path || folder.startsWith(path + "/")))
+            ids << QString::fromStdString(f.value("id", ""));
+        }
+        selectIds(ids);
+        emit selectionIds(ids);
+      }
+      return;
+    }
     if (kind == "part") {
       // The chevron opens / closes the part; the rest of the row highlights it.
       int x = viewport()->mapFromGlobal(QCursor::pos()).x();
@@ -245,6 +282,9 @@ FeatureTree::FeatureTree(QWidget* parent) : QTreeWidget(parent) {
   });
   connect(this, &QTreeWidget::itemSelectionChanged, this, [this]() {
     if (!refreshing_) emit selectionIds(selectedIds());
+  });
+  connect(this, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* it, int) {
+    if (it && it->data(0, KindRole).toString() == "feature") emit editFeatureRequested(it->data(0, IdRole).toString());
   });
   connect(this, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem* it, int) {
     if (refreshing_) return;
@@ -293,6 +333,31 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
   // groups it under collapsible folder rows inside its part. Consecutive features in the same
   // folder share the rows; the build order never changes.
   lastDoc_ = doc;
+  auto* references = new QTreeWidgetItem(this);
+  references->setText(0, "Reference geometry");
+  references->setData(0, KindRole, "datumHeader");
+  references->setData(0, HeaderKeyRole, "references");
+  references->setData(0, CollapsedRole, collapsed_.contains("references"));
+  references->setToolTip(0, "Permanent global references. They are not features and never change position in the feature history.");
+  references->setFlags(Qt::ItemIsEnabled);
+  const struct { const char* id; const char* name; const char* type; const char* tip; } datums[] = {
+    {"origin", "Origin", "point", "Global origin [0, 0, 0] · the permanent zero point for sketch coordinates"},
+    {"XY", "XY plane", "plane", "Permanent global XY datum · use \"XY\" as a sketch plane"},
+    {"XZ", "XZ plane", "plane", "Permanent global XZ datum · use \"XZ\" as a sketch plane"},
+    {"YZ", "YZ plane", "plane", "Permanent global YZ datum · use \"YZ\" as a sketch plane"},
+  };
+  for (const auto& datum : datums) {
+    auto* it = new QTreeWidgetItem(this);
+    it->setText(0, datum.name);
+    it->setData(0, IdRole, datum.id);
+    it->setData(0, NumRole, datum.id == std::string("origin") ? "O" : "");
+    it->setData(0, TypeRole, datum.type);
+    it->setData(0, KindRole, "datum");
+    it->setData(0, DepthRole, 1);
+    it->setData(0, AncestorsRole, QStringList{"references"});
+    it->setToolTip(0, datum.tip);
+    it->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+  }
   QString curPart;          // part id of the rows being added ("" without parts)
   QStringList curFolder;    // folder path segments open right now
   QStringList ancestors;    // header keys above the next row
@@ -359,7 +424,7 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
       fr->setData(0, PartRole, curPart);
       fr->setData(0, CollapsedRole, collapsed_.contains(key));
       fr->setData(0, TypeRole, QString::number(folderCount(curPart, path)));
-      fr->setToolTip(0, QString("Folder \"%1\" (only groups the tree; the build order stays as numbered).\nClick to open or close · right-click to rename or remove.").arg(path));
+      fr->setToolTip(0, QString("Folder \"%1\" (only groups the tree; the build order stays as numbered).\nClick to highlight its features on the model · chevron opens or closes · right-click to rename or remove.").arg(path));
       fr->setFlags(Qt::ItemIsEnabled);
       ancestors << key;
     }
@@ -434,6 +499,37 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
   emit countChanged(number, meshNo, sheetNo);
 }
 
+void FeatureTree::collapseParts(const json& doc) {
+  collapsed_.clear();
+  for (const auto& p : doc.value("parts", json::array())) collapsed_.insert("part:" + QString::fromStdString(p.value("id", "")));
+  applyCollapse();
+}
+
+QStringList FeatureTree::datumIds() const {
+  QStringList out;
+  for (int i = 0; i < topLevelItemCount(); ++i)
+    if (topLevelItem(i)->data(0, KindRole).toString() == "datum") out << topLevelItem(i)->data(0, IdRole).toString();
+  return out;
+}
+
+void FeatureTree::setPartCollapsed(const QString& id, bool collapsed) {
+  const QString key = "part:" + id;
+  if (collapsed) collapsed_.insert(key);
+  else collapsed_.remove(key);
+  applyCollapse();
+  viewport()->update();
+}
+
+QStringList FeatureTree::collapsedParts() const {
+  QStringList out;
+  for (int i = 0; i < topLevelItemCount(); ++i) {
+    const QTreeWidgetItem* it = topLevelItem(i);
+    if (it->data(0, KindRole).toString() == "part" && it->data(0, CollapsedRole).toBool())
+      out << it->data(0, IdRole).toString();
+  }
+  return out;
+}
+
 // Hides the rows under collapsed parts and folders (the rows stay in the list, so numbering,
 // selection and reordering work as before).
 void FeatureTree::applyCollapse() {
@@ -459,7 +555,8 @@ void FeatureTree::toggleCollapsed(const QString& key) {
 }
 
 // Features (of one part) in this folder or below it, and the folder ops for them.
-static std::vector<json> folderOps(const json& doc, const QString& part, const QString& path, const std::function<json(const QString&)>& newFolder) {
+static std::vector<json> folderOps(const json& doc, const QString& part, const QString& path, const std::function<json(const QString&)>& newFolder,
+                                   const std::string& field = "folder") {
   std::vector<json> ops;
   const bool hasParts = doc.contains("parts") && doc["parts"].is_array() && !doc["parts"].empty();
   for (const auto& f : doc["features"]) {
@@ -467,9 +564,14 @@ static std::vector<json> folderOps(const json& doc, const QString& part, const Q
     if (fpart.empty() && hasParts) fpart = doc["parts"][0].value("id", "");
     QString fp = QString::fromStdString(f.value("folder", std::string()));
     if (QString::fromStdString(fpart) != part || !(fp == path || fp.startsWith(path + "/"))) continue;
-    ops.push_back({{"op", "set"}, {"id", f.value("id", "")}, {"path", "folder"}, {"value", newFolder(fp)}});
+    ops.push_back({{"op", "set"}, {"id", f.value("id", "")}, {"path", field}, {"value", newFolder(fp)}});
   }
   return ops;
+}
+
+void FeatureTree::setFolderSuppressed(const QString& part, const QString& path, bool suppressed) {
+  auto ops = folderOps(lastDoc_, part, path, [suppressed](const QString&) { return json(suppressed); }, "suppressed");
+  if (!ops.empty()) emit editOps(OpList(ops), suppressed ? "Suppress folder" : "Unsuppress folder");
 }
 
 int FeatureTree::numberOf(const QString& id) const {
@@ -488,10 +590,20 @@ QString FeatureTree::idOfNumber(int n) const {
 
 void FeatureTree::selectIds(const QStringList& ids) {
   refreshing_ = true;
+  for (int i = 0; i < topLevelItemCount(); ++i) {
+    auto* it = topLevelItem(i);
+    if (it->data(0, KindRole).toString() != "feature" || !ids.contains(it->data(0, IdRole).toString())) continue;
+    for (const QString& ancestor : it->data(0, AncestorsRole).toStringList()) collapsed_.remove(ancestor);
+  }
+  applyCollapse();
   clearSelection();
   for (int i = 0; i < topLevelItemCount(); ++i) {
     auto* it = topLevelItem(i);
-    if (ids.contains(it->data(0, Qt::UserRole).toString())) { it->setSelected(true); scrollToItem(it); }
+    if (ids.contains(it->data(0, Qt::UserRole).toString())) {
+      it->setSelected(true);
+      setCurrentItem(it, 0, QItemSelectionModel::NoUpdate);
+      scrollToItem(it);
+    }
   }
   refreshing_ = false;
 }
@@ -540,6 +652,12 @@ void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
   auto* it = itemAt(e->pos());
   QString id = it ? it->data(0, Qt::UserRole).toString() : QString();
   QMenu m(this);
+  if (it && it->data(0, KindRole).toString() == "datum") {
+    auto* permanent = m.addAction("Permanent global reference");
+    permanent->setEnabled(false);
+    m.exec(e->globalPos());
+    return;
+  }
   if (it && it->data(0, KindRole).toString() == "mesh") {
     m.addAction("Remove mesh", [this, id]() { emit removeMesh(id); });
     m.exec(e->globalPos());
@@ -579,6 +697,9 @@ void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
       });
       if (!ops.empty()) emit editOps(OpList(ops), "Remove folder");
     });
+    m.addSeparator();
+    m.addAction("Suppress all features in folder", [this, path, part]() { setFolderSuppressed(part, path, true); });
+    m.addAction("Unsuppress all features in folder", [this, path, part]() { setFolderSuppressed(part, path, false); });
     m.exec(e->globalPos());
     return;
   }
@@ -594,6 +715,11 @@ void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
   }
   if (!id.isEmpty()) {
     std::string sid = id.toStdString();
+    if (it->data(0, KindRole).toString() == "feature") {
+      m.addAction("Edit feature", [this, id]() { emit editFeatureRequested(id); });
+      if (it->data(0, TypeRole).toString() == "sketch")
+        m.addAction("Edit sketch", [this, id]() { emit editSketchRequested(id); });
+    }
     m.addAction("Rename", [this, it]() { editItem(it, 0); });
     bool suppressed = it->foreground(0).color() == palette().color(QPalette::Disabled, QPalette::Text) && it->icon(0).cacheKey();
     m.addAction("Suppress / unsuppress", [this, sid, suppressed]() {
@@ -647,6 +773,22 @@ PropertyPanel::PropertyPanel(QWidget* parent) : QWidget(parent) {
   fix_ = new QPushButton("Apply suggestion", this);
   fix_->setVisible(false);
   connect(fix_, &QPushButton::clicked, this, [this]() { if (!fixOp_.is_null()) emit editOps(OpList(std::vector<json>{fixOp_}), "Apply suggestion"); });
+  repair_ = new QPushButton("Ask AI to fix", this);
+  repair_->setObjectName("repairFeature");
+  repair_->setToolTip("Preserve your requested values and ask AI to repair references or surrounding features");
+  repair_->hide();
+  connect(repair_, &QPushButton::clicked, this, [this]() { emit repairRequested(id_); });
+  expressions_ = new QCheckBox("Expressions", this);
+  expressions_->setObjectName("propertyExpressions");
+  expressions_->setToolTip("Show and edit raw parameter expressions instead of evaluated numbers");
+  connect(expressions_, &QCheckBox::toggled, this, [this](bool) {
+    if (!feature_.is_object() || feature_.empty()) return;
+    const json feature = feature_;
+    const cad::FeatureStatus status = status_;
+    const bool hasStatus = hasStatus_;
+    const BuildPtr build = build_;
+    showFeature(feature, hasStatus ? &status : nullptr, build);
+  });
   form_ = new QWidget(this);
   rows_ = new QFormLayout(form_);
   rows_->setContentsMargins(0, 4, 0, 0);
@@ -654,6 +796,8 @@ PropertyPanel::PropertyPanel(QWidget* parent) : QWidget(parent) {
   lay->addWidget(title_);
   lay->addWidget(error_);
   lay->addWidget(fix_);
+  lay->addWidget(repair_);
+  lay->addWidget(expressions_);
   lay->addWidget(form_);
   lay->addStretch();
   clear();
@@ -661,14 +805,21 @@ PropertyPanel::PropertyPanel(QWidget* parent) : QWidget(parent) {
 
 void PropertyPanel::clear() {
   id_.clear();
+  feature_.clear();
+  build_.reset();
+  hasStatus_ = false;
   title_->setText("Select a feature to edit it");
   error_->hide();
   fix_->hide();
+  repair_->hide();
   while (rows_->rowCount()) rows_->removeRow(0);
 }
 
-void PropertyPanel::showFeature(const json& f, const cad::FeatureStatus* s) {
+void PropertyPanel::showFeature(const json& f, const cad::FeatureStatus* s, BuildPtr build) {
   clear();
+  feature_ = f;
+  build_ = std::move(build);
+  if (s) { status_ = *s; hasStatus_ = true; }
   id_ = QString::fromStdString(f.value("id", ""));
   title_->setText(QString::fromStdString(f.value("name", f.value("id", ""))) + "   <span style='color:gray;font-weight:400'>" +
                   QString::fromStdString(f.value("type", "")) + " · " + id_ + "</span>");
@@ -678,6 +829,7 @@ void PropertyPanel::showFeature(const json& f, const cad::FeatureStatus* s) {
     if (!s->suggestion.empty()) text += "\n→ " + QString::fromStdString(s->suggestion);
     error_->setText(text);
     error_->show();
+    if (s->status == "error") repair_->show();
     if (s->fix.is_object() && s->fix.contains("path")) {
       fixOp_ = {{"op", "set"}, {"id", id_.toStdString()}, {"path", s->fix["path"]}, {"value", s->fix["value"]}};
       fix_->setText("Apply suggestion: " + QString::fromStdString(s->fix["path"].get<std::string>()) + " = " + showValue(s->fix["value"]));
@@ -701,12 +853,24 @@ void PropertyPanel::addRows(const json& node, const QString& path, int depth) {
     }
     return;
   }
-  auto* edit = new QLineEdit(showValue(node), form_);
+  double evaluated = 0;
+  const bool numeric = node.is_number() || evaluatedNumber(node, build_, evaluated);
+  auto* edit = new QLineEdit(editableValue(node, build_, numeric, expressions_->isChecked()), form_);
+  edit->setObjectName("property:" + path);
   QString original = edit->text();
   std::string sid = id_.toStdString(), spath = path.toStdString();
-  connect(edit, &QLineEdit::editingFinished, this, [this, edit, original, sid, spath]() {
+  connect(edit, &QLineEdit::editingFinished, this, [this, edit, original, sid, spath, numeric]() {
     if (edit->text() == original) return;
-    emit editOps({{{"op", "set"}, {"id", sid}, {"path", spath}, {"value", parseTyped(edit->text())}}}, "Edit " + QString::fromStdString(spath));
+    json value;
+    if (numeric && !expressions_->isChecked()) {
+      bool ok = false;
+      const double number = edit->text().trimmed().toDouble(&ok);
+      if (!ok || !std::isfinite(number)) { edit->setToolTip("Enter a number, or turn on Expressions"); return; }
+      value = number;
+    } else {
+      value = parseTyped(edit->text());
+    }
+    emit editOps({{{"op", "set"}, {"id", sid}, {"path", spath}, {"value", value}}}, "Edit " + QString::fromStdString(spath));
   });
   QString label = path;
   label.replace(".", " › ");

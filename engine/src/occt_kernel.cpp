@@ -697,6 +697,27 @@ public:
     return data(s).edges;
   }
 
+  double distanceToFace(const Shape& s, int face, Vec3 point) override {
+    return guarded("point-to-face distance", [&] {
+      const ShapeData& d = data(s);
+      d.index();
+      if (face < 0 || face >= d.faceMap.Extent()) throw KernelError("face index out of range");
+      BRepExtrema_DistShapeShape dist(BRepBuilderAPI_MakeVertex(P(point)), d.faceMap(face + 1));
+      if (!dist.IsDone()) throw KernelError("point-to-face distance failed");
+      return dist.Value();
+    });
+  }
+
+  double distanceToEdge(const Shape& s, int edge, Vec3 point) override {
+    return guarded("point-to-edge distance", [&] {
+      const ShapeData& d = data(s);
+      d.index();
+      BRepExtrema_DistShapeShape dist(BRepBuilderAPI_MakeVertex(P(point)), edgeAt(d, edge));
+      if (!dist.IsDone()) throw KernelError("point-to-edge distance failed");
+      return dist.Value();
+    });
+  }
+
   int solidCount(const Shape& s) override {
     int n = 0;
     for (TopExp_Explorer ex(occ(s), TopAbs_SOLID); ex.More(); ex.Next()) ++n;
@@ -885,6 +906,15 @@ private:
     return OpResult{wrap(result), source};
   }
 
+  static std::array<Vec3, 2> infoBounds(const TopoDS_Shape& shape) {
+    Bnd_Box box;
+    BRepBndLib::Add(shape, box);
+    if (box.IsVoid()) return {};
+    double x0, y0, z0, x1, y1, z1;
+    box.Get(x0, y0, z0, x1, y1, z1);
+    return {Vec3{x0, y0, z0}, Vec3{x1, y1, z1}};
+  }
+
   static void fillInfo(const ShapeData& d) {
     if (d.infoDone) return;
     d.index();
@@ -892,6 +922,7 @@ private:
       for (int i = 1; i <= d.faceMap.Extent(); ++i) {
         const TopoDS_Face& f = TopoDS::Face(d.faceMap(i));
         FaceInfo info;
+        info.bounds = infoBounds(f);
         GProp_GProps g;
         BRepGProp::SurfaceProperties(f, g);
         info.area = g.Mass();
@@ -948,6 +979,7 @@ private:
       for (int i = 1; i <= d.edgeFaces.Extent(); ++i) {
         const TopoDS_Edge& e = TopoDS::Edge(d.edgeFaces.FindKey(i));
         EdgeInfo info;
+        info.bounds = infoBounds(e);
         for (const TopoDS_Shape& f : d.edgeFaces(i)) {
           int k = d.faceMap.FindIndex(f) - 1;
           if (std::find(info.faces.begin(), info.faces.end(), k) == info.faces.end()) info.faces.push_back(k);

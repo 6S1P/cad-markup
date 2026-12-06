@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "units": "mm",
+  "features": [
+    {
+      "id": "base_sketch",
+      "type": "sketch",
+      "name": "Base outline",
+      "plane": "XY",
+      "entities": [
+        {"type": "rectangle", "width": 80, "height": 60}
+      ]
+    },
+    {
+      "id": "base",
+      "type": "extrude",
+      "name": "Base plate",
+      "sketch": "base_sketch",
+      "depth": 6
+    },
+    {
+      "id": "detail_sketch",
+      "type": "sketch",
+      "name": "Top details",
+      "plane": {"face": {"feature": "base", "at": "+z"}},
+      "entities": [
+        {"type": "rectangle", "center": [-15, 0], "width": 20, "height": 16},
+        {"type": "line", "a": [0, 20], "b": [30, 20], "construction": true},
+        {"type": "circle", "center": [15, 25], "r": 5}
+      ]
+    }
+  ]
+}

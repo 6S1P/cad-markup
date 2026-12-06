@@ -1,0 +1,621 @@
+#include "editfeature.h"
+
+#include <QHBoxLayout>
+#include <QScrollArea>
+#include <QShortcut>
+#include <QVBoxLayout>
+
+#include <algorithm>
+#include <cmath>
+
+using cad::json;
+
+namespace {
+json valueAt(const json& root, const QString& path) {
+  const json* node = &root;
+  for (const QString& part : path.split('.', Qt::SkipEmptyParts)) {
+    if (node->is_object() && node->contains(part.toStdString())) node = &(*node)[part.toStdString()];
+    else if (node->is_array()) {
+      bool ok = false;
+      int index = part.toInt(&ok);
+      if (!ok || index < 0 || size_t(index) >= node->size()) return nullptr;
+      node = &(*node)[size_t(index)];
+    } else return nullptr;
+  }
+  return *node;
+}
+
+void setAt(json& root, const QString& path, const json& value) {
+  json* node = &root;
+  const QStringList parts = path.split('.', Qt::SkipEmptyParts);
+  for (int i = 0; i + 1 < parts.size(); ++i) {
+    const QString& part = parts[i];
+    if (node->is_array()) node = &(*node)[size_t(part.toInt())];
+    else node = &(*node)[part.toStdString()];
+  }
+  if (node->is_array()) (*node)[size_t(parts.last().toInt())] = value;
+  else (*node)[parts.last().toStdString()] = value;
+}
+
+QString pretty(const QString& text) {
+  QString out = text;
+  out.replace('_', ' ');
+  if (!out.isEmpty()) out[0] = out[0].toUpper();
+  return out;
+}
+}  // namespace
+
+EditFeaturePanel::EditFeaturePanel(QWidget* parent) : QWidget(parent) {
+  auto* lay = new QVBoxLayout(this);
+  lay->setContentsMargins(10, 8, 10, 8);
+  lay->setSpacing(6);
+  auto* head = new QHBoxLayout;
+  auto* accept = new QPushButton("✓", this);
+  auto* cancel = new QPushButton("✕", this);
+  accept->setToolTip("Keep this edit as one undo step (Enter)");
+  cancel->setToolTip("Restore the feature exactly (Esc)");
+  accept->setProperty("primary", true);
+  accept->setFixedWidth(36);
+  cancel->setFixedWidth(36);
+  title_ = new QLabel(this);
+  title_->setStyleSheet("font-weight: 600; font-size: 13px;");
+  expressions_ = new QCheckBox("Expressions", this);
+  expressions_->setObjectName("editExpressions");
+  expressions_->setToolTip("Show and edit raw parameter expressions instead of evaluated numbers");
+  head->addWidget(accept);
+  head->addWidget(cancel);
+  head->addSpacing(4);
+  head->addWidget(title_, 1);
+  head->addWidget(expressions_);
+  lay->addLayout(head);
+  connect(accept, &QPushButton::clicked, this, [this]() { flush(); emit accepted(); });
+  connect(cancel, &QPushButton::clicked, this, [this]() { discardPending(); emit cancelled(); });
+  connect(expressions_, &QCheckBox::toggled, this, [this](bool) {
+    if (feature_.empty()) return;
+    flush();
+    const json feature = feature_, doc = doc_;
+    const BuildPtr build = build_;
+    const cad::FeatureStatus status = status_;
+    const bool hasStatus = hasStatus_;
+    showFeature(feature, doc, build);
+    if (hasStatus) setStatus(&status);
+  });
+  for (Qt::Key key : {Qt::Key_Return, Qt::Key_Enter, Qt::Key_Escape}) {
+    auto* shortcut = new QShortcut(QKeySequence(key), this);
+    shortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(shortcut, &QShortcut::activated, this, [this, key]() {
+      if (key == Qt::Key_Escape) { discardPending(); emit cancelled(); }
+      else { flush(); emit accepted(); }
+    });
+  }
+
+  error_ = new QLabel(this);
+  error_->setWordWrap(true);
+  error_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+  error_->setStyleSheet("background: rgba(217,83,79,.12); border: 1px solid rgba(217,83,79,.45); border-radius: 6px; padding: 6px;");
+  error_->hide();
+  fix_ = new QPushButton(this);
+  fix_->hide();
+  repair_ = new QPushButton("Ask AI to fix", this);
+  repair_->setObjectName("repairFeature");
+  repair_->setToolTip("Preserve your requested values and ask AI to repair references or surrounding features");
+  repair_->hide();
+  lay->addWidget(error_);
+  lay->addWidget(fix_);
+  lay->addWidget(repair_);
+  connect(repair_, &QPushButton::clicked, this, [this]() { emit repairRequested(id_); });
+  connect(fix_, &QPushButton::clicked, this, [this]() {
+    if (fixOp_.is_null()) return;
+    const QString path = QString::fromStdString(fixOp_.value("path", ""));
+    emitNow(path, fixOp_.value("value", json()));
+  });
+
+  auto* scroll = new QScrollArea(this);
+  scroll->setWidgetResizable(true);
+  scroll->setFrameShape(QFrame::NoFrame);
+  form_ = new QWidget(scroll);
+  rows_ = new QFormLayout(form_);
+  rows_->setContentsMargins(0, 4, 0, 0);
+  rows_->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+  scroll->setWidget(form_);
+  lay->addWidget(scroll, 1);
+
+  debounce_.setSingleShot(true);
+  debounce_.setInterval(300);
+  connect(&debounce_, &QTimer::timeout, this, [this]() {
+    const QSet<QString> pending = pending_;
+    for (const QString& path : pending) {
+      auto it = edits_.find(path);
+      json value;
+      if (it != edits_.end() && fieldValue(path, value)) emitNow(path, value);
+    }
+  });
+}
+
+QString EditFeaturePanel::pickKind() const {
+  if (type_ == "fillet" || type_ == "chamfer") return "edge";
+  if (type_ == "shell") return "face";
+  return {};
+}
+
+void EditFeaturePanel::flush() {
+  debounce_.stop();
+  const QSet<QString> pending = pending_;
+  for (const QString& path : pending) {
+    auto it = edits_.find(path);
+    json value;
+    if (it != edits_.end() && fieldValue(path, value)) emitNow(path, value);
+  }
+}
+
+void EditFeaturePanel::discardPending() {
+  debounce_.stop();
+  pending_.clear();
+  refreshing_ = true;
+  for (auto it = originals_.begin(); it != originals_.end(); ++it)
+    if (edits_.contains(it.key())) edits_[it.key()]->setText(it.value());
+  refreshing_ = false;
+}
+
+void EditFeaturePanel::setExpressionMode(bool on) { expressions_->setChecked(on); }
+
+bool EditFeaturePanel::expressionMode() const { return expressions_->isChecked(); }
+
+void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPtr build) {
+  discardPending();
+  refreshing_ = true;
+  while (rows_->rowCount()) rows_->removeRow(0);
+  edits_.clear();
+  evaluated_.clear();
+  containers_.clear();
+  originals_.clear();
+  numeric_.clear();
+  consumed_.clear();
+  selectionRule_ = nullptr;
+  selection_ = nullptr;
+  pickDisplay_ = nullptr;
+  feature_ = feature;
+  doc_ = doc;
+  build_ = std::move(build);
+  id_ = QString::fromStdString(feature_.value("id", ""));
+  type_ = QString::fromStdString(feature_.value("type", ""));
+  int number = 0;
+  for (const auto& f : doc_.value("features", json::array())) {
+    ++number;
+    if (f.value("id", "") == id_.toStdString()) break;
+  }
+  title_->setText(QString("Edit %1 #%2").arg(pretty(type_)).arg(number));
+  error_->hide();
+  fix_->hide();
+  repair_->hide();
+  fixOp_ = json();
+  hasStatus_ = false;
+  consumed_ = {"id", "type", "name", "suppressed"};
+
+  auto value = [this](const char* key, json fallback) -> json {
+    return feature_.contains(key) ? feature_[key] : fallback;
+  };
+  auto sketch = [this]() { addSketchFields("sketch"); };
+  auto editSketch = [this]() {
+    auto* button = new QPushButton("Edit sketch", form_);
+    connect(button, &QPushButton::clicked, this, [this]() {
+      QString id = valueAt(feature_, "sketch").is_string() ? QString::fromStdString(valueAt(feature_, "sketch").get<std::string>()) : QString();
+      if (!id.isEmpty()) emit editSketchRequested(id);
+    });
+    rows_->addRow("", button);
+  };
+  auto op = [this, &value]() {
+    bool hasEarlierBody = false;
+    for (const auto& f : doc_.value("features", json::array())) {
+      if (f.value("id", "") == id_.toStdString()) break;
+      const std::string type = f.value("type", "");
+      if ((type == "extrude" || type == "revolve" || type == "import") &&
+          !f.value("suppressed", false) && f.value("op", "") != "cut") hasEarlierBody = true;
+    }
+    addCombo("op", "Operation", {"new", "add", "cut"}, QString::fromStdString(value("op", hasEarlierBody ? "add" : "new").get<std::string>()));
+  };
+
+  addText("name", "Name");
+  addCheck("suppressed", "Suppressed", feature_.value("suppressed", false));
+  if (type_ == "extrude") {
+    consumed_ << "sketch" << "through_all" << "depth" << "direction" << "op";
+    sketch();
+    editSketch();
+    auto* end = addCombo("through_all", "End condition", {"false", "true"}, feature_.value("through_all", false) ? "true" : "false");
+    end->setItemText(0, "Blind");
+    end->setItemText(1, "Through all");
+    addText("depth", "Depth", true);
+    if (!feature_.contains("depth")) {
+      edits_["depth"]->setText("10");
+      originals_["depth"] = "10";
+    }
+    std::string defaultDirection = feature_.value("op", "") == "cut" ? (feature_.value("through_all", false) ? "both" : "reverse") : "normal";
+    auto* direction = addCombo("direction", "Direction", {"normal", "reverse", "both"}, QString::fromStdString(value("direction", defaultDirection).get<std::string>()));
+    direction->setItemText(0, "Normal");
+    direction->setItemText(1, "Reverse");
+    direction->setItemText(2, "Both");
+    op();
+    auto depthVisible = [this, end]() { if (containers_.contains("depth")) containers_["depth"]->setVisible(end->currentData().toString() != "true"); };
+    connect(end, &QComboBox::activated, this, depthVisible);
+    depthVisible();
+  } else if (type_ == "revolve") {
+    consumed_ << "sketch" << "axis" << "angle" << "op";
+    sketch();
+    editSketch();
+    addText("axis", "Axis");
+    addText("angle", "Angle (degrees)", true);
+    if (!feature_.contains("angle")) {
+      edits_["angle"]->setText("360");
+      originals_["angle"] = "360";
+    }
+    op();
+  } else if (type_ == "fillet" || type_ == "chamfer") {
+    const QString key = type_ == "fillet" ? "r" : "d";
+    consumed_ << key << "edges";
+    addText(key, type_ == "fillet" ? "Radius" : "Distance", true);
+    if (!feature_.contains(key.toStdString())) {
+      edits_[key]->setText("1");
+      originals_[key] = "1";
+    }
+    addSelectionFields("edges", "Edges (click the model to add or remove)");
+  } else if (type_ == "shell") {
+    consumed_ << "thickness" << "faces";
+    addText("thickness", "Thickness", true);
+    if (!feature_.contains("thickness")) {
+      edits_["thickness"]->setText("1");
+      originals_["thickness"] = "1";
+    }
+    addSelectionFields("faces", "Faces to remove (click the model to add or remove)");
+  } else if (type_ == "hole") {
+    consumed_ << "plane" << "points" << "size" << "kind" << "d" << "depth" << "through";
+    addPlaneField("plane", "Plane / face");
+    addText("points", "Points [[x, y], …]");
+    if (feature_.contains("size")) {
+      auto* size = addCombo("size", "Thread size", {"M2", "M2.5", "M3", "M4", "M5", "M6", "M8", "M10", "M12"},
+                            QString::fromStdString(feature_.value("size", "M3")));
+      size->setEditable(true);
+      connect(size->lineEdit(), &QLineEdit::editingFinished, this, [this, size]() { emitNow("size", size->currentText().toStdString()); });
+    } else {
+      addText("d", "Diameter", true);
+      if (!feature_.contains("d")) {
+        edits_["d"]->setText("3.4");
+        originals_["d"] = "3.4";
+      }
+    }
+    if (feature_.contains("size")) addCombo("kind", "Hole kind", {"clearance", "tap"}, QString::fromStdString(feature_.value("kind", "clearance")));
+    auto* end = addCombo("through", "End condition", {"false", "true"}, feature_.value("through", false) ? "true" : "false");
+    end->setItemText(0, "Blind");
+    end->setItemText(1, "Through all");
+    addText("depth", "Depth", true);
+    if (!feature_.contains("depth")) {
+      edits_["depth"]->setText("10");
+      originals_["depth"] = "10";
+    }
+    auto depthVisible = [this, end]() { if (containers_.contains("depth")) containers_["depth"]->setVisible(end->currentData().toString() != "true"); };
+    connect(end, &QComboBox::activated, this, depthVisible);
+    depthVisible();
+  } else if (type_ == "linear_pattern") {
+    consumed_ << "features" << "direction" << "count" << "spacing" << "extent" << "direction2" << "count2" << "spacing2" << "extent2";
+    addText("features", "Features [id, …]");
+    addText("direction", "Direction");
+    addText("count", "Count (including original)", true);
+    addText("spacing", "Spacing", true);
+    if (feature_.contains("extent")) addText("extent", "Extent", true);
+    if (feature_.contains("direction2")) addText("direction2", "Second direction");
+    if (feature_.contains("count2")) addText("count2", "Second count", true);
+    if (feature_.contains("spacing2")) addText("spacing2", "Second spacing", true);
+    if (feature_.contains("extent2")) addText("extent2", "Second extent", true);
+  } else if (type_ == "circular_pattern") {
+    consumed_ << "features" << "axis" << "count" << "angle";
+    addText("features", "Features [id, …]");
+    addText("axis", "Axis");
+    addText("count", "Count (including original)", true);
+    addText("angle", "Angle (degrees)", true);
+    if (!feature_.contains("angle")) {
+      edits_["angle"]->setText("360");
+      originals_["angle"] = "360";
+    }
+  } else if (type_ == "mirror") {
+    consumed_ << "features" << "plane";
+    addText("features", "Features [id, …]");
+    addPlaneField("plane", "Mirror plane");
+  } else if (type_ == "sketch") {
+    consumed_ << "plane" << "entities" << "relations";
+    addPlaneField("plane", "Plane");
+    auto* note = new QLabel("The 2D view is normal to the sketch. Click a dimension to enter a number, or enable Use expression in its dialog. Relation tools: parallel, perpendicular, collinear, tangent, equal and symmetry.", form_);
+    note->setWordWrap(true);
+    note->setObjectName("panelHint");
+    rows_->addRow(note);
+  }
+  for (auto it = feature_.begin(); it != feature_.end(); ++it) {
+    const QString key = QString::fromStdString(it.key());
+    if (!consumed_.contains(key)) addGenericRows(it.value(), key, 0);
+  }
+  for (auto it = edits_.begin(); it != edits_.end(); ++it) updateEvaluated(it.key());
+  refreshing_ = false;
+}
+
+void EditFeaturePanel::setStatus(const cad::FeatureStatus* status) {
+  hasStatus_ = status != nullptr;
+  if (status) status_ = *status;
+  error_->hide();
+  fix_->hide();
+  repair_->hide();
+  fixOp_ = json();
+  if (!status || (status->message.empty() && status->warning.empty())) return;
+  QString text = QString::fromStdString(status->message.empty() ? "⚠ " + status->warning : status->message);
+  if (!status->suggestion.empty()) text += "\n→ " + QString::fromStdString(status->suggestion);
+  error_->setText(text);
+  error_->show();
+  if (status->status == "error") repair_->show();
+  if (status->fix.is_object() && status->fix.contains("path") && status->fix.contains("value")) {
+    fixOp_ = {{"op", "set"}, {"id", id_.toStdString()}, {"path", status->fix["path"]}, {"value", status->fix["value"]}};
+    const json& v = status->fix["value"];
+    fix_->setText(v.is_number() ? "Use " + showValue(v) : "Apply suggestion");
+    fix_->show();
+  }
+}
+
+void EditFeaturePanel::setBuild(BuildPtr build) {
+  build_ = std::move(build);
+  refreshing_ = true;
+  for (auto it = edits_.begin(); it != edits_.end(); ++it) {
+    const QString path = it.key();
+    if (numeric_.contains(path) && !expressionMode() && !pending_.contains(path)) {
+      const QString shown = displayValue(path);
+      it.value()->setText(shown);
+      originals_[path] = shown;
+    }
+    updateEvaluated(path);
+  }
+  refreshing_ = false;
+}
+
+void EditFeaturePanel::setPickDisplay(bool on) {
+  if (pickDisplay_) pickDisplay_->setChecked(on);
+}
+
+void EditFeaturePanel::setSelection(const QString& rule, const QStringList& rows) {
+  if (selectionRule_) selectionRule_->setText(rule);
+  if (!selection_) return;
+  selection_->clear();
+  for (int i = 0; i < rows.size(); ++i) {
+    auto* item = new QListWidgetItem(selection_);
+    auto* row = new QWidget(selection_);
+    auto* lay = new QHBoxLayout(row);
+    lay->setContentsMargins(4, 1, 1, 1);
+    auto* text = new QLabel(rows[i], row);
+    text->setToolTip(rows[i]);
+    auto* remove = new QPushButton("×", row);
+    remove->setFixedSize(24, 22);
+    remove->setStyleSheet("padding: 0px;");
+    remove->setToolTip("Remove from this selector");
+    lay->addWidget(text, 1);
+    lay->addWidget(remove);
+    selection_->setItemWidget(item, row);
+    item->setSizeHint(row->sizeHint());
+    connect(remove, &QPushButton::clicked, this, [this, i]() { emit removePickRequested(i); });
+  }
+}
+
+QLineEdit* EditFeaturePanel::addText(const QString& path, const QString& label, bool numeric) {
+  if (numeric) numeric_.insert(path);
+  auto* edit = new QLineEdit(editableValue(valueAt(feature_, path), build_, numeric, expressionMode()), form_);
+  edit->setObjectName("edit:" + path);
+  auto* evaluated = new QLabel(form_);
+  evaluated->setObjectName("panelHint");
+  evaluated->setMinimumWidth(42);
+  auto* box = new QWidget(form_);
+  auto* lay = new QHBoxLayout(box);
+  lay->setContentsMargins(0, 0, 0, 0);
+  lay->setSpacing(4);
+  lay->addWidget(edit, 1);
+  lay->addWidget(evaluated);
+  rows_->addRow(label, box);
+  edits_[path] = edit;
+  evaluated_[path] = evaluated;
+  containers_[path] = box;
+  originals_[path] = edit->text();
+  connect(edit, &QLineEdit::textChanged, this, [this, path](const QString&) {
+    if (refreshing_) return;
+    pending_.insert(path);
+    updateEvaluated(path);
+    debounce_.start();
+  });
+  connect(edit, &QLineEdit::editingFinished, this, [this, path]() {
+    if (refreshing_ || !pending_.contains(path)) return;
+    json value;
+    if (fieldValue(path, value)) emitNow(path, value);
+  });
+  if (numeric) {
+    edit->setToolTip(expressionMode() ? "A number, parameter name, or expression such as width/2 + 3"
+                                      : "Enter a number. Turn on Expressions to edit parameters or formulas");
+  }
+  return edit;
+}
+
+QComboBox* EditFeaturePanel::addCombo(const QString& path, const QString& label, const QStringList& values, const QString& current) {
+  auto* combo = new QComboBox(form_);
+  combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+  combo->setMinimumContentsLength(8);
+  combo->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+  for (const QString& value : values) combo->addItem(value, value);
+  int index = combo->findData(current);
+  if (index < 0) {
+    combo->addItem(current, current);
+    index = combo->count() - 1;
+  }
+  combo->setCurrentIndex(index);
+  rows_->addRow(label, combo);
+  containers_[path] = combo;
+  connect(combo, &QComboBox::activated, this, [this, combo, path](int) {
+    if (!refreshing_) emitNow(path, combo->currentData().toString().toStdString());
+  });
+  return combo;
+}
+
+void EditFeaturePanel::addPlaneField(const QString& path, const QString& label) {
+  if (expressionMode()) {
+    addText(path, label + " (datum ID or JSON)");
+    return;
+  }
+  auto* combo = new QComboBox(form_);
+  combo->setObjectName("edit:" + path);
+  combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+  combo->setMinimumContentsLength(12);
+  combo->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+  auto add = [combo](const QString& text, const json& value) {
+    combo->addItem(text, QString::fromStdString(value.dump()));
+  };
+  add("XY — global top plane", "XY");
+  add("XZ — global front plane", "XZ");
+  add("YZ — global right plane", "YZ");
+  const json current = valueAt(feature_, path);
+  int index = combo->findData(QString::fromStdString(current.dump()));
+  if (index < 0) {
+    add(current.is_string() ? "Custom reference — " + showValue(current) : "Custom face / frame — " + showValue(current), current);
+    index = combo->count() - 1;
+  }
+  combo->setCurrentIndex(index);
+  combo->setToolTip("Global datum IDs never depend on face numbering. Turn on Expressions to edit a custom face or frame reference.");
+  rows_->addRow(label, combo);
+  containers_[path] = combo;
+  connect(combo, &QComboBox::activated, this, [this, combo, path](int) {
+    if (refreshing_) return;
+    try {
+      emitNow(path, json::parse(combo->currentData().toString().toStdString()));
+    } catch (...) {
+    }
+  });
+}
+
+QCheckBox* EditFeaturePanel::addCheck(const QString& path, const QString& label, bool checked) {
+  auto* check = new QCheckBox(form_);
+  check->setChecked(checked);
+  rows_->addRow(label, check);
+  containers_[path] = check;
+  connect(check, &QCheckBox::toggled, this, [this, path](bool on) { if (!refreshing_) emitNow(path, on); });
+  return check;
+}
+
+void EditFeaturePanel::addGenericRows(const json& node, const QString& path, int depth) {
+  const bool point = node.is_array() && node.size() <= 3 && std::all_of(node.begin(), node.end(), [](const json& v) { return v.is_primitive(); });
+  if ((node.is_object() || (node.is_array() && !point)) && depth < 3 && !node.empty()) {
+    for (auto it = node.begin(); it != node.end(); ++it) {
+      const QString key = node.is_array() ? QString::number(std::distance(node.begin(), it)) : QString::fromStdString(it.key());
+      addGenericRows(it.value(), path + "." + key, depth + 1);
+    }
+    return;
+  }
+  QString label = path;
+  label.replace(".", " › ");
+  double evaluated = 0;
+  addText(path, label, node.is_number() || evaluatedNumber(node, build_, evaluated));
+}
+
+void EditFeaturePanel::addSketchFields(const QString& path) {
+  QStringList ids;
+  for (const auto& f : doc_.value("features", json::array())) {
+    const QString id = QString::fromStdString(f.value("id", ""));
+    if (id == id_) break;
+    if (f.value("type", "") == "sketch") ids << id;
+  }
+  const json currentValue = valueAt(feature_, path);
+  const QString current = currentValue.is_string() ? QString::fromStdString(currentValue.get<std::string>()) : QString();
+  auto* combo = addCombo(path, "Sketch", ids, current);
+  for (int i = 0; i < combo->count(); ++i) {
+    const QString id = combo->itemData(i).toString();
+    for (const auto& f : doc_.value("features", json::array()))
+      if (f.value("id", "") == id.toStdString()) combo->setItemText(i, QString::fromStdString(f.value("name", f.value("id", ""))) + " [" + id + "]");
+  }
+}
+
+void EditFeaturePanel::addSelectionFields(const QString&, const QString& label) {
+  auto* heading = new QLabel(label, form_);
+  heading->setWordWrap(true);
+  rows_->addRow(heading);
+  selectionRule_ = new QLabel(form_);
+  selectionRule_->setWordWrap(true);
+  selectionRule_->setObjectName("panelHint");
+  rows_->addRow(selectionRule_);
+  selection_ = new QListWidget(form_);
+  selection_->setMinimumHeight(96);
+  selection_->setMaximumHeight(180);
+  selection_->setToolTip("Click an item to highlight it. Use × or Delete to remove it.");
+  rows_->addRow(selection_);
+  pickDisplay_ = new QCheckBox("Pick on the pre-feature body", form_);
+  pickDisplay_->setChecked(true);
+  pickDisplay_->setToolTip("Uncheck to see the model through this feature; later features stay rolled back until editing finishes");
+  rows_->addRow(pickDisplay_);
+  connect(pickDisplay_, &QCheckBox::toggled, this, [this](bool on) { if (!refreshing_) emit pickDisplayRequested(on); });
+  connect(selection_, &QListWidget::currentRowChanged, this, [this](int row) { if (row >= 0) emit hoverPickRequested(row); });
+  auto* remove = new QShortcut(QKeySequence(Qt::Key_Delete), selection_);
+  remove->setContext(Qt::WidgetWithChildrenShortcut);
+  connect(remove, &QShortcut::activated, this, [this]() {
+    if (selection_ && selection_->currentRow() >= 0) emit removePickRequested(selection_->currentRow());
+  });
+}
+
+bool EditFeaturePanel::fieldValue(const QString& path, json& value) const {
+  if (!edits_.contains(path)) return false;
+  if (numeric_.contains(path) && !expressionMode()) {
+    bool ok = false;
+    const double number = edits_[path]->text().trimmed().toDouble(&ok);
+    if (!ok || !std::isfinite(number)) return false;
+    value = number;
+    return true;
+  }
+  value = parseTyped(edits_[path]->text());
+  return true;
+}
+
+QString EditFeaturePanel::displayValue(const QString& path) const {
+  return editableValue(valueAt(feature_, path), build_, numeric_.contains(path), expressionMode());
+}
+
+void EditFeaturePanel::updateEvaluated(const QString& path) {
+  if (!evaluated_.contains(path) || !edits_.contains(path)) return;
+  QLabel* label = evaluated_[path];
+  label->clear();
+  label->setToolTip({});
+  if (numeric_.contains(path) && !expressionMode()) {
+    json value;
+    if (!fieldValue(path, value)) {
+      label->setText("?");
+      label->setToolTip("Enter a number, or turn on Expressions");
+    }
+    return;
+  }
+  const json value = parseTyped(edits_[path]->text());
+  if (!value.is_string() || !build_) return;
+  try {
+    const double result = cad::evalValue(value, build_->params, path.toStdString());
+    label->setText("= " + QString::number(result, 'g', 8));
+    label->setToolTip("Evaluated with the document parameters");
+  } catch (const std::exception& e) {
+    if (numeric_.contains(path)) {
+      label->setText("?");
+      label->setToolTip(e.what());
+    }
+  }
+}
+
+void EditFeaturePanel::emitNow(const QString& path, const json& value) {
+  pending_.remove(path);
+  if (pending_.isEmpty()) debounce_.stop();
+  if (path.isEmpty()) return;
+  if (valueAt(feature_, path) == value) {
+    originals_[path] = edits_.value(path) ? edits_[path]->text() : QString();
+    return;
+  }
+  setAt(feature_, path, value);
+  const QString shown = displayValue(path);
+  originals_[path] = shown;
+  if (edits_.contains(path) && edits_[path]->text() != shown) {
+    refreshing_ = true;
+    edits_[path]->setText(shown);
+    refreshing_ = false;
+  }
+  updateEvaluated(path);
+  emit editOps({{{"op", "set"}, {"id", id_.toStdString()}, {"path", path.toStdString()}, {"value", value}}}, "Edit feature");
+}

@@ -37,6 +37,8 @@ struct RebuildResult {
   std::vector<FaceLookPtr> faceLook;   // per face of `body`: color / component name, or null
   std::vector<FeatureStatus> features;
   std::vector<PartResult> parts;       // one per part (empty when the document has no parts)
+  std::map<std::string, State> before;  // pre-feature bodies for fillet/chamfer/shell picking
+  std::map<std::string, Frame> sketchFrames;  // evaluated planes for the graphical sketch editor
   std::map<std::string, double> parameters;
   int rebuilt = 0, reused = 0;
   double ms = 0;

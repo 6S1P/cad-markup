@@ -126,7 +126,7 @@ QStringList Viewer::showMeshes(const QList<MeshRef>& meshes) {
   return failed;
 }
 
-bool Viewer::hasGeometry() const { return !shape_.IsNull() || !meshes_.isEmpty(); }
+bool Viewer::hasGeometry() const { return hasBodyPresentation() || !meshes_.isEmpty(); }
 
 double Viewer::modelSize() const {
   Bnd_Box box;
@@ -159,7 +159,9 @@ QString Viewer::hint() const {
   if (tool_ == "arrow") return "Drag from the surface to show a direction · click for an arrow at the surface";
   if (tool_ == "measure") return drafting_ ? "Click the second point · Esc to cancel" : "Click the first point";
   if (tool_ == "erase") return "Click a mark to delete it";
-  return "Click select (Ctrl adds) · double-click body · middle rotate · right pan · wheel zoom";
+  if (pickMode_ == "edge") return "Click an edge to add or remove it · middle rotate · right pan · wheel zoom";
+  if (pickMode_ == "face") return "Click a face to add or remove it · middle rotate · right pan · wheel zoom";
+  return "Click select (Ctrl adds) · double-click edits · Alt+double-click selects part · middle rotate · right pan · wheel zoom";
 }
 
 void Viewer::setTool(const QString& tool) {
@@ -276,7 +278,7 @@ bool Viewer::surfaceAt(const QPointF& p, Hit& hit) {
     hit.normal = gp_Dir(n);
     hit.owner.clear();
     hit.face = -1;
-    if (bo->Selectable() == shape_) {
+    if (isBodyPresentation(bo->Selectable())) {
       const TopoDS_Shape& s = bo->Shape();
       int f = s.ShapeType() == TopAbs_FACE ? faceMap_.FindIndex(s) - 1 : -1;
       if (f < 0 && s.ShapeType() == TopAbs_EDGE) {
@@ -310,6 +312,21 @@ QPointF Viewer::toScreen(const P3& p) const {
   view_->Convert(p[0], p[1], p[2], x, y);
   const double r = devicePixelRatioF();
   return QPointF(x / r, y / r);
+}
+
+QPointF Viewer::sketchPoint(const QPointF& p, const cad::Frame& frame) const {
+  Graphic3d_Vec2i px = pos(p);
+  double x, y, z, vx, vy, vz;
+  view_->ConvertWithProj(px.x(), px.y(), x, y, z, vx, vy, vz);
+  const gp_Pnt origin(frame.origin.x, frame.origin.y, frame.origin.z);
+  const gp_Vec n(frame.normal.x, frame.normal.y, frame.normal.z), v(vx, vy, vz);
+  const double d = v.Dot(n);
+  if (std::abs(d) < 1e-12) return {};
+  const double t = gp_Vec(gp_Pnt(x, y, z), origin).Dot(n) / d;
+  const gp_Pnt world = gp_Pnt(x, y, z).Translated(v * t);
+  const gp_Vec delta(origin, world);
+  return {delta.Dot(gp_Vec(frame.xdir.x, frame.xdir.y, frame.xdir.z)),
+          delta.Dot(gp_Vec(frame.ydir.x, frame.ydir.y, frame.ydir.z))};
 }
 
 int Viewer::markAt(const QPointF& p, int* point) const {

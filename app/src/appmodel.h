@@ -24,6 +24,8 @@ struct BuildResult {
   std::vector<cad::FaceLookPtr> faceLook;  // per face: color / component name from an import, or null
   std::vector<cad::FeatureStatus> features;
   std::vector<cad::PartResult> parts;  // assemblies: one per part (empty = a single part)
+  std::map<std::string, cad::State> before;  // pre-feature bodies and owners for edit picking
+  std::map<std::string, cad::Frame> sketchFrames;  // evaluated planes for graphical sketch editing
   std::map<std::string, double> params;
   QString error;  // the whole document failed (bad parameters, unreadable)
   double volume = 0;
@@ -47,11 +49,15 @@ public:
   quint64 version() const { return version_; }
   BuildPtr last() const { return last_; }
   bool busy() const { return busy_; }
+  quint64 rebuildCount() const { return rebuildCount_; }
+  quint64 coalescedCount() const { return coalescedCount_; }
+  quint64 droppedResultCount() const { return droppedResultCount_; }
 
   // Edits. Throw cad::DocError (with a readable message) if the change is invalid.
   const cad::Change& apply(const std::vector<cad::json>& ops, const QString& label, const QString& group = {});
   void undo();
   void redo();
+  void cancelPreview(const QString& group, bool dirtyBefore);
   void revertOne(const cad::Change& change, size_t opIndex);
   void load(cad::json doc, const QString& path);  // new/open: clears history
 
@@ -84,6 +90,7 @@ private:
   QString path_;
   bool dirty_ = false;
   bool busy_ = false, again_ = false;
+  quint64 rebuildCount_ = 0, coalescedCount_ = 0, droppedResultCount_ = 0;
   BuildPtr last_;
   QThreadPool pool_;  // one thread: all kernel work
   std::unique_ptr<cad::Kernel> kernel_;

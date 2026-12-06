@@ -125,20 +125,69 @@ as a skill and in the MCP server later).
   *Sign in* card. It runs `claude auth login`, which opens the browser; paste the code into
   the card if the page shows one. The message is sent again once you're in. No terminal.
 - Mouse (like SolidWorks): the left button only selects, it never turns the view. Click
-  picks an edge when close to one, else the face (its feature is selected in the tree);
-  Ctrl/Shift+click adds or removes; double-click selects the whole body (its part).
+  picks an edge when close to one, else the face (its feature is selected and revealed in the tree,
+  expanding collapsed parts/folders as needed);
+  Ctrl/Shift+click adds or removes; double-click a face to edit the feature that owns it;
+  Alt+double-click selects the whole part/body for moving, hiding or transparency.
   Middle-drag rotates about the point under the cursor, Ctrl+middle or right-drag pans,
   wheel zooms at the cursor (a notch goes ~3x as far as before). Ctrl+1–8 standard views,
   F fit, X x-ray; Section and Edges in View.
-- **Folders:** click a part's chevron to fold it. Right-click features → *Move to folder…*
-  ("Bezel/Boss ears" nests); right-click a folder to rename or remove it (its features stay).
-  A folder is a feature's `"folder"` field: display only, it never changes the build order,
-  the geometry or the rebuild. Claude uses folders too.
-- Tree: double-click to rename, drag to reorder (the engine refuses impossible orders),
-  right-click for suppress / roll back / delete. Properties: edit any value (numbers or
-  expressions like `w/2 + 3`). Errors show the engine's suggestion with an *Apply* button.
+- **Folders:** parts start collapsed when a file opens; click a part or folder chevron to open or
+  fold it. Click a folder label to highlight all its features, including nested folders. Right-click
+  features → *Move to folder…* ("Bezel/Boss ears" nests); right-click a folder to rename, remove,
+  suppress or unsuppress everything in it and its nested folders (one undo step). A folder is a
+  feature's `"folder"` field: it never changes the build order. Claude uses folders too.
+- Tree: double-click to edit a feature, F2 to rename, drag to reorder (the engine refuses
+  impossible orders), right-click for edit / rename / suppress / roll back / delete. Numeric properties
+  show their evaluated number and edit the feature's local value. Turn on **Expressions** to see or edit
+  the underlying parameter formula. Errors show the engine's suggestion with an *Apply* button;
+  **Ask AI to fix** requests a repair that preserves the values you entered.
 - File: New / Open / Save / Save As / recent files, Export STEP. Autosave every 30 s;
   after a crash the app offers to recover.
+
+## Editing features
+
+Double-click a feature in the tree, double-click one of its faces, or right-click it → **Edit
+feature**. The Properties area becomes a typed editor for the sketch, extrude, revolve, fillet,
+chamfer, shell, hole, pattern or mirror; unknown fields remain editable as generic rows. Numeric fields
+show evaluated values by default. Editing one writes a local number without guessing which parameter
+to change; enable **Expressions** to work with the raw parameter or formula instead. For a sketch,
+**Edit feature** opens its dependent extrude/revolve and shows that rolled-back 3D result (or the sketch
+itself if no feature uses it).
+
+**Edit sketch** is a separate 2D mode: the view is orthographic and normal to the sketch, with its origin
+and X/Y axes drawn. Rotation is locked; middle/right-drag pans and the wheel zooms. Leaving sketch mode
+restores the previous 3D camera. Click a displayed width, height, diameter or line length to edit its
+number; **Use expression** in that dialog exposes the raw formula only when wanted. The toolbar draws
+rectangles, circles and construction/guide lines. Its relation tools add parallel, perpendicular,
+collinear, touch/tangent and equal relations: click the reference entity, then the entity to move.
+**Symmetry** takes a source, target, then guide line. Rectangle sides and straight path segments can be
+selected for line relations. Relations are saved with stable sketch-entity IDs and applied on every
+rebuild; old index-based relations still open. This is geometric relation editing, not a general-purpose
+constraint solver.
+
+The tree's **Reference geometry** section contains permanent Origin, XY, XZ and YZ datums. Plane fields
+offer these stable IDs directly. Custom face/frame references remain available in Expressions mode.
+Stable IDs and geometric selectors avoid accidental rebinding, but a geometric change can still make a
+reference or feature impossible to resolve; the app keeps the requested value and shows the error rather
+than silently choosing different geometry. **Ask AI to fix** sends the exact feature JSON and error with
+instructions to repair dependencies, preserve intent, and explain any impossible geometry.
+
+Opening the editor temporarily rolls the model back to that feature, so later features are skipped
+and the tree shows the rollback line. Changes rebuild immediately as one preview. **✓ / Enter**
+restores later features and keeps the whole session as one undo step; **✕ / Esc** restores the
+document and previous dirty state exactly, without leaving a redo entry. Opening another feature
+offers Apply / Discard / Cancel. Opening a file or closing the window cancels the preview. An outside
+edit or toolbar undo/redo closes the session first rather than leaving stale fields.
+
+Fillet and chamfer editing picks edges, and shell editing picks faces, on the body immediately
+before that feature. Click to add or remove; the list shows the resolved items and ×/Delete
+removes one. Original geometric rules are preserved with `near` additions and `exclude` entries,
+never converted to raw `ids`. Uncheck **Pick on the pre-feature body** to see the rebuilt model
+through this feature; later features remain rolled back until editing finishes. Double-clicking
+while picking is just one pick; it never opens another
+editor. Selected items and hover use different highlight colors. Normal picking and markup are
+restored when the editor closes.
 
 ## Build (Windows, MSYS2)
 Same toolchain as the engine (see `engine/README.md`), plus Qt 6:
@@ -202,6 +251,8 @@ taking over all JSON files; the app also opens a file passed on the command line
 | `src/appmodel.*` | document + undo history (`engine/src/docops.h`), rebuilds on a worker thread |
 | `src/viewer.*` | OpenCascade view in a Qt widget, picking, highlights, change flashes |
 | `src/panels.*` | feature tree, properties, parameters |
+| `src/editfeature.*` | typed Edit Feature forms, live preview controls, resolved pick list |
+| `src/sketcheditor.*` | on-model sketch geometry, direct dimensions, drawing and relation tools |
 | `src/mainwindow.*` | window, menus, files, autosave/recovery, theme |
 | `src/relay.*` | the MCP endpoint and the CAD tools |
 | `src/claudeprocess.*` | Claude Code sessions started by the app |
@@ -222,4 +273,14 @@ screenshot of the window and quits. Set `CAD_MARKUP_PROFILE` to a folder to run 
 copy next to the one you use (its own settings and connection file), `CAD_MARKUP_CLAUDE`
 to `test/fake-claude.mjs` to stand in for Claude Code, and `CAD_MARKUP_DEMO_SEND` to a
 message to send it ("tool please" asks for a permission; add `CAD_MARKUP_DEMO_ALLOW=1` to
-click Allow). `CAD_MARKUP_LIBRARY` puts saved models in another folder.
+click Allow). `CAD_MARKUP_LIBRARY` puts saved models in another folder. Add `--edit <featureId>`
+to open its 3D feature editor, or `--edit-sketch <sketchId>` for the 2D sketch editor, before the shot;
+`--edit-pick <zero-based-edge-index>` also toggles an edge and leaves the full preview visible. For example:
+`cadmarkup app/tests/edit_feature.cad.json --shot out.png --edit top_fillet --edit-pick 3 --light`.
+With a sketch open, `CAD_MARKUP_DEMO_SKETCH=dimension` changes its first displayed dimension to 70;
+`expression` saves an expression through advanced mode, `invalid` checks rejection of a negative dimension,
+and `relation` adds a tangent relation between the second and third entities. `CAD_MARKUP_DEMO_NUMERIC=1`
+checks numeric/advanced feature fields, `CAD_MARKUP_DEMO_MODE_SWITCH=roundtrip` switches between a sketch
+and its dependent feature, and `CAD_MARKUP_DEMO_REPAIR=1` sends an intent-preserving repair request.
+The screenshot report includes the active mode/camera, datum references, dimension/relation counts and
+edited feature JSON.

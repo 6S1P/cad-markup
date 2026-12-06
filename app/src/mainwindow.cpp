@@ -8,6 +8,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
+#include <QDebug>
 #include <QFormLayout>
 #include <QInputDialog>
 #include <set>
@@ -42,13 +43,16 @@
 
 #include "chatpanel.h"
 #include "docops.h"
+#include "editfeature.h"
 #include "kicad.h"
 #include "stepcheck.h"
 #include "markup.h"
 #include "panels.h"
 #include "relay.h"
 #include "sheet.h"
+#include "selectors.h"
 #include "sketchbook.h"
+#include "sketcheditor.h"
 #include "theme.h"
 #include "updater.h"
 #include "viewer.h"
@@ -90,6 +94,17 @@ std::string partIdFor(const QString& name, const json& parts) {
   for (int i = 2; used(id); ++i) id = base + "_" + std::to_string(i);
   return id;
 }
+
+struct PickSnapshot {
+  QString id, group;
+  quint64 version = 0;
+  BuildPtr display;
+  cad::Shape preShape;
+  QVector<int> indices;
+  QString rule;
+  QStringList rows;
+  QString error;
+};
 }  // namespace
 
 MainWindow::MainWindow() {
@@ -143,8 +158,13 @@ void MainWindow::buildUi() {
   relay_ = new Relay(this);
   viewer_ = new Viewer(this);
   viewer_->setMarkup(markup_);
+  sketchEditor_ = new SketchEditor(viewer_);
   tree_ = new FeatureTree(this);
   props_ = new PropertyPanel(this);
+  editPanel_ = new EditFeaturePanel(this);
+  propertyStack_ = new QStackedWidget(this);
+  propertyStack_->addWidget(props_);
+  propertyStack_->addWidget(editPanel_);
   params_ = new ParamsPanel(this);
   chat_ = new ChatPanel(this, relay_, markup_);
   chat_->setObjectName("sidePanel");
@@ -189,6 +209,30 @@ void MainWindow::buildUi() {
   auto edits = [this](const OpList& ops, const QString& label) { edit(ops.ops, label); };
   connect(tree_, &FeatureTree::editOps, this, edits);
   connect(props_, &PropertyPanel::editOps, this, edits);
+  connect(props_, &PropertyPanel::repairRequested, this, &MainWindow::askAiToRepair);
+  connect(editPanel_, &EditFeaturePanel::editOps, this, [this](const OpList& ops, const QString&) {
+    if (!editId_.isEmpty()) edit(ops.ops, "Edit " + ownerLabel(editId_), editGroup_);
+  });
+  connect(sketchEditor_, &SketchEditor::editOps, this, [this](const OpList& ops, const QString&) {
+    if (!editId_.isEmpty()) edit(ops.ops, "Edit " + ownerLabel(editId_), editGroup_);
+  });
+  connect(editPanel_, &EditFeaturePanel::accepted, this, &MainWindow::acceptEdit);
+  connect(editPanel_, &EditFeaturePanel::cancelled, this, &MainWindow::cancelEdit);
+  connect(editPanel_, &EditFeaturePanel::repairRequested, this, &MainWindow::askAiToRepair);
+  connect(editPanel_, &EditFeaturePanel::editSketchRequested, this, [this](const QString& id) { openSketchEditor(id); });
+  connect(editPanel_, &EditFeaturePanel::pickDisplayRequested, this, &MainWindow::setEditPickDisplay);
+  connect(editPanel_, &EditFeaturePanel::removePickRequested, this, [this](int row) {
+    if (row >= 0 && row < editSelectionIds_.size()) toggleEditPick(editSelectionIds_[row]);
+  });
+  connect(editPanel_, &EditFeaturePanel::hoverPickRequested, this, [this](int row) {
+    if (!editId_.isEmpty() && row >= 0 && row < editSelectionIds_.size()) {
+      QList<int> selected;
+      for (int index : editSelectionIds_) selected << index;
+      if (!selected.contains(editSelectionIds_[row])) selected << editSelectionIds_[row];
+      if (editPanel_->pickKind() == "edge") viewer_->highlightFaces({}, selected);
+      else viewer_->highlightFaces(selected);
+    }
+  });
   connect(params_, &ParamsPanel::editOps, this, edits);
   connect(tree_, &FeatureTree::removeMesh, this, [this](const QString& id) {
     json meshes = json::array();
@@ -203,6 +247,8 @@ void MainWindow::buildUi() {
     treeCount_->setText(parts.join(" · "));
   });
   connect(tree_, &FeatureTree::openSheet, this, &MainWindow::openSheet);
+  connect(tree_, &FeatureTree::editFeatureRequested, this, [this](const QString& id) { openEditFeature(id); });
+  connect(tree_, &FeatureTree::editSketchRequested, this, [this](const QString& id) { openSketchEditor(id); });
   connect(tree_, &FeatureTree::partAction, this, &MainWindow::partAction);
   connect(tree_, &FeatureTree::newSheet, this, &MainWindow::newSheet);
   connect(tree_, &FeatureTree::removeSheet, this, [this](const QString& id) {
@@ -221,14 +267,19 @@ void MainWindow::buildUi() {
     chat_->selectionChanged();
   });
   connect(viewer_, &Viewer::picked, this, [this](const QList<Pick>& picks) {
+    if (!editId_.isEmpty() && editPrePick_ && !editPanel_->pickKind().isEmpty()) {
+      for (const Pick& p : picks)
+        if (p.kind == editPanel_->pickKind()) { toggleEditPick(p.index); break; }
+      return;
+    }
     QStringList owners;
     for (const Pick& p : picks) if (p.kind != "mesh" && p.kind != "body" && !p.feature.isEmpty() && !owners.contains(p.feature)) owners << p.feature;
     tree_->selectIds(owners);
     if (!owners.isEmpty()) showProperties(owners.first());
     chat_->selectionChanged();
   });
-  // Double-click on the model: the whole body (the part that face belongs to).
-  connect(viewer_, &Viewer::bodyRequested, this, [this](const QString& featureId) {
+  connect(viewer_, &Viewer::bodyRequested, this, [this](const QString& featureId, bool wholeBody) {
+    if (!wholeBody) { openEditFeature(featureId); return; }
     const json& doc = model_->doc();
     const bool hasParts = doc.contains("parts") && doc["parts"].is_array() && !doc["parts"].empty();
     auto partOf = [&](const json& f) {
@@ -414,9 +465,13 @@ void MainWindow::buildMenu(QMenu* m) {
       if (viewer_->cancelDrafting()) return;
       if (!markup_->isEmpty()) { markup_->remove(markup_->marks().back().uid); return; }
     }
+    if (!editId_.isEmpty()) closeEditForExternal("Edit closed before undo");
     model_->undo();
   });
-  redoAct_ = add(editM, "Redo", QKeySequence::Redo, [this]() { model_->redo(); });
+  redoAct_ = add(editM, "Redo", QKeySequence::Redo, [this]() {
+    if (!editId_.isEmpty()) closeEditForExternal("Edit closed before redo");
+    model_->redo();
+  });
   undoAct_->setEnabled(false);
   redoAct_->setEnabled(false);
   editM->addSeparator();
@@ -487,11 +542,12 @@ QWidget* MainWindow::buildLeftPanel() {
   v->addLayout(head);
 
   auto* split = new QSplitter(Qt::Vertical, panel);
+  leftSplit_ = split;
   split->setChildrenCollapsible(false);
   split->addWidget(tree_);
   details_ = new QTabWidget(panel);
   details_->setDocumentMode(true);
-  details_->addTab(props_, "Properties");
+  details_->addTab(propertyStack_, "Properties");
   details_->addTab(params_, "Parameters");
   details_->setVisible(QSettings().value("details", false).toBool());
   split->addWidget(details_);
@@ -705,6 +761,8 @@ void MainWindow::applyTheme(bool dark) {
 }
 
 QString MainWindow::edit(const std::vector<json>& opsIn, const QString& label, const QString& group) {
+  if (!editId_.isEmpty() && group != editGroup_ && !closingEdit_)
+    closeEditForExternal(QString("%1 was changed outside the editor; edit closed").arg(ownerLabel(editId_)));
   std::vector<json> ops = opsIn;
   for (json& op : ops) {  // the tree's "suppress / unsuppress" toggles the current value
     if (op.value("value", json()) == "__toggle__") {
@@ -785,12 +843,27 @@ void MainWindow::onRebuilt(BuildPtr r) {
     }
     viewer_->setPartMap(partOf);
   }
-  viewer_->showResult(r);
+  const bool pickingPreBody = !editId_.isEmpty() && editPrePick_ && !editPanel_->pickKind().isEmpty();
+  if (!pickingPreBody) viewer_->showResult(r);
+  else qInfo().noquote() << QString("[perf] onRebuilt version=%1 full display deferred during pre-feature picking").arg(r->version);
   syncMeshes();
   if (wasWelcome && stageStack_->currentWidget() == viewArea_) QTimer::singleShot(150, viewer_, &Viewer::fit);
   tree_->refresh(model_->doc(), r, aiChanged_);
   params_->refresh(model_->doc(), r);
-  showProperties(props_->featureId());
+  if (!editId_.isEmpty()) {
+    if (editMode_ == "sketch")
+      for (const auto& f : model_->doc().value("features", json::array()))
+        if (f.value("id", "") == editId_.toStdString()) {
+          sketchEditor_->setSketch(f, r);
+          viewer_->beginSketch(sketchEditor_->frame());
+          break;
+        }
+    editPanel_->setBuild(r);
+    editPanel_->setStatus(r->status(editId_.toStdString()));
+    refreshEditSelection(r);
+  } else {
+    showProperties(props_->featureId());
+  }
   if (flash_.pending && r->version == model_->version()) {
     bool lostMaterial = previous && previous->body && r->volume < previous->volume - 1e-6;
     viewer_->flashChanges(flash_.added, flash_.modified, lostMaterial ? previous : nullptr);
@@ -809,15 +882,423 @@ void MainWindow::onRebuilt(BuildPtr r) {
 }
 
 void MainWindow::showProperties(const QString& id) {
+  if (!editId_.isEmpty()) return;
   if (id.isEmpty()) { props_->clear(); return; }
   for (const auto& f : model_->doc()["features"]) {
     if (QString::fromStdString(f.value("id", "")) == id) {
       BuildPtr b = model_->last();
-      props_->showFeature(f, b ? b->status(id.toStdString()) : nullptr);
+      props_->showFeature(f, b ? b->status(id.toStdString()) : nullptr, b);
       return;
     }
   }
   props_->clear();
+}
+
+void MainWindow::askAiToRepair(const QString& id) {
+  if (id.isEmpty()) return;
+  json feature;
+  for (const auto& f : model_->doc().value("features", json::array()))
+    if (f.value("id", "") == id.toStdString()) { feature = f; break; }
+  if (feature.is_null()) return;
+  QString error;
+  if (BuildPtr build = model_->last()) {
+    if (const cad::FeatureStatus* status = build->status(id.toStdString())) {
+      error = QString::fromStdString(!status->message.empty() ? status->message : status->warning);
+      if (!status->suggestion.empty()) error += "\nEngine suggestion: " + QString::fromStdString(status->suggestion);
+    }
+    if (error.isEmpty() && !build->error.isEmpty()) error = build->error;
+  }
+  if (error.isEmpty()) error = "The current preview does not build the user's intended geometry.";
+  const QString prompt = QString(
+      "Repair %1 while preserving my design intent. My requested feature JSON is:\n%2\n\nCurrent build error:\n%3\n\n"
+      "Keep every user-entered value unchanged unless the requested geometry is impossible. Fix surrounding dependencies and broken references "
+      "instead of reverting my change. Preserve permanent feature/entity IDs, global datum planes, and geometric selectors; never silently rebind "
+      "a reference to unrelated geometry. Explain each repair. If the geometry is impossible, explain why and propose alternatives before changing "
+      "any requested value.")
+      .arg(ownerLabel(id), QString::fromStdString(feature.dump(2)), error);
+  chat_->sendText(prompt);
+  noteStatus("Asked AI to repair " + ownerLabel(id));
+}
+
+void MainWindow::beginEditSession() {
+  editGroup_ = QString("edit:%1:%2").arg(editId_).arg(++editCounter_);
+  editHistoryStart_ = model_->history().size();
+  editDocBefore_ = model_->doc();
+  editDirtyBefore_ = model_->dirty();
+  editEdgesBefore_ = edgesAct_->isChecked();
+  editDetailsBefore_ = details_->isVisible();
+  editToolBefore_ = viewer_->tool();
+  editLeftState_ = leftSplit_->saveState();
+  leftSplit_->setSizes({170, 530});
+}
+
+void MainWindow::showEditTarget(const json& feature, bool sketch, int pick) {
+  editMode_ = sketch ? "sketch" : "feature";
+  pendingEditPick_ = pick;
+  editFullAfterPick_ = pick >= 0;
+  editPrePick_ = true;
+  editSelectionIds_.clear();
+  editPreDisplay_.reset();
+  editPreShape_.reset();
+  editPreDisplayId_.clear();
+  closingEdit_ = false;
+  edit({{{"op", "rollback"}, {"id", editId_.toStdString()}}}, "Edit " + ownerLabel(editId_), editGroup_);
+  if (sketch) {
+    sketchEditor_->setSketch(feature, model_->last());
+    viewer_->beginSketch(sketchEditor_->frame());
+  } else {
+    sketchEditor_->clear();
+    viewer_->endSketch();
+  }
+  editPanel_->showFeature(feature, model_->doc(), model_->last());
+  editPanel_->setStatus(model_->last() ? model_->last()->status(editId_.toStdString()) : nullptr);
+  propertyStack_->setCurrentWidget(editPanel_);
+  detailsAct_->setChecked(true);
+  details_->setCurrentWidget(propertyStack_);
+  tree_->selectIds({editId_});
+  setTool("select");
+  viewer_->setPickMode(editPanel_->pickKind());
+  if (editPanel_->pickKind() == "edge") edgesAct_->setChecked(true);
+  updateStage(true);
+  if (model_->last() && model_->last()->version == model_->version()) refreshEditSelection(model_->last());
+  else model_->built().then(this, [this](BuildPtr b) { if (!editId_.isEmpty()) refreshEditSelection(b); });
+}
+
+void MainWindow::openEditFeature(const QString& requestedId, int pick) {
+  if (requestedId.isEmpty()) return;
+  QString id = requestedId;
+  json feature;
+  for (const auto& f : model_->doc().value("features", json::array()))
+    if (f.value("id", "") == id.toStdString()) { feature = f; break; }
+  if (feature.is_null()) { noteStatus("That feature no longer exists"); return; }
+  if (feature.value("type", "") == "sketch") {
+    for (const auto& f : model_->doc().value("features", json::array())) {
+      const std::string type = f.value("type", "");
+      if ((type == "extrude" || type == "revolve") && f.value("sketch", "") == id.toStdString()) {
+        id = QString::fromStdString(f.value("id", ""));
+        feature = f;
+        break;
+      }
+    }
+    if (feature.value("type", "") == "sketch") { openSketchEditor(id); return; }
+  }
+  if (!editId_.isEmpty() && editId_ != id) {
+    const bool relatedSketch = editMode_ == "sketch" && feature.value("sketch", "") == editId_.toStdString();
+    if (!relatedSketch) {
+      QMessageBox box(QMessageBox::Question, "Edit another feature",
+                      "Keep the current feature edit, discard it, or stay here?", QMessageBox::NoButton, this);
+      QPushButton* apply = box.addButton("Apply", QMessageBox::AcceptRole);
+      box.addButton("Discard", QMessageBox::DestructiveRole);
+      box.addButton(QMessageBox::Cancel);
+      box.exec();
+      if (box.clickedButton() == apply) acceptEdit();
+      else if (box.buttonRole(box.clickedButton()) == QMessageBox::DestructiveRole) cancelEdit();
+      else return;
+    }
+  }
+  if (!editId_.isEmpty()) {
+    if (editId_ == id && editMode_ == "feature") {
+      if (pick >= 0) toggleEditPick(pick);
+      return;
+    }
+    editPanel_->flush();
+    editId_ = id;
+    showEditTarget(feature, false, pick);
+    return;
+  }
+  editId_ = id;
+  beginEditSession();
+  showEditTarget(feature, false, pick);
+}
+
+void MainWindow::openSketchEditor(const QString& id) {
+  if (id.isEmpty()) return;
+  json feature;
+  for (const auto& f : model_->doc().value("features", json::array()))
+    if (f.value("id", "") == id.toStdString() && f.value("type", "") == "sketch") { feature = f; break; }
+  if (feature.is_null()) { noteStatus("That sketch no longer exists"); return; }
+  if (!editId_.isEmpty() && (editId_ != id || editMode_ != "sketch")) {
+    bool relatedFeature = false;
+    if (editMode_ == "feature")
+      for (const auto& f : model_->doc().value("features", json::array()))
+        if (f.value("id", "") == editId_.toStdString()) { relatedFeature = f.value("sketch", "") == id.toStdString(); break; }
+    if (!relatedFeature) {
+      QMessageBox box(QMessageBox::Question, "Edit another feature",
+                      "Keep the current feature edit, discard it, or stay here?", QMessageBox::NoButton, this);
+      QPushButton* apply = box.addButton("Apply", QMessageBox::AcceptRole);
+      box.addButton("Discard", QMessageBox::DestructiveRole);
+      box.addButton(QMessageBox::Cancel);
+      box.exec();
+      if (box.clickedButton() == apply) acceptEdit();
+      else if (box.buttonRole(box.clickedButton()) == QMessageBox::DestructiveRole) cancelEdit();
+      else return;
+    }
+  }
+  if (!editId_.isEmpty()) {
+    if (editId_ == id && editMode_ == "sketch") return;
+    editPanel_->flush();
+    editId_ = id;
+    showEditTarget(feature, true);
+    return;
+  }
+  editId_ = id;
+  beginEditSession();
+  showEditTarget(feature, true);
+}
+
+void MainWindow::acceptEdit() {
+  if (editId_.isEmpty()) return;
+  editPanel_->flush();
+  const json rollback = editDocBefore_.value("rollback", json());
+  edit({{{"op", "rollback"}, {"id", rollback}}}, "Edit " + ownerLabel(editId_), editGroup_);
+  model_->history().closeGroup();
+  finishEditUi();
+  updateUndo();
+}
+
+void MainWindow::cancelEdit() {
+  if (editId_.isEmpty()) return;
+  closingEdit_ = true;
+  editPanel_->discardPending();
+  const QString group = editGroup_;
+  const bool dirty = editDirtyBefore_;
+  model_->cancelPreview(group, dirty);
+  finishEditUi();
+}
+
+void MainWindow::finishEditUi() {
+  closingEdit_ = true;
+  editId_.clear();
+  editGroup_.clear();
+  editMode_ = "feature";
+  editSelectionIds_.clear();
+  pendingEditPick_ = -1;
+  editSelectionBusy_ = false;
+  sketchEditor_->clear();
+  viewer_->endSketch();
+  viewer_->setPickMode({});
+  edgesAct_->setChecked(editEdgesBefore_);
+  propertyStack_->setCurrentWidget(props_);
+  leftSplit_->restoreState(editLeftState_);
+  detailsAct_->setChecked(editDetailsBefore_);
+  setTool(editToolBefore_.isEmpty() ? "select" : editToolBefore_);
+  if (model_->last()) viewer_->showResult(model_->last());
+  editPreDisplay_.reset();
+  editPreShape_.reset();
+  editPreDisplayId_.clear();
+  showProperties(tree_->selectedIds().value(0));
+  closingEdit_ = false;
+}
+
+void MainWindow::closeEditForExternal(const QString& reason) {
+  noteStatus(reason);
+  acceptEdit();
+}
+
+void MainWindow::refreshEditSelection(BuildPtr build) {
+  if (editId_.isEmpty() || !build || editPanel_->pickKind().isEmpty()) return;
+  QElapsedTimer timing;
+  timing.start();
+  const QString id = editId_;
+  const QString group = editGroup_;
+  const QString kind = editPanel_->pickKind();
+  json selector;
+  for (const auto& f : model_->doc().value("features", json::array()))
+    if (f.value("id", "") == id.toStdString()) {
+      selector = f.value(kind == "edge" ? "edges" : "faces", json::array());
+      break;
+    }
+  int added = 0, excluded = 0;
+  std::function<void(const json&, bool)> countPoints = [&](const json& node, bool inExclude) {
+    if (node.is_array()) {
+      for (const auto& child : node) countPoints(child, inExclude);
+      return;
+    }
+    if (!node.is_object()) return;
+    for (auto it = node.begin(); it != node.end(); ++it) {
+      if (it.key() == "exclude") countPoints(it.value(), true);
+      else if (it.key() == "near" && it.value().is_array()) (inExclude ? excluded : added) += int(it.value().size());
+    }
+  };
+  countPoints(selector, false);
+  json primary = selector.is_array() && !selector.empty() ? selector[0] : selector;
+  QString description = kind == "edge" ? "geometric edge rules" : "geometric face rules";
+  if (primary.is_object() && primary.contains("feature")) {
+    const QString feature = QString::fromStdString(primary.value("feature", ""));
+    const int number = tree_->numberOf(feature);
+    const QString at = QString::fromStdString(primary.value("at", ""));
+    const QString normal = QString::fromStdString(primary.value("normal", ""));
+    const QString direction = !at.isEmpty() ? at : normal;
+    const QString item = kind == "edge" ? "edges" : "faces";
+    const QString where = direction == "+z" ? "top" : direction == "-z" ? "bottom" : direction.isEmpty() ? "" : direction + " ";
+    description = QString("%1%2 of #%3").arg(where, item).arg(number > 0 ? number : 0);
+  } else if (primary.is_object() && primary.contains("near")) {
+    description = kind == "edge" ? "clicked edges" : "clicked faces";
+  }
+  const QString selectionSummary = QString("Rule: %1 · %2 excluded · %3 added").arg(description).arg(excluded).arg(added);
+  editSelectionBusy_ = true;
+  const bool showPreBody = editPrePick_;
+  const cad::Shape cachedShape = editPreShape_;
+  const QString cachedId = editPreDisplayId_;
+  model_->onKernel<PickSnapshot>([id, group, kind, selector, selectionSummary, showPreBody, cachedShape, cachedId](cad::Kernel& k, BuildPtr b) -> PickSnapshot {
+    PickSnapshot out;
+    out.id = id;
+    out.group = group;
+    if (!b) { out.error = "The model has not been built yet"; return out; }
+    out.version = b->version;
+    auto before = b->before.find(id.toStdString());
+    if (before == b->before.end() || !before->second.body) { out.error = "There is no solid before this feature"; return out; }
+    const cad::State& state = before->second;
+    out.preShape = state.body;
+    try {
+      std::vector<std::string> warnings;
+      const std::vector<int> picked = kind == "edge" ? cad::selectEdges(k, state, selector, b->params, &warnings)
+                                                      : cad::selectFaces(k, state, selector, b->params, &warnings);
+      if (showPreBody && (cachedId != id || cachedShape != state.body)) {
+        auto display = std::make_shared<BuildResult>();
+        display->version = b->version;
+        display->body = state.body;
+        display->faceOwner = state.faceOwner;
+        display->faceLook = state.faceLook;
+        display->features = b->features;
+        display->params = b->params;
+        display->faceCount = int(k.faces(state.body).size());
+        k.edges(state.body);
+        display->volume = k.volume(state.body);
+        display->bbox = k.bounds(state.body);
+        out.display = std::move(display);
+      }
+      out.rule = QString("%1 · %2 %3 selected")
+                     .arg(selectionSummary)
+                     .arg(picked.size())
+                     .arg(kind == "edge" ? "edges" : "faces");
+      if (!warnings.empty()) out.rule += "\n" + QString::fromStdString(warnings.front());
+      if (kind == "edge") {
+        const auto& infos = k.edges(state.body);
+        for (int index : picked) {
+          if (index < 0 || size_t(index) >= infos.size()) continue;
+          const cad::EdgeInfo& e = infos[size_t(index)];
+          out.indices << index;
+          if (e.kind == cad::CurveKind::Line) {
+            const double ax = std::abs(e.dir.x), ay = std::abs(e.dir.y), az = std::abs(e.dir.z);
+            const QString axis = ax >= ay && ax >= az ? "x" : ay >= az ? "y" : "z";
+            out.rows << QString("Edge %1: line along %2, %3 mm").arg(index).arg(axis).arg(e.length, 0, 'g', 5);
+          } else if (e.kind == cad::CurveKind::Circle) {
+            out.rows << QString("Edge %1: circle r %2, %3 mm").arg(index).arg(e.radius, 0, 'g', 5).arg(e.length, 0, 'g', 5);
+          } else out.rows << QString("Edge %1: curve, %2 mm").arg(index).arg(e.length, 0, 'g', 5);
+        }
+      } else {
+        const auto& infos = k.faces(state.body);
+        for (int index : picked) {
+          if (index < 0 || size_t(index) >= infos.size()) continue;
+          const cad::FaceInfo& f = infos[size_t(index)];
+          out.indices << index;
+          if (f.kind == cad::SurfaceKind::Plane) {
+            const double ax = std::abs(f.normal.x), ay = std::abs(f.normal.y), az = std::abs(f.normal.z);
+            const QString axis = ax >= ay && ax >= az ? (f.normal.x < 0 ? "-x" : "+x") : ay >= az ? (f.normal.y < 0 ? "-y" : "+y") : (f.normal.z < 0 ? "-z" : "+z");
+            out.rows << QString("Face %1: plane %2, %3 mm²").arg(index).arg(axis).arg(f.area, 0, 'g', 5);
+          } else if (f.kind == cad::SurfaceKind::Cylinder) out.rows << QString("Face %1: cylinder r %2, %3 mm²").arg(index).arg(f.radius, 0, 'g', 5).arg(f.area, 0, 'g', 5);
+          else out.rows << QString("Face %1: surface, %2 mm²").arg(index).arg(f.area, 0, 'g', 5);
+        }
+      }
+    } catch (const std::exception& e) {
+      out.error = e.what();
+    }
+    return out;
+  }).then(this, [this, timing](const PickSnapshot& snap) {
+    if (editId_ != snap.id || editGroup_ != snap.group) return;
+    if (snap.version == model_->version()) editSelectionBusy_ = false;
+    if (snap.version != model_->version()) return;
+    if (!snap.error.isEmpty()) {
+      editPanel_->setSelection(snap.error, {});
+      editSelectionIds_.clear();
+      return;
+    }
+    editSelectionIds_ = snap.indices;
+    editPanel_->setSelection(snap.rule, snap.rows);
+    if (editPrePick_) {
+      if (snap.display) {
+        editPreDisplay_ = snap.display;
+        editPreShape_ = snap.preShape;
+        editPreDisplayId_ = snap.id;
+      }
+      BuildPtr current = viewer_->displayedResult();
+      if (editPreDisplay_ && editPreDisplayId_ == snap.id &&
+          (!current || current->body != editPreShape_)) viewer_->showResult(editPreDisplay_);
+    }
+    qInfo().noquote() << QString("[perf] refreshEditSelection version=%1 new_pre_display=%2 total_%3_ms")
+                             .arg(snap.version).arg(bool(snap.display)).arg(timing.elapsed());
+    QList<int> selected;
+    for (int index : editSelectionIds_) selected << index;
+    if (editPrePick_) {
+      if (editPanel_->pickKind() == "edge") viewer_->highlightFaces({}, selected);
+      else viewer_->highlightFaces(selected);
+    }
+    if (pendingEditPick_ >= 0) {
+      const int pick = pendingEditPick_;
+      pendingEditPick_ = -1;
+      toggleEditPick(pick);
+    }
+  });
+}
+
+void MainWindow::toggleEditPick(int index) {
+  if (editId_.isEmpty() || editPanel_->pickKind().isEmpty() || index < 0) return;
+  if (model_->busy()) { noteStatus("Wait for the rebuild, then pick again"); return; }
+  BuildPtr b = model_->last();
+  if (!b || b->version != model_->version()) return;
+  const QString id = editId_;
+  const QString group = editGroup_;
+  const QString kind = editPanel_->pickKind();
+  const bool add = !editSelectionIds_.contains(index);
+  json selector;
+  for (const auto& f : model_->doc().value("features", json::array()))
+    if (f.value("id", "") == id.toStdString()) {
+      selector = f.value(kind == "edge" ? "edges" : "faces", json::array());
+      break;
+    }
+  model_->onKernel<json>([id, group, kind, selector, index, add](cad::Kernel& k, BuildPtr b) -> json {
+    json out = {{"id", id.toStdString()}, {"group", group.toStdString()}, {"version", b ? b->version : 0}};
+    if (!b) { out["error"] = "The model has not been built yet"; return out; }
+    auto before = b->before.find(id.toStdString());
+    if (before == b->before.end() || !before->second.body) { out["error"] = "There is no solid before this feature"; return out; }
+    try {
+      out["selector"] = kind == "edge" ? cad::toggleEdge(k, selector, before->second, index, add, b->params)
+                                       : cad::toggleFace(k, selector, before->second, index, add, b->params);
+    } catch (const std::exception& e) {
+      out["error"] = e.what();
+    }
+    return out;
+  }).then(this, [this, index, add, group](const json& result) {
+    if (editId_.isEmpty() || QString::fromStdString(result.value("id", "")) != editId_ ||
+        QString::fromStdString(result.value("group", "")) != editGroup_ || result.value("version", quint64(0)) != model_->version()) return;
+    if (result.contains("error")) { noteStatus(QString::fromStdString(result["error"].get<std::string>())); return; }
+    const json& next = result["selector"];
+    if (next.is_null() || (next.is_array() && next.empty())) {
+      noteStatus(QString("Select at least one %1").arg(editPanel_->pickKind()));
+      return;
+    }
+    const QString path = editPanel_->pickKind() == "edge" ? "edges" : "faces";
+    const QString error = edit({{{"op", "set"}, {"id", editId_.toStdString()}, {"path", path.toStdString()}, {"value", next}}}, "Edit " + ownerLabel(editId_), editGroup_);
+    if (!error.isEmpty()) return;
+    if (add) editSelectionIds_ << index;
+    else editSelectionIds_.removeAll(index);
+    if (editFullAfterPick_) {
+      editFullAfterPick_ = false;
+      model_->built().then(this, [this, group](BuildPtr) { if (editGroup_ == group) editPanel_->setPickDisplay(false); });
+    }
+  });
+}
+
+void MainWindow::setEditPickDisplay(bool on) {
+  if (editId_.isEmpty()) return;
+  editPrePick_ = on;
+  viewer_->setPickMode(on ? editPanel_->pickKind() : QString());
+  if (on) refreshEditSelection(model_->last());
+  else {
+    editSelectionBusy_ = false;
+    if (model_->last()) viewer_->showResult(model_->last());
+  }
 }
 
 QString MainWindow::ownerLabel(const QString& id) const {
@@ -886,6 +1367,122 @@ QImage MainWindow::viewShot() {
   return viewer_->grabView(int(viewer_->width() * scale), int(viewer_->height() * scale));
 }
 
+void MainWindow::runEditPerfCheck(const QString& path) {
+  editPerfReport_ = {{"radii", json::array()}, {"picks", json::array()}, {"accepted", false}, {"maxUiGapMs", 0}};
+  auto heartbeatClock = std::make_shared<QElapsedTimer>();
+  heartbeatClock->start();
+  auto* heartbeat = new QTimer(this);
+  connect(heartbeat, &QTimer::timeout, this, [this, heartbeatClock]() {
+    const qint64 gap = heartbeatClock->restart();
+    editPerfReport_["maxUiGapMs"] = std::max<qint64>(editPerfReport_["maxUiGapMs"].get<qint64>(), gap);
+  });
+  heartbeat->start(50);
+
+  auto waitStart = std::make_shared<QElapsedTimer>();
+  waitStart->start();
+  auto whenIdle = std::make_shared<std::function<void(std::function<void()>)>>();
+  *whenIdle = [this, whenIdle, waitStart, path](std::function<void()> then) {
+    const bool current = model_->last() && model_->last()->version == model_->version();
+    if (current && !model_->busy() && !editSelectionBusy_) { QTimer::singleShot(0, this, then); return; }
+    if (waitStart->elapsed() > 10 * 60 * 1000) {
+      editPerfReport_["error"] = "timed out waiting for the edit preview";
+      runShot(path, false);
+      return;
+    }
+    QTimer::singleShot(50, this, [whenIdle, then]() { (*whenIdle)(then); });
+  };
+  auto record = [this](const char* group, const QString& action, qint64 started, quint64 rebuilds,
+                       quint64 displays, quint64 dropped) {
+    json step = {{"action", action.toStdString()}, {"ms", static_cast<double>(started)},
+                 {"rebuilds", model_->rebuildCount() - rebuilds},
+                 {"displays", viewer_->displayCount() - displays},
+                 {"droppedResults", model_->droppedResultCount() - dropped},
+                 {"engineMs", model_->last() ? model_->last()->ms : 0}};
+    editPerfReport_[group].push_back(step);
+    qInfo().noquote() << "[perf] edit step " << QString::fromStdString(step.dump());
+  };
+
+  auto finish = [this, path, heartbeat, heartbeatClock, record](quint64 rebuilds, quint64 displays, quint64 dropped) {
+    QElapsedTimer elapsed;
+    elapsed.start();
+    acceptEdit();
+    record("accept", "accept", elapsed.elapsed(), rebuilds, displays, dropped);
+    editPerfReport_["accepted"] = editId_.isEmpty();
+    editPerfReport_["maxUiGapMs"] = std::max<qint64>(editPerfReport_["maxUiGapMs"].get<qint64>(), heartbeatClock->elapsed());
+    heartbeat->stop();
+    heartbeat->deleteLater();
+    QTimer::singleShot(0, this, [this, path]() { runShot(path, false); });
+  };
+  auto radiusStep = std::make_shared<std::function<void(int)>>();
+  auto pickStep = std::make_shared<std::function<void(int)>>();
+  auto burstStep = std::make_shared<std::function<void()>>();
+  *pickStep = [this, whenIdle, record, finish, pickStep, path](int step) {
+    if (step == 2) {
+      finish(model_->rebuildCount(), viewer_->displayCount(), model_->droppedResultCount());
+      return;
+    }
+    const int index = editSelectionIds_.value(step == 0 ? 0 : 1, -1);
+    if (index < 0) {
+      editPerfReport_["error"] = "not enough selected edges for the performance scenario";
+      runShot(path, false);
+      return;
+    }
+    QElapsedTimer elapsed;
+    elapsed.start();
+    const quint64 rebuilds = model_->rebuildCount(), displays = viewer_->displayCount(), dropped = model_->droppedResultCount();
+    const quint64 version = model_->version();
+    toggleEditPick(index);
+    auto changed = std::make_shared<std::function<void()>>();
+    *changed = [this, whenIdle, record, pickStep, elapsed, rebuilds, displays, dropped, version, index, step, changed]() {
+      if (model_->version() == version) { QTimer::singleShot(25, this, *changed); return; }
+      (*whenIdle)([this, record, pickStep, elapsed, rebuilds, displays, dropped, index, step]() {
+        record("picks", QString("toggle edge %1").arg(index), elapsed.elapsed(), rebuilds, displays, dropped);
+        (*pickStep)(step + 1);
+      });
+    };
+    QTimer::singleShot(25, this, *changed);
+  };
+  *burstStep = [this, whenIdle, record, pickStep, path]() {
+    auto* radius = editPanel_->findChild<QLineEdit*>("edit:r");
+    if (!radius) {
+      editPerfReport_["error"] = "radius field not found for burst";
+      runShot(path, false);
+      return;
+    }
+    QElapsedTimer elapsed;
+    elapsed.start();
+    const quint64 rebuilds = model_->rebuildCount(), displays = viewer_->displayCount(), dropped = model_->droppedResultCount();
+    for (double value : {0.25, 0.35, 0.45}) {
+      radius->setText(QString::number(value));
+      editPanel_->flush();
+    }
+    (*whenIdle)([this, record, pickStep, elapsed, rebuilds, displays, dropped]() {
+      record("burst", "three rapid radius edits", elapsed.elapsed(), rebuilds, displays, dropped);
+      (*pickStep)(0);
+    });
+  };
+  *radiusStep = [this, whenIdle, record, radiusStep, burstStep, path](int step) {
+    if (step == 3) { (*burstStep)(); return; }
+    auto* radius = editPanel_->findChild<QLineEdit*>("edit:r");
+    if (!radius) {
+      editPerfReport_["error"] = "radius field not found";
+      runShot(path, false);
+      return;
+    }
+    QElapsedTimer elapsed;
+    elapsed.start();
+    const quint64 rebuilds = model_->rebuildCount(), displays = viewer_->displayCount(), dropped = model_->droppedResultCount();
+    const double value = 0.2 + step * 0.1;
+    radius->setText(QString::number(value));
+    editPanel_->flush();
+    (*whenIdle)([this, record, radiusStep, elapsed, rebuilds, displays, dropped, step, value]() {
+      record("radii", QString("radius %1").arg(value), elapsed.elapsed(), rebuilds, displays, dropped);
+      (*radiusStep)(step + 1);
+    });
+  };
+  (*radiusStep)(0);
+}
+
 void MainWindow::runShot(const QString& path, bool demoMarks) {
   // --demo on an empty part: the part appears while the welcome screen is up (as when
   // Claude builds the first features), then the marks are drawn on it.
@@ -900,11 +1497,17 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
   waited->start();
   auto whenLoaded = std::make_shared<std::function<void(std::function<void()>)>>();
   *whenLoaded = [this, waited, whenLoaded](std::function<void()> then) {
-    if ((checkingSteps_ || boardImports_ > 0 || model_->busy()) && waited->elapsed() < 10 * 60 * 1000)
+    if ((checkingSteps_ || boardImports_ > 0 || model_->busy() || editSelectionBusy_) && waited->elapsed() < 10 * 60 * 1000)
       QTimer::singleShot(250, this, [whenLoaded, then]() { (*whenLoaded)(then); });
     else
       then();
   };
+  if (qEnvironmentVariable("CAD_MARKUP_DEMO_EDIT_PERF") == "session" && editPerfReport_.is_null()) {
+    QTimer::singleShot(start, this, [this, whenLoaded, path]() {
+      (*whenLoaded)([this, path]() { runEditPerfCheck(path); });
+    });
+    return;
+  }
   QTimer::singleShot(start, this, [this, whenLoaded, path, demoMarks, start]() {
    (*whenLoaded)([this, path, demoMarks, start]() {
    QTimer::singleShot(model_->last() && model_->last()->ms > 2000 ? start : 0, this, [this, path, demoMarks]() {
@@ -1005,6 +1608,40 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
     }
     // CAD_MARKUP_DEMO_SEND: also send a message (with a test stand-in for Claude Code).
     int wait = 600;
+    if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_DEBOUNCE") && !editId_.isEmpty()) {
+      auto* name = editPanel_->findChild<QLineEdit*>("edit:name");
+      auto* radius = editPanel_->findChild<QLineEdit*>("edit:r");
+      if (name && radius) {
+        name->setText("Debounced fillet");
+        radius->setText("1.25");
+        emit name->editingFinished();
+        wait = 1200;
+      }
+    }
+    if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_NUMERIC") && !editId_.isEmpty()) {
+      auto* radius = editPanel_->findChild<QLineEdit*>("edit:r");
+      if (radius) {
+        editTestReport_["normal"] = radius->text().toStdString();
+        editPanel_->setExpressionMode(true);
+        radius = editPanel_->findChild<QLineEdit*>("edit:r");
+        editTestReport_["expression"] = radius ? radius->text().toStdString() : "";
+        editPanel_->setExpressionMode(false);
+        radius = editPanel_->findChild<QLineEdit*>("edit:r");
+        if (radius) {
+          radius->setText("2.5");
+          editPanel_->flush();
+        }
+      }
+    }
+    if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_REPAIR") && !editId_.isEmpty()) {
+      auto* radius = editPanel_->findChild<QLineEdit*>("edit:r");
+      if (radius) {
+        radius->setText("-1");
+        editPanel_->flush();
+        askAiToRepair(editId_);
+        wait = 5000;
+      }
+    }
     if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_SEND")) {
       chat_->sendText(qEnvironmentVariable("CAD_MARKUP_DEMO_SEND"));
       wait = 5000;
@@ -1015,7 +1652,8 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
             if (b->text() == "Allow" && b->isVisible()) { b->click(); break; }
         });
     }
-    QTimer::singleShot(wait, this, [this, path]() {
+    QTimer::singleShot(wait, this, [this, path, snap]() {
+      const QStringList initiallyCollapsed = tree_->collapsedParts();
       // CAD_MARKUP_DEMO_EDIT with a send: click the first mark row of the sent message, which
       // shows its marks on the model again.
       if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_EDIT"))
@@ -1031,6 +1669,33 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
         for (QLabel* l : chat_->findChildren<QLabel*>())
           if (l->text().contains("(" + url + ")")) { emit l->linkActivated(url); break; }
       }
+      auto treeClick = [this](QTreeWidgetItem* it, double x) {
+        tree_->scrollToItem(it);
+        QApplication::processEvents();
+        QPointF at(tree_->visualItemRect(it).left() + x, tree_->visualItemRect(it).center().y());
+        for (QEvent::Type type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+          QMouseEvent click(type, at, tree_->viewport()->mapToGlobal(at.toPoint()), Qt::LeftButton,
+                            type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+          QApplication::sendEvent(tree_->viewport(), &click);
+        }
+      };
+      // CAD_MARKUP_DEMO_FOLDER=part/name: open the part, then click a folder label to select its features.
+      const QString folderSpec = qEnvironmentVariable("CAD_MARKUP_DEMO_FOLDER");
+      if (!folderSpec.isEmpty()) {
+        const QString part = folderSpec.section('/', 0, 0), folder = folderSpec.section('/', 1);
+        tree_->setPartCollapsed(part, false);
+        for (int i = 0; i < tree_->topLevelItemCount(); ++i) {
+          QTreeWidgetItem* it = tree_->topLevelItem(i);
+          if (it->text(0) != folder || !it->toolTip(0).startsWith("Folder \"")) continue;
+          treeClick(it, 100);
+          break;
+        }
+      }
+      const QString suppressFolder = qEnvironmentVariable("CAD_MARKUP_DEMO_FOLDER_SUPPRESS");
+      if (!suppressFolder.isEmpty()) {
+        tree_->setFolderSuppressed(suppressFolder.section('/', 0, 0), suppressFolder.section('/', 1), true);
+        if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_FOLDER_UNDO")) model_->undo();
+      }
       // CAD_MARKUP_DEMO_PARTS="hide=bezel;transparent=acrylic_window;hover": part view states, and
       // a mouse move over the middle of the view (hovering lights up that part's tree row).
       for (const QString& item : qEnvironmentVariable("CAD_MARKUP_DEMO_PARTS").split(';', Qt::SkipEmptyParts)) {
@@ -1042,8 +1707,42 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
           partAction(item.section('=', 1), item.section('=', 0, 0));
         }
       }
+      if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_MODEL_CLICK")) {
+        QPointF s = snap(QPointF(0.5, 0.5));
+        QPointF at(viewer_->width() * s.x(), viewer_->height() * s.y());
+        for (QEvent::Type type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+          QMouseEvent e(type, at, viewer_->mapToGlobal(at), Qt::LeftButton,
+                        type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+          QApplication::sendEvent(viewer_, &e);
+        }
+      }
+      if (qEnvironmentVariable("CAD_MARKUP_DEMO_DOUBLE_CLICK") == "body") {
+        QPointF s = snap(QPointF(0.5, 0.5));
+        QPointF at(viewer_->width() * s.x(), viewer_->height() * s.y());
+        for (QEvent::Type type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease,
+                                  QEvent::MouseButtonDblClick, QEvent::MouseButtonRelease}) {
+          QMouseEvent e(type, at, viewer_->mapToGlobal(at), Qt::LeftButton,
+                        type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::AltModifier);
+          QApplication::sendEvent(viewer_, &e);
+        }
+      }
+      const QString modeSwitch = qEnvironmentVariable("CAD_MARKUP_DEMO_MODE_SWITCH");
+      if (modeSwitch == "roundtrip" && editMode_ == "sketch") {
+        const QString sketchId = editId_;
+        openEditFeature(sketchId);
+        editTestReport_["featureId"] = editId_.toStdString();
+        editTestReport_["featureMode"] = editMode_.toStdString();
+        editTestReport_["featureOverlay"] = sketchEditor_->isVisible();
+        openSketchEditor(sketchId);
+        editTestReport_["sketchId"] = editId_.toStdString();
+        editTestReport_["sketchMode"] = editMode_.toStdString();
+      }
+      const QString sketchAction = qEnvironmentVariable("CAD_MARKUP_DEMO_SKETCH");
+      if (sketchAction == "dimension") sketchEditor_->setDimensionText(0, "70");
+      if (sketchAction == "expression") sketchEditor_->setDimensionText(0, "10 * 4 + 2", true);
+      if (sketchAction == "invalid") sketchEditor_->setDimensionText(0, "-1");
+      if (sketchAction == "relation") sketchEditor_->addRelation("tangent", 1, 2);
       QApplication::processEvents();
-      // What the window really shows (the 3D view as drawn, not re-rendered offscreen),
       // captured even when other windows cover it.
       QString screenPath = path;
       screenPath.replace(QRegularExpression(R"(\.png$)", QRegularExpression::CaseInsensitiveOption), "");
@@ -1057,7 +1756,17 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       HGDIOBJ old = SelectObject(dc, bmp);
       PrintWindow(hwnd, dc, 2 /* PW_RENDERFULLCONTENT */);
       SelectObject(dc, old);
-      QImage::fromHBITMAP(bmp).save(screenPath + "-screen.png");
+      if (sketchEditor_->isVisible()) {
+        QScreen* screen = QGuiApplication::screenAt(QPoint(rc.left + (rc.right - rc.left) / 2, rc.top + (rc.bottom - rc.top) / 2));
+        if (screen) {
+          const qreal dpr = screen->devicePixelRatio();
+          screen->grabWindow(0, rc.left / dpr, rc.top / dpr, (rc.right - rc.left) / dpr, (rc.bottom - rc.top) / dpr)
+              .toImage().save(screenPath + "-screen.png");
+        }
+
+      } else {
+        QImage::fromHBITMAP(bmp).save(screenPath + "-screen.png");
+      }
       DeleteObject(bmp);
       DeleteDC(dc);
       ReleaseDC(nullptr, screenDc);
@@ -1087,12 +1796,93 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       json selected = json::array();
       for (const QString& id : tree_->selectedIds()) selected.push_back(id.toStdString());
       report["selected"] = selected;
+      json visibleSelected = json::array();
+      for (int i = 0; i < tree_->topLevelItemCount(); ++i) {
+        const QTreeWidgetItem* it = tree_->topLevelItem(i);
+        if (it->isSelected() && !it->isHidden() && it->data(0, Qt::UserRole).toString() != "")
+          visibleSelected.push_back(it->data(0, Qt::UserRole).toString().toStdString());
+      }
+      report["visibleSelected"] = visibleSelected;
+      json collapsedParts = json::array(), suppressedFeatures = json::array();
+      for (const QString& id : initiallyCollapsed) collapsedParts.push_back(id.toStdString());
+      for (const auto& f : model_->doc().value("features", json::array()))
+        if (f.value("suppressed", false)) suppressedFeatures.push_back(f.value("id", ""));
+      report["collapsedParts"] = collapsedParts;
+      json datumReferences = json::array();
+      for (const QString& id : tree_->datumIds()) datumReferences.push_back(id.toStdString());
+      report["datumReferences"] = datumReferences;
+      if (auto* plane = editPanel_->findChild<QComboBox*>("edit:plane")) {
+        report["planeReference"] = plane->currentData().toString().toStdString();
+        report["planeChoices"] = plane->count();
+      }
+      report["suppressedFeatures"] = suppressedFeatures;
+      report["historySize"] = model_->history().size();
+      report["editFeature"] = editId_.toStdString();
+      report["editMode"] = editMode_.toStdString();
+      report["editRollback"] = model_->doc().value("rollback", "");
+      report["sketchOrthographic"] = viewer_->sketchOrthographic();
+      report["sketchEditorActive"] = sketchEditor_->isVisible();
+      report["sketchDimensions"] = sketchEditor_->dimensionCount();
+      report["sketchRelations"] = sketchEditor_->relationCount();
+      for (const auto& f : model_->doc().value("features", json::array()))
+        if (f.value("id", "") == editId_.toStdString()) report["editedSketch"] = f;
+      json viewerPicks = json::array();
+      for (const Pick& p : viewer_->picks()) viewerPicks.push_back({{"kind", p.kind.toStdString()}, {"feature", p.feature.toStdString()}});
+      report["picks"] = viewerPicks;
+      if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_DEBOUNCE")) {
+        for (const auto& f : model_->doc().value("features", json::array())) {
+          if (f.value("id", "") != editId_.toStdString()) continue;
+          report["editName"] = f.value("name", "");
+          report["editRadius"] = f.value("r", 0.0);
+        }
+      }
+      if (!editPerfReport_.is_null()) report["editPerf"] = editPerfReport_;
+      if (!editTestReport_.is_null()) {
+        report["editChecks"] = editTestReport_;
+        if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_NUMERIC")) report["numericEdit"] = editTestReport_;
+      }
+      if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_NUMERIC"))
+        for (const auto& f : model_->doc().value("features", json::array()))
+          if (f.value("id", "") == editId_.toStdString()) report["numericSaved"] = f.value("r", json());
+      report["visibilityPerf"] = viewer_->visibilityStats();
+      json hiddenParts = json::array(), transparentParts = json::array();
+      for (const QString& id : viewer_->hiddenParts()) hiddenParts.push_back(id.toStdString());
+      for (const QString& id : viewer_->transparentParts()) transparentParts.push_back(id.toStdString());
+      report["hiddenParts"] = hiddenParts;
+      report["transparentParts"] = transparentParts;
       if (BuildPtr b = model_->last()) {
         int errors = 0;
         for (const auto& f : b->features) errors += f.status == "error";
         report["features"] = int(b->features.size());
         report["errors"] = errors;
         report["faces"] = b->faceCount;
+      }
+      // Screenshot tests can exercise the real edit-session lifecycle after the images are captured.
+      const QString sessionCheck = qEnvironmentVariable("CAD_MARKUP_DEMO_EDIT_SESSION");
+      if (!sessionCheck.isEmpty() && !editId_.isEmpty()) {
+        const json original = editDocBefore_, edited = model_->doc();
+        const size_t start = editHistoryStart_;
+        const bool dirty = editDirtyBefore_;
+        if (sessionCheck == "cancel") {
+          cancelEdit();
+          report["editCancelExact"] = model_->doc() == original && model_->history().size() == start &&
+                                      !model_->history().canRedo() && model_->dirty() == dirty;
+        } else if (sessionCheck == "accept") {
+          json expected = edited;
+          if (original.contains("rollback")) expected["rollback"] = original["rollback"];
+          else expected.erase("rollback");
+          acceptEdit();
+          const bool oneStep = model_->history().size() == start + 1;
+          model_->undo();
+          const bool undoExact = model_->doc() == original;
+          model_->redo();
+          report["editRollbackRestored"] = model_->doc() == expected;
+          report["editAcceptUndoRedo"] = oneStep && undoExact && model_->doc() == expected;
+        } else if (sessionCheck == "external") {
+          edit({{{"op", "set"}, {"id", "base"}, {"path", "depth"}, {"value", 12}}}, "AI: outside edit", "ai-outside-test");
+          report["editExternalClosed"] = editId_.isEmpty() && model_->history().size() == start + 2;
+          report["editExternalApplied"] = model_->doc() != edited;
+        }
       }
       QFile rf(screenPath + "-report.json");
       if (rf.open(QIODevice::WriteOnly)) rf.write(QByteArray::fromStdString(report.dump(2)));
@@ -1108,6 +1898,7 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
 
 void MainWindow::newFile() {
   if (!maybeSave()) return;
+  if (!editId_.isEmpty()) cancelEdit();
   aiChanged_.clear();
   markup_->clear();
   model_->load(cad::newDocument(), {});
@@ -1116,6 +1907,7 @@ void MainWindow::newFile() {
 }
 
 void MainWindow::startPlate() {
+  if (!editId_.isEmpty()) cancelEdit();
   aiChanged_.clear();
   model_->load(plateDocument(), {});
   updateTitle();
@@ -1132,6 +1924,7 @@ void MainWindow::open() {
 }
 
 bool MainWindow::openFile(const QString& path) {
+  if (!editId_.isEmpty()) cancelEdit();
   if (isModelFile(path)) return importPath(path);
   QFile f(path);
   if (!f.open(QIODevice::ReadOnly)) { QMessageBox::warning(this, "Open", "Cannot open " + path); return false; }
@@ -1147,6 +1940,7 @@ bool MainWindow::openFile(const QString& path) {
   importWarnings_ = guardImports(doc);
   viewer_->showAllParts();  // hidden / see-through parts belong to the file that was open
   tree_->setPartStates({}, {});
+  tree_->collapseParts(doc);
   aiChanged_.clear();
   markup_->clear();
   model_->load(doc, path);
@@ -1168,6 +1962,7 @@ void MainWindow::importModel() {
 // STEP becomes an "import" feature (the start of the solid, editable further); STL is a
 // reference mesh (shown for markup only).
 bool MainWindow::importPath(const QString& path) {
+  if (!editId_.isEmpty()) cancelEdit();
   if (kicad::isBoard(path)) {
     importBoard(path);
     return true;  // goes on in the background
@@ -1422,6 +2217,7 @@ bool MainWindow::saveTo(const QString& path) {
 }
 
 bool MainWindow::maybeSave() {
+  if (!editId_.isEmpty()) cancelEdit();
   if (!model_->dirty()) return true;
   auto r = QMessageBox::question(this, "Unsaved changes", "Save changes to this part first?",
                                  QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
