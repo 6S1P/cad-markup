@@ -106,11 +106,29 @@ Document parseDocument(const std::string& text) {
       part.name = p.value("name", part.id);
       for (const char* k : {"at", "rotate"})
         if (p.contains(k)) part.placement[k] = p[k];
+      if (p.contains("in")) {
+        if (!p["in"].is_string()) throw ParseError("part \"" + part.id + "\": \"in\" must be a part id");
+        part.in = p["in"].get<std::string>();
+      }
       if (p.contains("parameters")) {
         if (!p["parameters"].is_object()) throw ParseError("part \"" + part.id + "\": \"parameters\" must be an object");
         part.parameters = p["parameters"];
       }
       doc.parts.push_back(std::move(part));
+    }
+  }
+  // Sub-assemblies: every "in" names a part, and no part ends up inside itself.
+  for (const Part& p : doc.parts) {
+    if (p.in.empty()) continue;
+    if (!partIds.count(p.in)) throw ParseError("part \"" + p.id + "\" is in \"" + p.in + "\", which is not in \"parts\"");
+    std::set<std::string> chain = {p.id};
+    for (std::string at = p.in; !at.empty();) {
+      if (chain.count(at)) throw ParseError("part \"" + p.id + "\" ends up inside itself (through \"in\")");
+      chain.insert(at);
+      std::string next;
+      for (const Part& q : doc.parts)
+        if (q.id == at) next = q.in;
+      at = next;
     }
   }
   const auto& types = knownFeatureTypes();

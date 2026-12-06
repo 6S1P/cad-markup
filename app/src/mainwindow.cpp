@@ -2618,7 +2618,19 @@ void MainWindow::partAction(const QString& id, const QString& action) {
   }
   if (action == "delete") {
     json keep = json::array();
-    for (const auto& p : parts) if (p.value("id", "") != id.toStdString()) keep.push_back(p);
+    std::string parentOfDeleted;
+    for (const auto& p : parts)
+      if (p.value("id", "") == id.toStdString()) parentOfDeleted = p.value("in", "");
+    for (const auto& p : parts) {
+      if (p.value("id", "") == id.toStdString()) continue;
+      json q = p;
+      // Parts that sat in the deleted one move up to its parent.
+      if (q.value("in", "") == id.toStdString()) {
+        if (parentOfDeleted.empty()) q.erase("in");
+        else q["in"] = parentOfDeleted;
+      }
+      keep.push_back(q);
+    }
     for (const auto& f : doc["features"])
       if (partOf(f) == id.toStdString()) {
         report("This part still has features. Delete them or move them to another part first.");

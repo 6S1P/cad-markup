@@ -34,6 +34,10 @@ struct Part {
   // The part's own parameters (name -> number or expression). Its features and placement see
   // them next to the document's shared parameters; a name may not be both.
   json parameters = json::object();
+  // Sub-assemblies: the id of the part this one sits in ("" = the top level). A part is placed in
+  // its parent's coordinates, so moving the parent moves everything in it. A parent may have no
+  // features of its own (a pure group, like "Display module").
+  std::string in;
 };
 
 struct Document {

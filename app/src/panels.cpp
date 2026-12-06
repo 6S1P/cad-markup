@@ -295,6 +295,7 @@ FeatureTree::FeatureTree(QWidget* parent) : QTreeWidget(parent) {
     QString id = it->data(0, Qt::UserRole).toString();
     if (id.isEmpty()) return;
     QString name = it->text(0).trimmed();
+    if (name.startsWith("↳ ")) name = name.mid(2).trimmed();
     if (name.isEmpty()) return;
     // Only a real rename: other row data changing must not become an edit.
     const QString kind = it->data(0, KindRole).toString();
@@ -394,6 +395,13 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
       it->setData(0, HeaderKeyRole, key);
       it->setData(0, CollapsedRole, collapsed_.contains(key));
       QString tip = QString("Part P%1 · %2").arg(partNo).arg(pid);
+      if (p.contains("in")) {
+        QString parent = QString::fromStdString(p.value("in", ""));
+        for (const auto& q : doc["parts"])
+          if (q.value("id", "") == p.value("in", "")) parent = QString::fromStdString(q.value("name", q.value("id", "")));
+        tip += "\nin " + parent + " (placed in its coordinates, moves with it)";
+        it->setText(0, "↳ " + it->text(0));
+      }
       if (p.contains("at")) tip += "\nat " + QString::fromStdString(p["at"].dump());
       if (p.contains("rotate")) tip += "\nrotate " + QString::fromStdString(p["rotate"].dump());
       if (build)

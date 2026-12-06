@@ -260,6 +260,9 @@ A document can hold several parts. List them in `"parts"` and give each feature 
 - The result is a compound of the placed parts; every face still knows its feature. The CLI
   report lists `parts` with volume and face count. Parts don't cut or join each other.
 - A document without `"parts"` is a single part, exactly as before.
+- **Sub-assemblies.** `{"id": "bezel", "in": "display", "at": [...]}` puts a part in another:
+  its placement is applied first, then the parent's (and so on up), so moving the parent moves
+  everything in it. A parent may have no features (a pure group). `parts[].in` in the report.
 - **Part parameters.** A part may have its own `"parameters"` (`{"id": "bezel", "parameters":
   {"wall_t": 1.5, "inner": "case_w - 2 * wall_t"}}`): its features and placement see them next to
   the document's shared parameters (which they may use); a name can't be both. Doc op:

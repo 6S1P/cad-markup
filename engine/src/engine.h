@@ -28,6 +28,7 @@ struct PartResult {
   std::string id, name;
   int faceStart = 0, faceCount = 0;
   double volume = 0;
+  std::string in;     // the part it sits in ("" = top level)
   std::string error;  // bad placement
 };
 

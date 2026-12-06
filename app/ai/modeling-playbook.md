@@ -102,6 +102,10 @@ Values may be numbers or expressions with parameters ("w/2 + 3", sin/cos in degr
   patterns see only it) and is then turned about its origin and moved. Build each part at the
   origin in its own coordinates and place it with "at"; set the list with {op: "parts", value}.
   Use parts only when the user wants separate pieces (box + lid), not for features of one solid.
+- Sub-assemblies: a part with "in": "display" sits in part "display" and is placed in its
+  coordinates ("at"/"rotate" relative to it), so moving "display" moves all its parts. A group
+  can be a part with no features ({"id": "display", "name": "Display module", "at": [...]}).
+  Use it for modules that move as one (display = window + mask + bezel).
 - Parameters in assemblies: values only one part uses go in that part's own "parameters"
   ({"id": "bezel", "parameters": {"wall_t": 1.5}}; set with {op: "param", part: "bezel", name,
   value}); its features and placement see them by plain name. Only values that are really

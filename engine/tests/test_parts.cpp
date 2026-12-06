@@ -123,3 +123,45 @@ TEST_CASE("scoped parameters: each part has its own, next to the shared ones") {
   CHECK_THROWS_WITH_AS(parseDocument(R"({"version": 1, "parts": [{"id": "a", "parameters": {"t": "nope"}}], "features": []})"),
                        doctest::Contains("part \"a\""), ParseError);
 }
+
+TEST_CASE("sub-assemblies: a part sits in another and moves with it") {
+  const char* text = R"({"version": 1, "units": "mm", "parameters": {"lift": 50},
+  "parts": [{"id": "case", "name": "Case"},
+            {"id": "display", "name": "Display module", "at": [0, 0, "lift"], "rotate": {"axis": "z", "angle": 90}},
+            {"id": "window", "name": "Window", "in": "display"},
+            {"id": "bezel", "name": "Bezel", "in": "display", "at": [10, 0, 2]}],
+  "features": [
+    {"id": "s1", "type": "sketch", "part": "case", "plane": "XY", "entities": [{"type": "rectangle", "width": 40, "height": 40}]},
+    {"id": "e1", "type": "extrude", "part": "case", "sketch": "s1", "depth": 5},
+    {"id": "s2", "type": "sketch", "part": "window", "plane": "XY", "entities": [{"type": "rectangle", "width": 30, "height": 20}]},
+    {"id": "e2", "type": "extrude", "part": "window", "sketch": "s2", "depth": 1},
+    {"id": "s3", "type": "sketch", "part": "bezel", "plane": "XY", "entities": [{"type": "rectangle", "width": 4, "height": 4}]},
+    {"id": "e3", "type": "extrude", "part": "bezel", "sketch": "s3", "depth": 1}]})";
+  Engine e(kernel());
+  auto r = e.rebuild(parseDocument(text));
+  REQUIRE(r.ok());
+  REQUIRE(r.parts.size() == 4);
+  CHECK(r.parts[1].faceCount == 0);  // the group has no solid of its own
+  CHECK(r.parts[2].in == "display");
+  // Window: turned with the display (20 wide in x, 30 in y), lifted to z = 50.
+  const auto& faces = kernel().faces(r.body);
+  std::array<Vec3, 2> w = kernel().faceBounds(r.body, [&] {
+    std::vector<int> ids;
+    for (int i = r.parts[2].faceStart; i < r.parts[2].faceStart + r.parts[2].faceCount; ++i) ids.push_back(i);
+    return ids;
+  }());
+  CHECK(w[1].x - w[0].x == doctest::Approx(20).epsilon(1e-6));
+  CHECK(w[0].z == doctest::Approx(50).epsilon(1e-6));
+  // Bezel: its own move (10, 0, 2) happens in the display's coordinates, so it ends up at y = 10.
+  std::vector<int> ids;
+  for (int i = r.parts[3].faceStart; i < r.parts[3].faceStart + r.parts[3].faceCount; ++i) ids.push_back(i);
+  std::array<Vec3, 2> b = kernel().faceBounds(r.body, ids);
+  CHECK((b[0].y + b[1].y) / 2 == doctest::Approx(10).epsilon(1e-6));
+  CHECK((b[0].x + b[1].x) / 2 == doctest::Approx(0).epsilon(1e-6));
+  CHECK(b[0].z == doctest::Approx(52).epsilon(1e-6));
+  (void)faces;
+  CHECK_THROWS_WITH_AS(parseDocument(R"({"version": 1, "parts": [{"id": "a", "in": "b"}, {"id": "b", "in": "a"}], "features": []})"),
+                       doctest::Contains("inside itself"), ParseError);
+  CHECK_THROWS_WITH_AS(parseDocument(R"({"version": 1, "parts": [{"id": "a", "in": "zz"}], "features": []})"),
+                       doctest::Contains("not in \"parts\""), ParseError);
+}
