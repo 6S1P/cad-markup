@@ -139,6 +139,11 @@ Values may be numbers or expressions with parameters ("w/2 + 3", sin/cos in degr
 - Revisions: parts may carry "rev" ("C") and "rev_key" (set by the app's Release parts, which
   bumps only parts whose geometry changed). Don't write or change them yourself; a part shown
   "modified since released" just means its next release gets a new letter.
+- Reference import: {"type": "import", "file": "C:/.../display.cad.json", "source_part": "window"}
+  brings in a part of another model by reference (its own body, not its placement there; "at"
+  moves it). It is read only here and rebuilds when its source file changes; change it in its
+  own file. Use it for parts reused across models; copy features only when the user wants a copy
+  to change. Without parts in the source, leave out "source_part" (the whole solid).
 - feature "suppressed": true skips it; document "rollback": id stops the rebuild after it.
 - feature "folder": "Boss ears" (or "Bezel/Boss ears" to nest) groups it in a collapsible folder in the
   tree. Display only: it never changes the build order or geometry. Use folders for big parts

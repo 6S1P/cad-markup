@@ -42,6 +42,7 @@ struct PartResult {
   std::string rev;        // its revision label ("" = never released)
   bool modified = false;  // its geometry changed since that revision was released
   Shape shape;            // the placed part
+  Shape body;         // the part's own solid, before placement (null when it has none)
 };
 
 struct RebuildResult;

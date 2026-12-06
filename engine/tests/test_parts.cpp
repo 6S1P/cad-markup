@@ -1,6 +1,8 @@
 // Assemblies: several parts in one document, each with its own features, then placed.
 #include <doctest/doctest.h>
 
+#include <filesystem>
+#include <fstream>
 #include <memory>
 
 #include "engine.h"
@@ -275,4 +277,41 @@ TEST_CASE("revisions: release bumps only parts whose geometry changed") {
   CHECK(changes[0] == "Base: A → B");
   r = e.rebuild(parseDocument(doc.dump()));
   CHECK(!r.parts[0].modified);
+}
+
+TEST_CASE("reference import: a part of another .cad.json, rebuilt when its source changes") {
+  namespace fs = std::filesystem;
+  const fs::path dir = fs::temp_directory_path() / "cadengine_ref_test";
+  fs::create_directories(dir);
+  const std::string source = (dir / "display.cad.json").generic_string();
+  auto writeSource = [&](int windowW) {
+    std::ofstream(source) << R"({"version": 1, "parts": [{"id": "frame", "name": "Frame"}, {"id": "window", "name": "Window", "at": [0, 0, 50]}],
+      "features": [
+        {"id": "s1", "type": "sketch", "part": "frame", "plane": "XY", "entities": [{"type": "circle", "r": 5}]},
+        {"id": "e1", "type": "extrude", "part": "frame", "sketch": "s1", "depth": 1},
+        {"id": "s2", "type": "sketch", "part": "window", "plane": "XY", "entities": [{"type": "rectangle", "width": )"
+                          << windowW << R"(, "height": 10}]},
+        {"id": "e2", "type": "extrude", "part": "window", "sketch": "s2", "depth": 2}]})";
+  };
+  writeSource(20);
+  const std::string text = std::string(R"({"version": 1, "features": [
+    {"id": "w", "type": "import", "file": ")") + source + R"(", "source_part": "window", "at": [0, 0, 5]},
+    {"id": "h", "type": "hole", "plane": {"face": {"normal": "+z"}}, "points": [[0, 0]], "d": 2, "through": true}]})";
+  Engine e(kernel());
+  auto r = e.rebuild(parseDocument(text));
+  REQUIRE(r.ok());
+  CHECK(kernel().volume(r.body) == doctest::Approx(20 * 10 * 2 - 3.14159265 * 2).epsilon(1e-4));
+  auto b = kernel().bounds(r.body);
+  CHECK(b[0].z == doctest::Approx(5).epsilon(1e-6));  // the part's own body, not its placement in the source
+  // Unchanged source: reused. Edited source: rebuilt.
+  r = e.rebuild(parseDocument(text));
+  CHECK(r.rebuilt == 0);
+  writeSource(30);
+  r = e.rebuild(parseDocument(text));
+  CHECK(r.rebuilt == 2);
+  CHECK(kernel().volume(r.body) == doctest::Approx(30 * 10 * 2 - 3.14159265 * 2).epsilon(1e-4));
+  // Which part, and errors in the source.
+  auto bad = e.rebuild(parseDocument(std::string(R"({"version": 1, "features": [{"id": "w", "type": "import", "file": ")") + source + R"("}]})"));
+  CHECK(bad.features[0].message.find("source_part") != std::string::npos);
+  fs::remove_all(dir);
 }
