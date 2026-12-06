@@ -1724,6 +1724,7 @@ void MainWindow::toggleEditPick(int index) {
       selector = f.value(kind == "edge" ? "edges" : "faces", json::array());
       break;
     }
+  ++pickJobs_;
   model_->onKernel<json>([id, group, kind, selector, index, add](cad::Kernel& k, BuildPtr b) -> json {
     json out = {{"id", id.toStdString()}, {"group", group.toStdString()}, {"version", b ? b->version : 0}};
     if (!b) { out["error"] = "The model has not been built yet"; return out; }
@@ -1737,6 +1738,7 @@ void MainWindow::toggleEditPick(int index) {
     }
     return out;
   }).then(this, [this, index, add, group](const json& result) {
+    --pickJobs_;
     if (editId_.isEmpty() || QString::fromStdString(result.value("id", "")) != editId_ ||
         QString::fromStdString(result.value("group", "")) != editGroup_ || result.value("version", quint64(0)) != model_->version()) return;
     if (result.contains("error")) { noteStatus(QString::fromStdString(result["error"].get<std::string>())); return; }
@@ -2227,6 +2229,10 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
         while ((model_->busy() || !model_->last() || model_->last()->version != model_->version()) && waited.elapsed() < 30000)
           QApplication::processEvents(QEventLoop::AllEvents, 20);
         while (item == "sketch" && editId_.isEmpty() && waited.elapsed() < 5000)  // a face sketch asks the kernel first
+          QApplication::processEvents(QEventLoop::AllEvents, 20);
+        // Picks made before the command are added one by one, each after a rebuild.
+        while ((pendingEditPick_ >= 0 || !queuedPicks_.isEmpty() || pickJobs_ > 0 || editSelectionBusy_ || model_->busy()) &&
+               waited.elapsed() < 30000)
           QApplication::processEvents(QEventLoop::AllEvents, 20);
         while ((model_->busy() || !model_->last() || model_->last()->version != model_->version()) && waited.elapsed() < 30000)
           QApplication::processEvents(QEventLoop::AllEvents, 20);
