@@ -281,7 +281,7 @@ void SketchEditor::evaluate() {
   }
   if (build_) {
     try {
-      notice_ = QString::fromStdString(cad::applySketchRelations(entities_, feature_.value("relations", json()), build_->params));
+      notice_ = QString::fromStdString(cad::applySketchRelations(entities_, feature_.value("relations", json()), build_->paramsOf(feature_.value("id", std::string()))));
     } catch (const std::exception& e) {
       notice_ = e.what();
     }
@@ -312,7 +312,7 @@ QPointF SketchEditor::local(QPointF p) const { return hasFrame_ ? viewer_->sketc
 
 double SketchEditor::number(const json& entity, const char* key) const {
   try {
-    return cad::evalValue(entity.at(key), build_ ? build_->params : cad::Params{}, std::string("sketch ") + key);
+    return cad::evalValue(entity.at(key), build_ ? build_->paramsOf(feature_.value("id", std::string())) : cad::Params{}, std::string("sketch ") + key);
   } catch (...) {
     return 0;
   }
@@ -321,7 +321,7 @@ double SketchEditor::number(const json& entity, const char* key) const {
 QPointF SketchEditor::point(const json& value) const {
   if (!value.is_array() || value.size() != 2) return {};
   try {
-    const cad::Params params = build_ ? build_->params : cad::Params{};
+    const cad::Params params = build_ ? build_->paramsOf(feature_.value("id", std::string())) : cad::Params{};
     return {cad::evalValue(value[0], params, "sketch point"), cad::evalValue(value[1], params, "sketch point")};
   } catch (...) {
     return {};
@@ -1107,7 +1107,7 @@ bool SketchEditor::setDimensionText(int index, const QString& text, bool express
       if (!ok || !std::isfinite(number)) { notice_ = "Enter a number, or enable Use expression"; update(); return false; }
       entered = number;
     }
-    const double evaluated = cad::evalValue(entered, build_ ? build_->params : cad::Params{}, "sketch dimension");
+    const double evaluated = cad::evalValue(entered, build_ ? build_->paramsOf(feature_.value("id", std::string())) : cad::Params{}, "sketch dimension");
     if (evaluated <= 0) { notice_ = "Dimensions must be greater than zero"; update(); return false; }
     if (dimension.kind == Dimension::Kind::Relation) {
       const int n = dimension.path.section('.', 1, 1).toInt();
@@ -1192,7 +1192,7 @@ void SketchEditor::finishRelation() {
   next["relations"].push_back(relation);
   json test = next["entities"];
   try {
-    const std::string conflict = cad::applySketchRelations(test, next["relations"], build_ ? build_->params : cad::Params{});
+    const std::string conflict = cad::applySketchRelations(test, next["relations"], build_ ? build_->paramsOf(feature_.value("id", std::string())) : cad::Params{});
     if (!conflict.empty()) throw std::runtime_error(conflict);
   } catch (const std::exception& e) {
     notice_ = e.what();

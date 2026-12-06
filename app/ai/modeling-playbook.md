@@ -127,6 +127,15 @@ Values may be numbers or expressions with parameters ("w/2 + 3", sin/cos in degr
   It pushes each parameter to -20 %/+20 % (or the ranges you give) and reports features that
   fail and parts that start to overlap. Fix what breaks (expressions instead of literals, the
   skeleton) or tell the user which range the model does not take.
+- Sub-assemblies: a part with "in": "display" sits in part "display" and is placed in its
+  coordinates ("at"/"rotate" relative to it), so moving "display" moves all its parts. A group
+  can be a part with no features ({"id": "display", "name": "Display module", "at": [...]}).
+  Use it for modules that move as one (display = window + mask + bezel).
+- Parameters in assemblies: values only one part uses go in that part's own "parameters"
+  ({"id": "bezel", "parameters": {"wall_t": 1.5}}; set with {op: "param", part: "bezel", name,
+  value}); its features and placement see them by plain name. Only values that are really
+  shared (overall size, gasket, PCB size) stay in the document's "parameters"; the summary shows
+  which parts each shared one affects. A name can't be both shared and a part's own.
 - feature "suppressed": true skips it; document "rollback": id stops the rebuild after it.
 - feature "folder": "Boss ears" (or "Bezel/Boss ears" to nest) groups it in a collapsible folder in the
   tree. Display only: it never changes the build order or geometry. Use folders for big parts

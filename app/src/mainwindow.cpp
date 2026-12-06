@@ -1152,8 +1152,8 @@ void MainWindow::refreshEditSelection(BuildPtr build) {
     out.preShape = state.body;
     try {
       std::vector<std::string> warnings;
-      const std::vector<int> picked = kind == "edge" ? cad::selectEdges(k, state, selector, b->params, &warnings)
-                                                      : cad::selectFaces(k, state, selector, b->params, &warnings);
+      const std::vector<int> picked = kind == "edge" ? cad::selectEdges(k, state, selector, b->paramsOf(id.toStdString()), &warnings)
+                                                      : cad::selectFaces(k, state, selector, b->paramsOf(id.toStdString()), &warnings);
       if (showPreBody && (cachedId != id || cachedShape != state.body)) {
         auto display = std::make_shared<BuildResult>();
         display->version = b->version;
@@ -1162,6 +1162,7 @@ void MainWindow::refreshEditSelection(BuildPtr build) {
         display->faceLook = state.faceLook;
         display->features = b->features;
         display->params = b->params;
+        display->partParams = b->partParams;
         display->faceCount = int(k.faces(state.body).size());
         k.edges(state.body);
         display->volume = k.volume(state.body);
@@ -1263,8 +1264,8 @@ void MainWindow::toggleEditPick(int index) {
     auto before = b->before.find(id.toStdString());
     if (before == b->before.end() || !before->second.body) { out["error"] = "There is no solid before this feature"; return out; }
     try {
-      out["selector"] = kind == "edge" ? cad::toggleEdge(k, selector, before->second, index, add, b->params)
-                                       : cad::toggleFace(k, selector, before->second, index, add, b->params);
+      out["selector"] = kind == "edge" ? cad::toggleEdge(k, selector, before->second, index, add, b->paramsOf(id.toStdString()))
+                                       : cad::toggleFace(k, selector, before->second, index, add, b->paramsOf(id.toStdString()));
     } catch (const std::exception& e) {
       out["error"] = e.what();
     }
@@ -2632,7 +2633,19 @@ void MainWindow::partAction(const QString& id, const QString& action) {
   }
   if (action == "delete") {
     json keep = json::array();
-    for (const auto& p : parts) if (p.value("id", "") != id.toStdString()) keep.push_back(p);
+    std::string parentOfDeleted;
+    for (const auto& p : parts)
+      if (p.value("id", "") == id.toStdString()) parentOfDeleted = p.value("in", "");
+    for (const auto& p : parts) {
+      if (p.value("id", "") == id.toStdString()) continue;
+      json q = p;
+      // Parts that sat in the deleted one move up to its parent.
+      if (q.value("in", "") == id.toStdString()) {
+        if (parentOfDeleted.empty()) q.erase("in");
+        else q["in"] = parentOfDeleted;
+      }
+      keep.push_back(q);
+    }
     for (const auto& f : doc["features"])
       if (partOf(f) == id.toStdString()) {
         report("This part still has features. Delete them or move them to another part first.");

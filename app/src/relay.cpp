@@ -435,20 +435,39 @@ QString Relay::summaryFor(const QString& focus, bool full) const {
   }
   if (b && !b->error.isEmpty()) out << "Document error: " + b->error;
   QStringList params;
+  std::map<std::string, std::set<std::string>> users;  // shared parameter -> parts using it
+  try {
+    users = cad::parameterUsers(cad::parseDocument(doc.dump()));
+  } catch (const std::exception&) {
+  }
   for (auto it = doc["parameters"].begin(); it != doc["parameters"].end(); ++it) {
     QString v = it.value().is_string() ? s(it.value().get<std::string>()) : s(it.value().dump());
     if (b && it.value().is_string() && b->params.count(it.key())) v += " = " + fmt(b->params.at(it.key()));
+    auto u = users.find(it.key());
+    if (u != users.end()) {
+      QStringList parts;
+      for (const auto& p : u->second) parts << s(p);
+      v += " [" + (parts.isEmpty() ? QString("unused") : parts.join(", ")) + "]";
+    }
     params << s(it.key()) + "=" + v;
   }
-  out << "Parameters: " + (params.isEmpty() ? QString("(none)") : params.join(", "));
+  out << (users.empty() ? "Parameters: " : "Shared parameters [the parts each one affects]: ") +
+             (params.isEmpty() ? QString("(none)") : params.join(", "));
   const bool hasParts = doc.contains("parts") && doc["parts"].is_array() && !doc["parts"].empty();
   if (hasParts) {
     out << "Parts (an assembly: each part's features build its own solid, which is then placed; features without \"part\" belong to the first):";
     for (const auto& p : doc["parts"]) {
       QString line = QString("  %1 · \"%2\"").arg(s(p.value("id", "")), s(p.value("name", p.value("id", ""))));
       if (p.value("skeleton", false)) line += " · skeleton: sketches only, every part may build on them";
+      if (p.contains("in")) line += " · in " + s(p.value("in", "")) + " (placed in its coordinates)";
       if (p.contains("at")) line += " · at " + s(p["at"].dump());
       if (p.contains("rotate")) line += " · rotate " + s(p["rotate"].dump());
+      if (p.contains("parameters") && p["parameters"].is_object() && !p["parameters"].empty()) {
+        QStringList own;
+        for (auto it = p["parameters"].begin(); it != p["parameters"].end(); ++it)
+          own << s(it.key()) + "=" + (it.value().is_string() ? s(it.value().get<std::string>()) : s(it.value().dump()));
+        line += " · own parameters (set with {op: \"param\", part, name, value}): " + own.join(", ");
+      }
       if (b)
         for (const auto& pr : b->parts)
           if (pr.id == p.value("id", "")) {

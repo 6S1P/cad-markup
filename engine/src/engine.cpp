@@ -67,6 +67,8 @@ RebuildResult Engine::rebuild(const Document& doc) {
   auto t0 = std::chrono::steady_clock::now();
   RebuildResult res;
   res.parameters = resolveParameters(doc.parameters);
+  for (const Part& p : doc.parts)
+    if (!p.parameters.empty()) res.partParameters[p.id] = resolvePartParameters(doc.parameters, p.parameters, p.id);
 
   // Each part builds its own solid from its own features, with its own cache chain.
   const std::string firstPart = doc.parts.empty() ? "" : doc.parts[0].id;
@@ -116,7 +118,7 @@ RebuildResult Engine::rebuild(const Document& doc) {
       continue;
     }
 
-    key = stepKey(skeletonKey.empty() ? key : key + "\nskeleton " + skeletonKey, f, res.parameters);
+    key = stepKey(skeletonKey.empty() ? key : key + "\nskeleton " + skeletonKey, f, res.paramsFor(partId));
     auto hit = cache_.find(key);
     if (hit != cache_.end()) {
       st = hit->second.state;
@@ -137,7 +139,7 @@ RebuildResult Engine::rebuild(const Document& doc) {
             throw FeatureError("depends on " + ref + ", which is suppressed", "unsuppress " + ref + " or remove this feature");
           }
         }
-        fs.warning = runFeature(kernel_, f, res.parameters, work);
+        fs.warning = runFeature(kernel_, f, res.paramsFor(partId), work);
         fs.status = "ok";
         st = std::move(work);
       } catch (const FeatureError& e) {
@@ -180,31 +182,41 @@ RebuildResult Engine::rebuild(const Document& doc) {
       pr.name = p.name;
       pr.faceStart = int(res.faceOwner.size());
       pr.skeleton = p.skeleton;
+      pr.in = p.in;
       const State& st = states[p.id];
       if (st.body) {
         Shape s = st.body;
         try {
-          if (p.placement.contains("rotate")) {
-            const json& r = p.placement["rotate"];
-            if (!r.is_object()) throw FeatureError("\"rotate\" must be {\"axis\": \"z\", \"angle\": degrees}");
-            Vec3 axis{0, 0, 1};
-            if (r.contains("axis")) {
-              const json& a = r["axis"];
-              if (a == "x") axis = {1, 0, 0};
-              else if (a == "y") axis = {0, 1, 0};
-              else if (a == "z") axis = {0, 0, 1};
-              else if (a.is_array() && a.size() == 3)
-                axis = {evalValue(a[0], res.parameters, "axis"), evalValue(a[1], res.parameters, "axis"), evalValue(a[2], res.parameters, "axis")};
-              else throw FeatureError("rotate \"axis\" must be \"x\", \"y\", \"z\" or [x, y, z]");
+          // The part's own placement, then each parent's, up to the top level.
+          for (const Part* level = &p; level;) {
+            const Params& pp = res.paramsFor(level->id);
+            if (level->placement.contains("rotate")) {
+              const json& r = level->placement["rotate"];
+              if (!r.is_object()) throw FeatureError("\"rotate\" must be {\"axis\": \"z\", \"angle\": degrees}");
+              Vec3 axis{0, 0, 1};
+              if (r.contains("axis")) {
+                const json& a = r["axis"];
+                if (a == "x") axis = {1, 0, 0};
+                else if (a == "y") axis = {0, 1, 0};
+                else if (a == "z") axis = {0, 0, 1};
+                else if (a.is_array() && a.size() == 3)
+                  axis = {evalValue(a[0], pp, "axis"), evalValue(a[1], pp, "axis"), evalValue(a[2], pp, "axis")};
+                else throw FeatureError("rotate \"axis\" must be \"x\", \"y\", \"z\" or [x, y, z]");
+              }
+              double angle = r.contains("angle") ? evalValue(r["angle"], pp, "rotate angle") : 0;
+              if (angle != 0) s = kernel_.rotate(s, {0, 0, 0}, axis, angle);
             }
-            double angle = r.contains("angle") ? evalValue(r["angle"], res.parameters, "rotate angle") : 0;
-            if (angle != 0) s = kernel_.rotate(s, {0, 0, 0}, axis, angle);
-          }
-          if (p.placement.contains("at")) {
-            const json& a = p.placement["at"];
-            if (!a.is_array() || a.size() != 3) throw FeatureError("\"at\" must be [x, y, z]");
-            Vec3 at{evalValue(a[0], res.parameters, "at"), evalValue(a[1], res.parameters, "at"), evalValue(a[2], res.parameters, "at")};
-            if (dot(at, at) > 0) s = kernel_.translate(s, at);
+            if (level->placement.contains("at")) {
+              const json& a = level->placement["at"];
+              if (!a.is_array() || a.size() != 3) throw FeatureError("\"at\" must be [x, y, z]");
+              Vec3 at{evalValue(a[0], pp, "at"), evalValue(a[1], pp, "at"), evalValue(a[2], pp, "at")};
+              if (dot(at, at) > 0) s = kernel_.translate(s, at);
+            }
+
+            const Part* parent = nullptr;
+            for (const Part& q : doc.parts)
+              if (q.id == level->in) parent = &q;
+            level = parent;
           }
         } catch (const std::exception& e) {
           pr.error = std::string("part ") + p.id + ": " + e.what();

@@ -589,7 +589,7 @@ void EditFeaturePanel::updateEvaluated(const QString& path) {
   const json value = parseTyped(edits_[path]->text());
   if (!value.is_string() || !build_) return;
   try {
-    const double result = cad::evalValue(value, build_->params, path.toStdString());
+    const double result = cad::evalValue(value, build_->paramsOf(id_.toStdString()), path.toStdString());
     label->setText("= " + QString::number(result, 'g', 8));
     label->setToolTip("Evaluated with the document parameters");
   } catch (const std::exception& e) {

@@ -107,6 +107,7 @@ signals:
   void editOps(const OpList& ops, const QString& label);
 
 private:
+  static cad::json paramOp(const QString& label, const cad::json& value);
   QTableWidget* table_;
   bool refreshing_ = false;
 };

@@ -1,5 +1,9 @@
 #include "panels.h"
 
+#include <set>
+
+#include "model.h"
+
 #include <QContextMenuEvent>
 #include <QDropEvent>
 #include <QHeaderView>
@@ -291,6 +295,7 @@ FeatureTree::FeatureTree(QWidget* parent) : QTreeWidget(parent) {
     QString id = it->data(0, Qt::UserRole).toString();
     if (id.isEmpty()) return;
     QString name = it->text(0).trimmed();
+    if (name.startsWith("↳ ")) name = name.mid(2).trimmed();
     if (name.isEmpty()) return;
     // Only a real rename: other row data changing must not become an edit.
     const QString kind = it->data(0, KindRole).toString();
@@ -390,6 +395,13 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
       it->setData(0, HeaderKeyRole, key);
       it->setData(0, CollapsedRole, collapsed_.contains(key));
       QString tip = QString("Part P%1 · %2").arg(partNo).arg(pid);
+      if (p.contains("in")) {
+        QString parent = QString::fromStdString(p.value("in", ""));
+        for (const auto& q : doc["parts"])
+          if (q.value("id", "") == p.value("in", "")) parent = QString::fromStdString(q.value("name", q.value("id", "")));
+        tip += "\nin " + parent + " (placed in its coordinates, moves with it)";
+        it->setText(0, "↳ " + it->text(0));
+      }
       if (p.contains("at")) tip += "\nat " + QString::fromStdString(p["at"].dump());
       if (p.contains("rotate")) tip += "\nrotate " + QString::fromStdString(p["rotate"].dump());
       if (build)
@@ -897,41 +909,79 @@ ParamsPanel::ParamsPanel(QWidget* parent) : QWidget(parent) {
   });
   connect(table_, &QTableWidget::cellChanged, this, [this](int row, int col) {
     if (refreshing_ || col != 1) return;
-    std::string name = table_->item(row, 0)->text().toStdString();
-    emit editOps({{{"op", "param"}, {"name", name}, {"value", parseTyped(table_->item(row, 1)->text())}}}, "Edit parameter " + QString::fromStdString(name));
+    const QString label = table_->item(row, 0)->text();
+    emit editOps({paramOp(label, parseTyped(table_->item(row, 1)->text()))}, "Edit parameter " + label);
   });
   table_->setContextMenuPolicy(Qt::CustomContextMenu);
   connect(table_, &QWidget::customContextMenuRequested, this, [this](const QPoint& p) {
     int row = table_->rowAt(p.y());
     if (row < 0) return;
-    std::string name = table_->item(row, 0)->text().toStdString();
+    const QString label = table_->item(row, 0)->text();
     QMenu m(this);
-    m.addAction("Delete parameter", [this, name]() { emit editOps({{{"op", "param"}, {"name", name}, {"value", nullptr}}}, "Delete parameter"); });
+    m.addAction("Delete parameter", [this, label]() { emit editOps({paramOp(label, nullptr)}, "Delete parameter"); });
     m.exec(table_->viewport()->mapToGlobal(p));
   });
+}
+
+// A row is "name" (shared) or "part.name" (a part's own parameter).
+json ParamsPanel::paramOp(const QString& label, const json& value) {
+  const int dot = label.indexOf('.');
+  json op = {{"op", "param"}, {"name", (dot < 0 ? label : label.mid(dot + 1)).toStdString()}, {"value", value}};
+  if (dot >= 0) op["part"] = label.left(dot).toStdString();
+  return op;
 }
 
 void ParamsPanel::refresh(const json& doc, BuildPtr build) {
   refreshing_ = true;
   table_->setRowCount(0);
+  auto addRow = [&](const QString& label, const json& value, const std::map<std::string, double>* values, const std::string& name,
+                    const QString& tip) {
+    int r = table_->rowCount();
+    table_->insertRow(r);
+    auto* item = new QTableWidgetItem(label);
+    item->setFlags(item->flags() & ~Qt::ItemIsEditable);
+    item->setToolTip(tip);
+    table_->setItem(r, 0, item);
+    table_->setItem(r, 1, new QTableWidgetItem(showValue(value)));
+    QString val;
+    if (values) {
+      auto p = values->find(name);
+      if (p != values->end()) val = QString::number(p->second, 'g', 8);
+    }
+    auto* v = new QTableWidgetItem(val);
+    v->setFlags(v->flags() & ~Qt::ItemIsEditable);
+    v->setForeground(QColor("#9a9993"));
+    table_->setItem(r, 2, v);
+  };
+  // Shared parameters, with the parts each one affects.
+  std::map<std::string, std::set<std::string>> users;
+  try {
+    users = cad::parameterUsers(cad::parseDocument(doc.dump()));
+  } catch (const std::exception&) {
+  }
   if (doc.contains("parameters")) {
     for (auto it = doc["parameters"].begin(); it != doc["parameters"].end(); ++it) {
-      int r = table_->rowCount();
-      table_->insertRow(r);
-      auto* name = new QTableWidgetItem(QString::fromStdString(it.key()));
-      name->setFlags(name->flags() & ~Qt::ItemIsEditable);
-      table_->setItem(r, 0, name);
-      table_->setItem(r, 1, new QTableWidgetItem(showValue(it.value())));
-      QString val;
-      if (build) {
-        auto p = build->params.find(it.key());
-        if (p != build->params.end()) val = QString::number(p->second, 'g', 8);
+      QString tip;
+      if (users.count(it.key())) {
+        QStringList parts;
+        for (const auto& p : users[it.key()]) parts << QString::fromStdString(p);
+        tip = parts.isEmpty() ? "Shared; no part uses it" : "Shared; changing it affects: " + parts.join(", ");
       }
-      auto* v = new QTableWidgetItem(val);
-      v->setFlags(v->flags() & ~Qt::ItemIsEditable);
-      v->setForeground(QColor("#9a9993"));
-      table_->setItem(r, 2, v);
+      addRow(QString::fromStdString(it.key()), it.value(), build ? &build->params : nullptr, it.key(), tip);
     }
+  }
+  // Each part's own parameters, as part.name.
+  for (const auto& part : doc.value("parts", json::array())) {
+    if (!part.contains("parameters") || !part["parameters"].is_object()) continue;
+    const std::string pid = part.value("id", "");
+    const std::map<std::string, double>* values = nullptr;
+    if (build) {
+      auto it = build->partParams.find(pid);
+      if (it != build->partParams.end()) values = &it->second;
+    }
+    for (auto it = part["parameters"].begin(); it != part["parameters"].end(); ++it)
+      addRow(QString::fromStdString(pid + "." + it.key()), it.value(), values, it.key(),
+             "Only part " + QString::fromStdString(part.value("name", pid)) + " sees it");
   }
   refreshing_ = false;
 }
