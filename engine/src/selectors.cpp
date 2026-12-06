@@ -168,6 +168,14 @@ json roundedPoint(Vec3 p) {
   return {round(p.x), round(p.y), round(p.z)};
 }
 
+// A selector's feature has no faces left: deleted, suppressed, or rolled back. Say so, as SolidWorks
+// does, instead of quietly picking nothing.
+[[noreturn]] void missingReference(const std::string& feature, const char* kind) {
+  throw FeatureError("missing reference: the " + std::string(kind) + " was on \"" + feature +
+                         "\", which has no faces now (deleted, suppressed, or after the rollback bar)",
+                     std::string("pick the ") + kind + " again, or restore \"" + feature + "\"");
+}
+
 void keepNear(std::vector<int>& picked, const json& sel, const Params& params,
               const std::function<double(int, Vec3)>& distance,
               const std::function<Vec3(int)>& pointOf,
@@ -210,7 +218,12 @@ void keepNear(std::vector<int>& picked, const json& sel, const Params& params,
       if (nearest >= 0 && best <= tol) break;
       if (picked.empty()) break;
     }
-    if (nearest < 0) continue;
+    if (nearest < 0) {
+      if (!allowEmpty)
+        throw FeatureError(std::string("missing reference: no ") + kind + " near " + pointText(point) + " any more",
+                           std::string("pick the ") + kind + " again (the feature it was on changed or is gone)");
+      continue;
+    }
     if (best > tol) {
       if (allowEmpty) {
         if (warnings) warnings->push_back("exclude point " + pointText(point) + " no longer matches " +
@@ -268,6 +281,7 @@ std::vector<int> selectFacesImpl(Kernel& k, const State& st, const json& sel, co
   if (sel.contains("feature")) {
     std::string id = featureId(sel);
     filter([&](const FaceInfo&, int i) { return size_t(i) < st.faceOwner.size() && st.faceOwner[i] == id; });
+    if (picked.empty() && !allowEmpty) missingReference(id, "face");
   }
   // An imported component (a STEP assembly's, e.g. a KiCad footprint): "J1" matches "J1 · <part>".
   if (sel.contains("component")) {
@@ -377,6 +391,7 @@ std::vector<int> selectEdgesImpl(Kernel& k, const State& st, const json& sel, co
       }
       return false;
     });
+    if (picked.empty() && !allowEmpty) missingReference(id, "edge");
   }
   if (sel.contains("type")) {
     std::string t = sel["type"].is_string() ? sel["type"].get<std::string>() : "";

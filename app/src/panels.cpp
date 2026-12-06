@@ -241,7 +241,7 @@ QString typeLabel(const QString& type) {
   static const QMap<QString, QString> m = {{"sketch", "sketch"}, {"extrude", "extrude"}, {"revolve", "revolve"}, {"fillet", "fillet"},
                                             {"chamfer", "chamfer"}, {"shell", "shell"}, {"hole", "hole"}, {"import", "imported"},
                                             {"linear_pattern", "pattern"}, {"circular_pattern", "pattern"}, {"mirror", "mirror"},
-                                            {"sweep", "sweep"}, {"loft", "loft"}};
+                                            {"sweep", "sweep"}, {"loft", "loft"}, {"draft", "draft"}, {"rib", "rib"}, {"wrap", "wrap"}};
   return m.value(type, type);
 }
 }  // namespace

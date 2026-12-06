@@ -45,6 +45,7 @@
 #include <QStandardPaths>
 #include <QTabWidget>
 #include <QToolButton>
+#include <QTreeWidget>
 #include <QVBoxLayout>
 
 #include "chatpanel.h"
@@ -391,6 +392,9 @@ QWidget* MainWindow::buildCommandBar() {
   commands_->addCommand(F, C{"fillet", "fillet", "Fillet", "Round edges (select edges first, or pick them after)"});
   commands_->addCommand(F, C{"chamfer", "chamfer", "Chamfer", "Bevel edges"});
   commands_->addCommand(F, C{"shell", "shell", "Shell", "Hollow the part, removing the faces you pick"});
+  commands_->addCommand(F, C{"rib", "rib", "Rib", "A wall from an open sketch line to the body (select the sketch)"});
+  commands_->addCommand(F, C{"wrap", "wrap", "Wrap", "Emboss or deboss a sketch onto a cylinder (select the sketch, pick the cylinder)"});
+  commands_->addCommand(F, C{"draft", "draft", "Draft", "Lean faces from a neutral plane, for molding (pick the side faces)"});
   commands_->addSeparator(F);
   commands_->addCommand(F, C{"linear-pattern", "linearPattern", "Linear\nPattern", "Repeat features in a row"});
   commands_->addCommand(F, C{"circular-pattern", "circularPattern", "Circular\nPattern", "Repeat features around an axis"});
@@ -440,6 +444,7 @@ QWidget* MainWindow::buildCommandBar() {
   commands_->addCommand(E, C{"section", "section", "Section\nView", "Cut the view open"});
   commands_->addCommand(E, C{"xray", "xray", "X-ray", "See through the model"});
   commands_->addSeparator(E);
+  commands_->addCommand(E, C{"whats-wrong", "error", "What's\nWrong", "Every rebuild error and warning, and how to fix it"});
   commands_->addCommand(E, C{"check", "lint", "Check\nModel", "Modeling-practice hints: unnamed features, fillets mid-tree, sizes that should match"});
   commands_->addCommand(E, C{"flex", "flex", "Flex\nTest", "Push every parameter ±20 % and report what breaks or collides"});
 
@@ -455,7 +460,7 @@ QWidget* MainWindow::buildCommandBar() {
 
 void MainWindow::runCommand(const QString& id) {
   static const QSet<QString> featureCommands = {"extrude", "extrude-cut", "revolve", "revolve-cut", "hole", "fillet",
-                                                 "sweep", "loft", "chamfer", "shell", "linear-pattern", "circular-pattern", "mirror",
+                                                 "sweep", "loft", "draft", "rib", "wrap", "chamfer", "shell", "linear-pattern", "circular-pattern", "mirror",
                                                  "ref-plane", "ref-axis"};
   if (featureCommands.contains(id)) {
     lastCommand_ = id;
@@ -494,6 +499,7 @@ void MainWindow::runCommand(const QString& id) {
   if (id == "section") { sectionAct_->trigger(); return; }
   if (id == "xray") { xrayAct_->trigger(); return; }
   if (id == "check") { showLint(); return; }
+  if (id == "whats-wrong") { showWhatsWrong(); return; }
   if (id == "flex") { runFlexTest(); return; }
 }
 
@@ -503,7 +509,7 @@ void MainWindow::insertFeature(const QString& command) {
   static const QMap<QString, Kind> kinds = {
     {"extrude", {"extrude", "", "Boss-Extrude"}}, {"extrude-cut", {"extrude", "cut", "Cut-Extrude"}},
     {"revolve", {"revolve", "", "Revolve"}}, {"revolve-cut", {"revolve", "cut", "Cut-Revolve"}},
-    {"sweep", {"sweep", "", "Sweep"}}, {"loft", {"loft", "", "Loft"}},
+    {"draft", {"draft", "", "Draft"}}, {"rib", {"rib", "", "Rib"}}, {"wrap", {"wrap", "", "Wrap"}}, {"sweep", {"sweep", "", "Sweep"}}, {"loft", {"loft", "", "Loft"}},
     {"hole", {"hole", "", "Hole"}}, {"fillet", {"fillet", "", "Fillet"}}, {"chamfer", {"chamfer", "", "Chamfer"}},
     {"shell", {"shell", "", "Shell"}}, {"linear-pattern", {"linear_pattern", "", "LPattern"}},
     {"circular-pattern", {"circular_pattern", "", "CirPattern"}}, {"mirror", {"mirror", "", "Mirror"}},
@@ -521,7 +527,7 @@ void MainWindow::insertFeature(const QString& command) {
     return json();
   };
   // Edges (fillet, chamfer) or faces (shell) selected on the model before the command.
-  const QString pickKind = command == "fillet" || command == "chamfer" ? "edge" : command == "shell" ? "face" : QString();
+  const QString pickKind = command == "fillet" || command == "chamfer" ? "edge" : command == "shell" || command == "draft" ? "face" : QString();
   QVector<int> picks;
   if (!pickKind.isEmpty())
     for (const Pick& p : viewer_->picks())
@@ -592,6 +598,23 @@ void MainWindow::insertFeature(const QString& command) {
     f["offset"] = 10;
   } else if (type == "axis") {
     f["axis"] = "z";
+  } else if (type == "rib" || type == "wrap") {
+    if (sketchId.isEmpty()) {
+      noteStatus(QString("Select a sketch first, then click %1").arg(kind.name));
+      return;
+    }
+    f["sketch"] = sketchId.toStdString();
+    part = featureOf(sketchId).value("part", std::string());
+    if (type == "rib") f["thickness"] = 2;
+    else {
+      f["depth"] = 1;
+      f["kind"] = "emboss";
+      f["face"] = {{"type", "cylinder"}};
+    }
+  } else if (type == "draft") {
+    f["faces"] = json::array();
+    f["neutral"] = {{"normal", "-z"}};
+    f["angle"] = 1;
   } else if (type == "shell") {
     f["thickness"] = 1;
   } else if (type == "hole") {
@@ -804,6 +827,62 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
 }
 
 // Check Model: the lint hints, each a click away from its feature.
+json MainWindow::whatsWrongItems() const {
+  json items = json::array();
+  const BuildPtr r = model_->last();
+  if (!r) return items;
+  if (!r->error.isEmpty()) items.push_back({{"kind", "error"}, {"feature", ""}, {"name", "Document"}, {"message", r->error.toStdString()}, {"fix", ""}});
+  std::map<std::string, std::string> names;
+  for (const auto& f : model_->doc().value("features", json::array())) names[f.value("id", "")] = f.value("name", f.value("id", ""));
+  for (const auto& s : r->features) {
+    const bool error = s.status == "error";
+    if (!error && s.warning.empty()) continue;
+    items.push_back({{"kind", error ? "error" : "warning"}, {"feature", s.id}, {"name", names.count(s.id) && !names[s.id].empty() ? names[s.id] : s.id},
+                     {"message", error ? s.message : s.warning}, {"fix", error ? s.suggestion : ""}});
+  }
+  return items;
+}
+
+void MainWindow::showWhatsWrong() {
+  const json items = whatsWrongItems();
+  auto* d = new QDialog(this);
+  d->setAttribute(Qt::WA_DeleteOnClose);
+  d->setWindowTitle("What's Wrong");
+  d->resize(720, 360);
+  auto* lay = new QVBoxLayout(d);
+  lay->addWidget(new QLabel(items.empty() ? "No rebuild errors or warnings." : "Double-click a row to edit that feature.", d));
+  auto* list = new QTreeWidget(d);
+  list->setHeaderLabels({"Type", "Feature", "Description", "How to fix"});
+  list->setRootIsDecorated(false);
+  list->setWordWrap(true);
+  for (const auto& i : items) {
+    auto* it = new QTreeWidgetItem(list);
+    const bool error = i.value("kind", "") == "error";
+    it->setText(0, error ? "Error" : "Warning");
+    it->setIcon(0, theme::icon(error ? "error" : "warning", error ? theme::t().danger : QColor("#e0a800")));
+    it->setText(1, QString::fromStdString(i.value("name", "")));
+    it->setText(2, QString::fromStdString(i.value("message", "")));
+    it->setText(3, QString::fromStdString(i.value("fix", "")));
+    it->setToolTip(2, it->text(2));
+    it->setData(0, Qt::UserRole, QString::fromStdString(i.value("feature", "")));
+  }
+  list->setColumnWidth(0, 80);
+  list->setColumnWidth(1, 120);
+  list->setColumnWidth(2, 300);
+  connect(list, &QTreeWidget::itemDoubleClicked, this, [this, d](QTreeWidgetItem* it) {
+    const QString id = it->data(0, Qt::UserRole).toString();
+    if (id.isEmpty()) return;
+    tree_->selectIds({id});
+    openEditFeature(id);
+    d->close();
+  });
+  lay->addWidget(list, 1);
+  auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, d);
+  connect(buttons, &QDialogButtonBox::rejected, d, &QDialog::reject);
+  lay->addWidget(buttons);
+  d->show();
+}
+
 void MainWindow::showLint() {
   std::vector<cad::LintIssue> issues;
   try {
@@ -1005,10 +1084,12 @@ void MainWindow::buildMenu(QMenu* m) {
       if (viewer_->cancelDrafting()) return;
       if (!markup_->isEmpty()) { markup_->remove(markup_->marks().back().uid); return; }
     }
+    if (editStep(false)) return;
     if (!editId_.isEmpty()) closeEditForExternal("Edit closed before undo");
     model_->undo();
   });
   redoAct_ = add(editM, "Redo", QKeySequence::Redo, [this]() {
+    if (editStep(true)) return;
     if (!editId_.isEmpty()) closeEditForExternal("Edit closed before redo");
     model_->redo();
   });
@@ -1300,6 +1381,14 @@ QWidget* MainWindow::buildStage() {
   bottom->addStretch();
   bottom->addWidget(busy_);
   bottom->addSpacing(10);
+  whatsWrong_ = new QPushButton(stage);
+  whatsWrong_->setFlat(true);
+  whatsWrong_->setCursor(Qt::PointingHandCursor);
+  whatsWrong_->setToolTip("What's wrong: the rebuild errors and warnings, and how to fix them");
+  whatsWrong_->hide();
+  connect(whatsWrong_, &QPushButton::clicked, this, &MainWindow::showWhatsWrong);
+  bottom->addWidget(whatsWrong_);
+  bottom->addSpacing(6);
   bottom->addWidget(status_);
   v->addLayout(bottom);
   return stage;
@@ -1401,10 +1490,45 @@ void MainWindow::applyTheme(bool dark) {
   }
 }
 
+json MainWindow::featureJson(const QString& id) const {
+  for (const auto& f : model_->doc().value("features", json::array()))
+    if (f.value("id", "") == id.toStdString()) return f;
+  return json();
+}
+
+// One step back (or forward) inside the open edit: the feature goes back to how it was.
+bool MainWindow::editStep(bool redo) {
+  std::vector<json>& from = redo ? editRedo_ : editUndo_;
+  if (editId_.isEmpty() || from.empty()) return false;
+  const json target = from.back();
+  from.pop_back();
+  const json now = featureJson(editId_);
+  std::vector<json> ops;
+  std::set<std::string> keys;
+  for (auto it = target.begin(); it != target.end(); ++it) keys.insert(it.key());
+  for (auto it = now.begin(); it != now.end(); ++it) keys.insert(it.key());
+  for (const std::string& key : keys) {
+    if (key == "id") continue;
+    const json want = target.contains(key) ? target[key] : json();
+    if (now.value(key, json()) != want) ops.push_back({{"op", "set"}, {"id", editId_.toStdString()}, {"path", key}, {"value", want}});
+  }
+  editUndoing_ = true;
+  const QString error = ops.empty() ? QString() : edit(ops, QString(redo ? "Redo in " : "Undo in ") + ownerLabel(editId_), editGroup_);
+  editUndoing_ = false;
+  if (!error.isEmpty()) return true;
+  (redo ? editUndo_ : editRedo_).push_back(now);
+  updateUndo();
+  if (editMode_ != "sketch") editPanel_->showFeature(featureJson(editId_), model_->doc(), model_->last());
+  noteStatus(QString(redo ? "Redo" : "Undo") + " inside the edit (" + QString::number(editUndo_.size()) + " more to undo)");
+  return true;
+}
+
 QString MainWindow::edit(const std::vector<json>& opsIn, const QString& label, const QString& group) {
   if (!editId_.isEmpty() && group != editGroup_ && !closingEdit_)
     closeEditForExternal(QString("%1 was changed outside the editor; edit closed").arg(ownerLabel(editId_)));
   std::vector<json> ops = opsIn;
+  // A change inside the open edit can be undone on its own (Ctrl+Z) without closing the edit.
+  const json before = !editId_.isEmpty() && !group.isEmpty() && group == editGroup_ && !editUndoing_ ? featureJson(editId_) : json();
   for (json& op : ops) {  // the tree's "suppress / unsuppress" toggles the current value
     if (op.value("value", json()) == "__toggle__") {
       bool now = false;
@@ -1415,6 +1539,11 @@ QString MainWindow::edit(const std::vector<json>& opsIn, const QString& label, c
   try {
     model_->apply(ops, label, group);
     if (group.isEmpty()) aiChanged_.clear();  // user edits clear the AI badges
+    if (!before.is_null() && before != featureJson(editId_)) {
+      editUndo_.push_back(before);
+      editRedo_.clear();
+      updateUndo();
+    }
     return {};
   } catch (const cad::DocError& e) {
     status_->setText(QString("Not changed: ") + e.what());
@@ -1502,6 +1631,16 @@ void MainWindow::onRebuilt(BuildPtr r) {
   }
   tree_->refresh(model_->doc(), r, aiChanged_);
   params_->refresh(model_->doc(), r);
+  {  // the What's Wrong button: shown while the rebuild has errors or warnings
+    int errors = 0, warnings = 0;
+    for (const auto& i : whatsWrongItems()) (i.value("kind", "") == "error" ? errors : warnings)++;
+    QStringList parts;
+    if (errors) parts << QString("%1 error%2").arg(errors).arg(errors == 1 ? "" : "s");
+    if (warnings) parts << QString("%1 warning%2").arg(warnings).arg(warnings == 1 ? "" : "s");
+    whatsWrong_->setText("⚠ " + parts.join(", ") + " · What's wrong?");
+    whatsWrong_->setStyleSheet(theme::css(errors ? "color: {danger}; border: none;" : "color: #b38600; border: none;"));
+    whatsWrong_->setVisible(errors + warnings > 0);
+  }
   if (!editId_.isEmpty()) {
     if (editMode_ == "sketch")
       for (const auto& f : model_->doc().value("features", json::array()))
@@ -1575,6 +1714,8 @@ void MainWindow::askAiToRepair(const QString& id) {
 
 void MainWindow::beginEditSession() {
   editGroup_ = QString("edit:%1:%2").arg(editId_).arg(++editCounter_);
+  editUndo_.clear();
+  editRedo_.clear();
   editHistoryStart_ = model_->history().size();
   editDocBefore_ = model_->doc();
   editDirtyBefore_ = model_->dirty();
@@ -1806,6 +1947,8 @@ std::string MainWindow::targetPart(const QStringList& hints) const {
 }
 
 void MainWindow::finishEditUi() {
+  editUndo_.clear();
+  editRedo_.clear();
   closingEdit_ = true;
   editId_.clear();
   editGroup_.clear();
@@ -2505,6 +2648,8 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
           else viewer_->setPicks(picks);
         }
         else if (item == "accept") acceptEdit();
+        else if (item == "undo") undoAct_->trigger();
+        else if (item == "redo") redoAct_->trigger();
         else if (item.startsWith("type=")) {  // type=r:2 types into a box (focus stays in it)
           if (auto* box = editPanel_->findChild<QLineEdit*>("edit:" + item.mid(5).section(':', 0, 0))) {
             box->setFocus();
@@ -2545,8 +2690,9 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
           const QString path = item.mid(4).section(':', 0, 0), value = item.mid(4).section(':', 1);
           bool number = false;
           const double n = value.toDouble(&number);
-          edit({{{"op", "set"}, {"id", editId_.toStdString()}, {"path", path.toStdString()},
-                 {"value", number ? json(n) : json(value.toStdString())}}}, "Edit " + ownerLabel(editId_), editGroup_);
+          json v = number ? json(n) : json(value.toStdString());
+          if (value.startsWith("{") || value.startsWith("[")) v = json::parse(value.toStdString(), nullptr, false);
+          edit({{{"op", "set"}, {"id", editId_.toStdString()}, {"path", path.toStdString()}, {"value", v}}}, "Edit " + ownerLabel(editId_), editGroup_);
         } else runCommand(item);
         QElapsedTimer waited;
         waited.start();
@@ -2707,6 +2853,8 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
         json statuses = json::object();
         for (const auto& s : model_->last()->features) statuses[s.id] = s.status;
         report["statuses"] = statuses;
+        report["whatsWrong"] = whatsWrongItems();
+        report["whatsWrongButton"] = whatsWrong_ && !whatsWrong_->isHidden() ? whatsWrong_->text().toStdString() : "";
         report["volume"] = model_->last()->volume;
       }
       json visibleSelected = json::array();
@@ -3477,10 +3625,12 @@ void MainWindow::newSheet() {
 void MainWindow::updateUndo() {
   const cad::History& h = model_->history();
   bool marking = stageStack_ && stageStack_->currentWidget() == viewArea_ && viewer_->tool() != "select" && !markup_->isEmpty();
-  undoAct_->setEnabled(h.canUndo() || marking);
-  redoAct_->setEnabled(h.canRedo());
-  undoAct_->setText(marking ? "Undo the last mark" : h.canUndo() ? "Undo " + QString::fromStdString(h.nextUndo()->label) : "Undo");
-  redoAct_->setText(h.canRedo() ? "Redo " + QString::fromStdString(h.nextRedo()->label) : "Redo");
+  const bool inEdit = !editId_.isEmpty();
+  undoAct_->setEnabled(h.canUndo() || marking || (inEdit && !editUndo_.empty()));
+  redoAct_->setEnabled(h.canRedo() || (inEdit && !editRedo_.empty()));
+  undoAct_->setText(marking ? "Undo the last mark" : inEdit && !editUndo_.empty() ? "Undo in this edit"
+                    : h.canUndo() ? "Undo " + QString::fromStdString(h.nextUndo()->label) : "Undo");
+  redoAct_->setText(inEdit && !editRedo_.empty() ? "Redo in this edit" : h.canRedo() ? "Redo " + QString::fromStdString(h.nextRedo()->label) : "Redo");
 }
 
 // A "#3" link in the chat: select that feature in the tree and highlight it on the model.

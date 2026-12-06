@@ -139,8 +139,8 @@ EditFeaturePanel::EditFeaturePanel(QWidget* parent) : QWidget(parent) {
 }
 
 QString EditFeaturePanel::pickKind() const {
-  if (type_ == "fillet" || type_ == "chamfer") return "edge";
-  if (type_ == "shell") return "face";
+  if (type_ == "fillet" || type_ == "chamfer") return feature_.contains("faces") && !feature_["faces"].is_null() ? "face" : "edge";
+  if (type_ == "shell" || type_ == "draft") return "face";
   return {};
 }
 
@@ -369,14 +369,68 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
     }
     op();
   } else if (type_ == "fillet" || type_ == "chamfer") {
-    const QString key = type_ == "fillet" ? "r" : "d";
-    consumed_ << key << "edges";
-    addText(key, type_ == "fillet" ? "Radius" : "Distance", true);
+    const bool isFillet = type_ == "fillet";
+    const QString key = isFillet ? "r" : "d", key2 = isFillet ? "r2" : "d2";
+    consumed_ << key << key2 << "edges" << "faces";
+    auto has = [this](const QString& k) { return feature_.contains(k.toStdString()) && !feature_[k.toStdString()].is_null(); };
+    const QString mode = has("faces") ? "face" : has(key2) ? "variable" : "constant";
+    // SolidWorks types: constant size, variable size (or distance-distance), face fillet.
+    auto* kind = new QComboBox(form_);
+    kind->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    kind->addItem(isFillet ? "Constant size" : "Distance", "constant");
+    kind->addItem(isFillet ? "Variable size" : "Distance-distance", "variable");
+    kind->addItem(isFillet ? "Face fillet" : "Face chamfer", "face");
+    kind->setCurrentIndex(kind->findData(mode));
+    rows_->addRow(isFillet ? "Fillet type" : "Chamfer type", kind);
+    connect(kind, &QComboBox::activated, this, [this, kind, key, key2, has](int) {
+      if (refreshing_) return;
+      const QString next = kind->currentData().toString();
+      std::vector<json> ops;
+      auto set = [&](const QString& k, const json& v) {
+        if (v.is_null()) feature_.erase(k.toStdString());
+        else setAt(feature_, k, v);
+        ops.push_back({{"op", "set"}, {"id", id_.toStdString()}, {"path", k.toStdString()}, {"value", v}});
+      };
+      if (next == "variable" && !has(key2)) set(key2, valueAt(feature_, key).is_null() ? json(1) : valueAt(feature_, key));
+      if (next != "variable" && has(key2)) set(key2, json());
+      if (next == "face" && !has("faces")) { set("faces", json::array()); if (has("edges")) set("edges", json()); }
+      if (next != "face" && has("faces")) { set("faces", json()); if (!has("edges")) set("edges", json::array()); }
+      if (!ops.empty()) emit editOps(OpList(std::move(ops)), "Edit feature");
+    });
+    addText(key, isFillet ? (mode == "variable" ? "Start radius" : "Radius") : (mode == "variable" ? "Distance 1" : "Distance"), true);
     if (!feature_.contains(key.toStdString())) {
       edits_[key]->setText("1");
       originals_[key] = "1";
     }
-    addSelectionFields("edges", "Edges (click the model to add or remove)");
+    if (mode == "variable") addText(key2, isFillet ? "End radius" : "Distance 2", true);
+    if (mode == "face") addSelectionFields("faces", "Faces (every edge around them; click the model to add or remove)");
+    else addSelectionFields("edges", "Edges (click the model to add or remove)");
+  } else if (type_ == "rib") {
+    consumed_ << "sketch" << "thickness" << "flip";
+    addSketchFields("sketch", "Rib sketch (an open line)");
+    editSketch();
+    addText("thickness", "Thickness", true);
+    addCheck("flip", "Flip material side", feature_.value("flip", false));
+  } else if (type_ == "wrap") {
+    consumed_ << "sketch" << "face" << "depth" << "kind";
+    addSketchFields("sketch", "Profile");
+    editSketch();
+    addCombo("kind", "Type", {"emboss", "deboss"}, QString::fromStdString(feature_.value("kind", "emboss")));
+    addText("depth", "Depth", true);
+    auto* face = new QPushButton(feature_.contains("face") ? "Face set · use the selected cylinder instead" : "Use the cylinder face selected in the view", form_);
+    rows_->addRow("Face", face);
+    containers_["face"] = face;
+    connect(face, &QPushButton::clicked, this, [this]() { emit faceSelectorRequested("face"); });
+  } else if (type_ == "draft") {
+    consumed_ << "angle" << "faces" << "neutral" << "reverse";
+    addText("angle", "Draft angle (°)", true);
+    addCheck("reverse", "Reverse direction (flare out)", feature_.value("reverse", false));
+    auto* neutral = new QPushButton("Neutral plane: use the face selected in the view", form_);
+    neutral->setToolTip("The neutral face keeps its size; the faces lean away from it. Default: the bottom face.");
+    rows_->addRow("Neutral plane", neutral);
+    containers_["neutral"] = neutral;
+    connect(neutral, &QPushButton::clicked, this, [this]() { emit faceSelectorRequested("neutral"); });
+    addSelectionFields("faces", "Faces to draft (click the model to add or remove)");
   } else if (type_ == "sweep") {
     consumed_ << "sketch" << "path" << "op";
     addSketchFields("sketch", "Profile");

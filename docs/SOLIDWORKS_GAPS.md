@@ -5,19 +5,19 @@ test windows stay off-screen. Big items ship a working core first, noted under "
 Status: todo / doing / PR #n.
 
 ## Critical
-1. Automatic sketch relations while drawing (H / V / coincident) - PR sw-gaps-1-7
+1. Automatic sketch relations while drawing (H / V / coincident) - PR #76
 2. Fully-defined indicator (blue / black lines, "Under defined" in the status bar) - already there
-3. Convert Entities / Offset Entities from model edges - PR sw-gaps-1-7
-4. Tangent arc, sketch chamfer - PR sw-gaps-1-7
+3. Convert Entities / Offset Entities from model edges - PR #76
+4. Tangent arc, sketch chamfer - PR #76
 5. Smart Dimension: line-point, angle between lines, circle diameter by clicking it - already there
-6. Extrude end conditions: Up To Vertex / Surface / Next, Offset From Surface, Direction 2, draft while extruding, thin feature - PR sw-gaps-1-7 (Up To Next later)
-7. Sweep and Loft - PR sw-gaps-1-7 (guide curves, twist later)
-8. Fillet: variable radius, face fillet (all edges of a face), chamfer distance-distance - todo
-9. Draft feature - todo
-10. Rib, Wrap - todo
-11. Stable references: missing-reference warnings instead of silently moved picks - todo
-12. Undo / redo inside a feature edit (per field) - todo
-13. Rebuild-error icons in the tree + "What's wrong" list - todo
+6. Extrude end conditions: Up To Vertex / Surface / Next, Offset From Surface, Direction 2, draft while extruding, thin feature - PR #76 (Up To Next later)
+7. Sweep and Loft - PR #76 (guide curves, twist later)
+8. Fillet: variable radius, face fillet (all edges of a face), chamfer distance-distance - PR sw-gaps-8-13
+9. Draft feature - PR sw-gaps-8-13
+10. Rib, Wrap - PR sw-gaps-8-13 (wrap projects; true unrolled wrap later)
+11. Stable references: missing-reference warnings instead of silently moved picks - PR sw-gaps-8-13
+12. Undo / redo inside a feature edit (per field) - PR sw-gaps-8-13
+13. Rebuild-error icons in the tree + "What's wrong" list - PR sw-gaps-8-13
 
 ## Big quality gaps
 14. Triad / drag handles (section plane, bodies) - todo

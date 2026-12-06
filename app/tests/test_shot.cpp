@@ -703,6 +703,37 @@ int main(int argc, char** argv) {
       QJsonObject lf = commandRun("loft", sl, "select=base,top;loft;accept");
       check(hasFeature(lf, "Loft1") && std::abs(lf["volume"].toDouble() - 840) < 1e-3, "command loft: a 12 mm square up to a 6 mm square (840 mm³)");
     }
+    {  // Fillet / chamfer types, Draft, Rib, Wrap, undo inside an edit
+      const QString bracket = examples.filePath("bracket.cad.json");
+      const double constant = commandRun("fillet-const", bracket, "fillet;pick=edge:0;accept")["volume"].toDouble();
+      check(commandRun("fillet-var", bracket, "fillet;pick=edge:0;set=r2:3;accept")["volume"].toDouble() < constant - 1,
+            "fillet: variable size (1 -> 3) removes more than constant 1");
+      QJsonObject face = commandRun("fillet-face", bracket, R"(fillet;set=faces:{"normal":"+z","feature":"base"};accept)");
+      check(hasFeature(face, "Fillet1") && face["volume"].toDouble() < commandRun("plain", bracket, "")["volume"].toDouble(),
+            "fillet: face fillet rounds the edges around a face");
+      const double one = commandRun("chamfer-d", bracket, "chamfer;pick=edge:0;set=d:0.5;accept")["volume"].toDouble();
+      check(commandRun("chamfer-dd", bracket, "chamfer;pick=edge:0;set=d:0.5;set=d2:0.8;accept")["volume"].toDouble() < one - 1e-3,
+            "chamfer: distance-distance 0.5 x 0.8 removes more than 0.5 x 0.5");
+      const QString rw = QDir(examples.filePath("../../app/tests")).absoluteFilePath("rib_wrap.cad.json");
+      const double before = commandRun("rw-plain", rw, "")["volume"].toDouble();
+      QJsonObject rib = commandRun("rib", rw, "select=rs;rib;accept");
+      check(hasFeature(rib, "Rib1") && std::abs(rib["volume"].toDouble() - before - 588) < 15, "command rib: a 2 mm gusset fills the corner (around the post)");
+      QJsonObject wrap = commandRun("wrap", rw, "select=lbl;wrap;accept");
+      check(hasFeature(wrap, "Wrap1") && std::abs(wrap["volume"].toDouble() - before - 9) < 0.5, "command wrap: a 3 x 3 square raised 1 mm on the post");
+      QJsonObject draft = commandRun("draft", rw, R"(draft;set=faces:[{"normal":"+x","feature":"base"}];accept)");
+      check(hasFeature(draft, "Draft1") && draft["volume"].toDouble() < before - 1, "command draft: the base's end face leans in");
+      const double r2 = commandRun("edit-r2", bracket, "fillet;pick=edge:0;set=r:2")["volume"].toDouble();
+      const double r3 = commandRun("edit-r3", bracket, "fillet;pick=edge:0;set=r:3")["volume"].toDouble();
+      QJsonObject undo = commandRun("edit-undo", bracket, "fillet;pick=edge:0;set=r:2;set=r:3;undo");
+      check(undo["editing"].toString() == "fillet1" && std::abs(undo["volume"].toDouble() - r2) < 1e-6, "Ctrl+Z inside an edit steps back one change and keeps the edit open");
+      QJsonObject redo = commandRun("edit-redo", bracket, "fillet;pick=edge:0;set=r:2;set=r:3;undo;redo");
+      check(redo["editing"].toString() == "fillet1" && std::abs(redo["volume"].toDouble() - r3) < 1e-6, "Ctrl+Y inside an edit steps forward again");
+      QJsonObject wrong = commandRun("whats-wrong", bracket, "chamfer;pick=edge:0;set=d:5;accept");
+      const QJsonArray items = wrong["whatsWrong"].toArray();
+      check(items.size() == 1 && items[0].toObject()["feature"].toString() == "chamfer1" && !items[0].toObject()["fix"].toString().isEmpty() &&
+                wrong["whatsWrongButton"].toString().contains("1 error"),
+            "What's Wrong lists the failed chamfer with its fix, and the status bar button shows 1 error");
+    }
     QJsonObject dropped = commandRun("extrude-cancel", folders, "select=lid_sketch;extrude-cut;cancel");
     check(dropped["editing"].toString().isEmpty() && !hasFeature(dropped, "Cut-Extrude1"),
           "command extruded cut: Cancel removes the new feature");

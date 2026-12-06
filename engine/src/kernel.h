@@ -149,6 +149,15 @@ public:
   virtual OpResult boolean(const Shape& body, const Shape& tool, Bool op) = 0;
   virtual OpResult fillet(const Shape& body, const std::vector<int>& edges, double radius) = 0;
   virtual OpResult chamfer(const Shape& body, const std::vector<int>& edges, double distance) = 0;
+  // Draft: the faces lean angleDeg away from the pull direction, keeping their size on the neutral plane.
+  virtual OpResult draft(const Shape& body, const std::vector<int>& faces, Vec3 pull, Vec3 neutralPoint, double angleDeg) {
+    (void)body; (void)faces; (void)pull; (void)neutralPoint; (void)angleDeg;
+    throw KernelError("this kernel cannot draft");
+  }
+  // Variable radius: r1 at each edge's start, r2 at its end.
+  virtual OpResult filletVariable(const Shape& body, const std::vector<int>& edges, double r1, double r2) { (void)r2; return fillet(body, edges, r1); }
+  // Distance-distance chamfer: d1 on the edge's first face, d2 on the other.
+  virtual OpResult chamferTwo(const Shape& body, const std::vector<int>& edges, double d1, double d2) { (void)d2; return chamfer(body, edges, d1); }
   virtual OpResult shell(const Shape& body, const std::vector<int>& openFaces, double thickness) = 0;
 
   virtual const std::vector<FaceInfo>& faces(const Shape& s) = 0;

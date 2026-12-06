@@ -538,16 +538,163 @@ std::string filletOrChamfer(Kernel& k, const Feature& f, const Params& p, State&
   std::vector<std::string> warnings;
   std::vector<int> edges;
   try {
-    edges = selectEdges(k, st, need(f.data, "edges", noun), p, &warnings);
+    if (f.data.contains("edges") && !f.data["edges"].is_null()) edges = selectEdges(k, st, f.data["edges"], p, &warnings);
   } catch (FeatureError& e) {
     if (e.fix.is_object() && e.fix.contains("value")) e.fix["path"] = "edges";
     throw;
   }
+  // Face fillet / chamfer: every edge around the picked faces, as SolidWorks does for a face.
+  if (f.data.contains("faces") && !f.data["faces"].is_null()) {
+    const std::vector<int> faces = selectFaces(k, st, f.data["faces"], p, &warnings);
+    const std::vector<EdgeInfo>& all = k.edges(st.body);
+    for (int i = 0; i < int(all.size()); ++i) {
+      if (all[size_t(i)].seam) continue;
+      for (int face : all[size_t(i)].faces)
+        if (std::find(faces.begin(), faces.end(), face) != faces.end() && std::find(edges.begin(), edges.end(), i) == edges.end()) {
+          edges.push_back(i);
+          break;
+        }
+    }
+  }
+  if (edges.empty()) throw FeatureError(std::string(noun) + " needs \"edges\" or \"faces\"");
   double v = num(f.data, letter, p, noun);
   if (v <= 0) throw FeatureError(std::string(noun) + " " + letter + " must be > 0");
+  // r2: variable radius (r at each edge's start, r2 at its end); d2: distance-distance chamfer.
+  const char* second = isFillet ? "r2" : "d2";
+  const bool hasSecond = f.data.contains(second) && !f.data[second].is_null();
+  const double v2 = hasSecond ? num(f.data, second, p, noun) : 0;
+  if (hasSecond && v2 <= 0) throw FeatureError(std::string(noun) + " " + second + " must be > 0");
   OpResult r = withBisect(k, v, noun, letter, edges.size(), [&](double x) {
-    return isFillet ? k.fillet(st.body, edges, x) : k.chamfer(st.body, edges, x);
+    const double y = v2 > 0 ? v2 * x / v : 0;  // shrink both together when the first is too big
+    if (isFillet) return y > 0 ? k.filletVariable(st.body, edges, x, y) : k.fillet(st.body, edges, x);
+    return y > 0 ? k.chamferTwo(st.body, edges, x, y) : k.chamfer(st.body, edges, x);
   });
+  adopt(st, r, f.id);
+  return selectorWarnings(warnings);
+}
+
+// {"type": "rib", "sketch": a sketch with an open line or chain, "thickness", "flip"}: a wall t thick,
+// centered on the sketch plane, filling from the line toward the body until it meets it (core:
+// the fill is clipped to the body's bounding box, which is right for gussets in a corner).
+std::string rib(Kernel& k, const Feature& f, const Params& p, State& st) {
+  if (!st.body) throw FeatureError("rib needs a body before it");
+  const auto found = st.sketches.find(str(f.data, "sketch", ""));
+  if (found == st.sketches.end()) throw FeatureError("rib needs \"sketch\": the id of a sketch drawn before it");
+  const SketchData& sk = *found->second;
+  if (sk.paths.empty()) throw FeatureError("the rib sketch needs an open line or chain of lines");
+  const double t = num(f.data, "thickness", p, "rib");
+  if (t <= 0) throw FeatureError("rib thickness must be > 0");
+  const Frame& fr = sk.profile.frame;
+  std::vector<Vec2> pts;
+  for (const Segment& s : sk.paths.front().segments) {
+    if (pts.empty()) pts.push_back(s.a);
+    if (s.kind == Segment::Kind::Arc) pts.push_back(s.mid);
+    pts.push_back(s.b);
+  }
+  const Vec2 a = pts.front(), b = pts.back();
+  const double len = std::hypot(b.x - a.x, b.y - a.y);
+  if (len < 1e-9) throw FeatureError("the rib line has no length");
+  const Vec2 d{(b.x - a.x) / len, (b.y - a.y) / len};
+  const auto box = k.bounds(st.body);
+  const Vec3 mid{(box[0].x + box[1].x) / 2, (box[0].y + box[1].y) / 2, (box[0].z + box[1].z) / 2};
+  const Vec3 span{box[1].x - box[0].x, box[1].y - box[0].y, box[1].z - box[0].z};
+  const double L = 2 * std::sqrt(span.x * span.x + span.y * span.y + span.z * span.z) + 10;
+  (void)mid;
+  // The rib fills toward the body on the side that closes off (adds less); "flip" takes the other.
+  auto fill = [&](double side) {
+  const Vec2 n{-d.y * side, d.x * side};
+  std::vector<Vec2> poly{{a.x - d.x * L, a.y - d.y * L}};
+  poly.insert(poly.end(), pts.begin(), pts.end());
+  poly.push_back({b.x + d.x * L, b.y + d.y * L});
+  poly.push_back({b.x + d.x * L + n.x * L, b.y + d.y * L + n.y * L});
+  poly.push_back({a.x - d.x * L + n.x * L, a.y - d.y * L + n.y * L});
+  Loop loop;
+  for (size_t i = 0; i < poly.size(); ++i) loop.segments.push_back({Segment::Kind::Line, poly[i], poly[(i + 1) % poly.size()], {}});
+  Profile prof{fr, {loop}};
+  prof.frame.origin = fr.origin + fr.normal * (-t / 2);
+  const Shape slab = k.prism(k.region(prof), fr.normal * t);
+  // Clip to the bounding box: slab minus (slab minus box).
+  Profile rect;
+  rect.frame.origin = {0, 0, box[0].z - 1e-6};
+  Loop r;
+  const Vec2 q[4] = {{box[0].x, box[0].y}, {box[1].x, box[0].y}, {box[1].x, box[1].y}, {box[0].x, box[1].y}};
+  for (int i = 0; i < 4; ++i) r.segments.push_back({Segment::Kind::Line, q[i], q[(i + 1) % 4], {}});
+  rect.loops.push_back(r);
+  const Shape boxShape = k.prism(k.region(rect), Vec3{0, 0, span.z + 2e-6});
+  const Shape outside = k.boolean(slab, boxShape, Kernel::Bool::Cut).shape;
+  return k.solidCount(outside) ? k.boolean(slab, outside, Kernel::Bool::Cut).shape : slab;
+  };
+  const double base = k.volume(st.body);
+  auto added = [&](const Shape& tool) { return k.volume(k.boolean(st.body, tool, Kernel::Bool::Fuse).shape) - base; };
+  const Shape left = fill(1), right = fill(-1);
+  const bool leftSmaller = added(left) <= added(right);
+  const Shape tool = leftSmaller != f.data.value("flip", false) ? left : right;
+  return applyOp(k, st, tool, "add", f.id);
+}
+
+// {"type": "wrap", "sketch": closed profile on a plane parallel to the axis, "face": a cylinder face,
+//  "depth", "kind": "emboss" | "deboss"}. Core: the profile is projected onto the near side of the
+// cylinder (a true unrolled wrap is later), raised or sunk depth mm.
+std::string wrap(Kernel& k, const Feature& f, const Params& p, State& st) {
+  if (!st.body) throw FeatureError("wrap needs a body before it");
+  const SketchData& sk = sketchOf(f.data, st, "wrap");
+  std::vector<std::string> warnings;
+  const std::vector<int> faces = selectFaces(k, st, need(f.data, "face", "wrap"), p, &warnings);
+  if (faces.empty()) throw FeatureError("wrap needs a cylinder face");
+  const FaceInfo& cyl = k.faces(st.body).at(size_t(faces.front()));
+  if (cyl.kind != SurfaceKind::Cylinder) throw FeatureError("the wrap face must be a cylinder");
+  const double depth = num(f.data, "depth", p, "wrap");
+  if (depth <= 0) throw FeatureError("wrap depth must be > 0");
+  const bool emboss = str(f.data, "kind", "emboss") != "deboss";
+  const Frame& fr = sk.profile.frame;
+  const double al = std::sqrt(dot(cyl.axis, cyl.axis));
+  const Vec3 axis = cyl.axis * (1 / al);
+  const Vec3 v = fr.origin - cyl.center;
+  const Vec3 perp = v - axis * dot(v, axis);
+  const double dist = std::sqrt(dot(perp, perp));
+  if (dist < 1e-9) throw FeatureError("the wrap sketch plane must be off the cylinder's axis (tangent to it, say)");
+  const Vec3 dir = perp * (-1 / dist);  // toward the axis
+  if (std::abs(dot(fr.normal, dir)) < 0.99) throw FeatureError("the wrap sketch plane must be parallel to the cylinder's axis");
+  const double R = cyl.radius, reach = R + depth + 1;
+  const Shape start = k.translate(sk.region, dir * (dist - reach));
+  const Shape prism = k.prism(start, dir * reach);
+  const auto box = k.bounds(st.body);
+  const Vec3 span = box[1] - box[0];
+  const double L = 2 * std::sqrt(dot(span, span)) + 10;
+  auto band = [&](double r) { return k.cylinder(cyl.center - axis * L, axis, r, 2 * L); };
+  auto inside = [&](const Shape& a, const Shape& b) {  // a within b: a minus (a minus b)
+    const Shape out = k.boolean(a, b, Kernel::Bool::Cut).shape;
+    return k.solidCount(out) ? k.boolean(a, out, Kernel::Bool::Cut).shape : a;
+  };
+  const Shape outer = inside(prism, band(emboss ? R + depth : R));
+  const Shape tool = k.boolean(outer, band(emboss ? R : R - depth), Kernel::Bool::Cut).shape;
+  const std::string w = applyOp(k, st, tool, emboss ? "add" : "cut", f.id);
+  return w.empty() ? selectorWarnings(warnings) : w;
+}
+
+// {"type": "draft", "faces": faces to lean, "neutral": the face that keeps its size (its normal is the
+//  pull direction), "angle": degrees}
+std::string draft(Kernel& k, const Feature& f, const Params& p, State& st) {
+  if (!st.body) throw FeatureError("draft needs a body before it");
+  std::vector<std::string> warnings;
+  std::vector<int> faces = selectFaces(k, st, need(f.data, "faces", "draft"), p, &warnings);
+  const std::vector<int> neutral = selectFaces(k, st, need(f.data, "neutral", "draft"), p, &warnings);
+  if (neutral.empty()) throw FeatureError("draft needs a neutral face");
+  faces.erase(std::remove(faces.begin(), faces.end(), neutral.front()), faces.end());  // picked as both
+  if (faces.empty()) throw FeatureError("draft needs faces to draft: pick the side faces");
+  const FaceInfo& n = k.faces(st.body).at(size_t(neutral.front()));
+  if (n.kind != SurfaceKind::Plane) throw FeatureError("the draft's neutral face must be flat");
+  const double angle = num(f.data, "angle", p, "draft");
+  if (std::abs(angle) >= 89) throw FeatureError("draft angle must be under 89 degrees");
+  OpResult r;
+  try {
+    // Pull away from the neutral face into the part, so the part tapers; "reverse" flares it.
+    const double s = f.data.value("reverse", false) ? 1 : -1;
+    r = k.draft(st.body, faces, Vec3{n.normal.x * s, n.normal.y * s, n.normal.z * s}, n.centroid, angle);
+  } catch (const KernelError& e) {
+    throw FeatureError(std::string("draft failed (") + e.what() + ")", "pick side faces that meet the neutral face, or use a smaller angle");
+  }
+  requireValid(k, r.shape, "the draft");
   adopt(st, r, f.id);
   return selectorWarnings(warnings);
 }
@@ -992,6 +1139,9 @@ std::string runFeature(Kernel& k, const Feature& f, const Params& p, State& st) 
   if (f.type == "extrude") return extrude(k, f, p, st);
   if (f.type == "revolve") return revolve(k, f, p, st);
   if (f.type == "sweep") return sweep(k, f, p, st);
+  if (f.type == "draft") return draft(k, f, p, st);
+  if (f.type == "rib") return rib(k, f, p, st);
+  if (f.type == "wrap") return wrap(k, f, p, st);
   if (f.type == "loft") return loft(k, f, p, st);
   if (f.type == "fillet") {
     if (!st.body) throw FeatureError("there is no body to fillet yet");

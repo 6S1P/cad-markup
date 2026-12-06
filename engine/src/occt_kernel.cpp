@@ -789,6 +789,56 @@ public:
     });
   }
 
+  OpResult draft(const Shape& body, const std::vector<int>& faces, Vec3 pull, Vec3 neutralPoint, double angleDeg) override {
+    std::lock_guard<std::mutex> lock(blendMutex());
+    return guarded("draft", [&] {
+      const ShapeData& in = data(body);
+      in.index();
+      const gp_Dir dir(V(pull));
+      const gp_Pln neutral(P(neutralPoint), dir);
+      BRepOffsetAPI_DraftAngle mk(in.shape);
+      for (int f : faces) {
+        if (f < 0 || f >= in.faceMap.Extent()) throw KernelError("face index out of range");
+        mk.Add(TopoDS::Face(in.faceMap(f + 1)), dir, angleDeg * M_PI / 180, neutral);
+        if (!mk.AddDone()) throw KernelError("draft: a face cannot lean that far (or is parallel to the neutral plane)");
+      }
+      mk.Build();
+      if (!mk.IsDone()) throw KernelError("draft failed");
+      return finish(in, mk, false);
+    });
+  }
+
+  OpResult filletVariable(const Shape& body, const std::vector<int>& edges, double r1, double r2) override {
+    std::lock_guard<std::mutex> lock(blendMutex());
+    return guarded("variable fillet", [&] {
+      const ShapeData& in = data(body);
+      in.index();
+      BRepFilletAPI_MakeFillet mk(in.shape);
+      for (int e : edges) mk.Add(r1, r2, TopoDS::Edge(edgeAt(in, e)));
+      mk.Build();
+      if (!mk.IsDone()) throw KernelError("variable fillet failed");
+      return finish(in, mk, false);
+    });
+  }
+
+  OpResult chamferTwo(const Shape& body, const std::vector<int>& edges, double d1, double d2) override {
+    std::lock_guard<std::mutex> lock(blendMutex());
+    return guarded("chamfer", [&] {
+      const ShapeData& in = data(body);
+      in.index();
+      BRepFilletAPI_MakeChamfer mk(in.shape);
+      for (int e : edges) {
+        const TopoDS_Edge edge = TopoDS::Edge(edgeAt(in, e));
+        const TopTools_ListOfShape& faces = in.edgeFaces.FindFromKey(edge);
+        if (faces.IsEmpty()) throw KernelError("chamfer: an edge with no face");
+        mk.Add(d1, d2, edge, TopoDS::Face(faces.First()));
+      }
+      mk.Build();
+      if (!mk.IsDone()) throw KernelError("chamfer failed");
+      return finish(in, mk, false);
+    });
+  }
+
   OpResult shell(const Shape& body, const std::vector<int>& openFaces, double thickness) override {
     std::lock_guard<std::mutex> lock(blendMutex());
     return guarded("shell", [&] {

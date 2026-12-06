@@ -113,6 +113,10 @@ private:
   class QCheckBox* secFlip_ = nullptr;
   int secFace_ = -1;
   void showLint();
+  // What's Wrong (SolidWorks): every rebuild error and warning, with how to fix it.
+  cad::json whatsWrongItems() const;
+  void showWhatsWrong();
+  QPushButton* whatsWrong_ = nullptr;
   void runFlexTest();
   QWidget* buildLeftPanel();
   QWidget* buildStage();
@@ -231,6 +235,11 @@ private:
   bool updating_ = false;         // quitting for an update: no save prompt, keep the autosave
 
   QString editId_, editGroup_, editToolBefore_;
+  // Undo / redo inside the open edit (SolidWorks: Ctrl+Z steps back one change in the PropertyManager).
+  std::vector<cad::json> editUndo_, editRedo_;
+  bool editUndoing_ = false;
+  cad::json featureJson(const QString& id) const;
+  bool editStep(bool redo);
   QString editMode_ = "feature";
   cad::json editDocBefore_;
   QByteArray editLeftState_;

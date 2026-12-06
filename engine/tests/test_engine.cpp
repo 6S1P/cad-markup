@@ -889,3 +889,73 @@ TEST_CASE("sweep and loft") {
     {"id": "lf", "type": "loft", "sketches": ["a", "b"]}])"));
   CHECK(kernel().volume(l.body) == doctest::Approx(10.0 / 3 * (100 + 36 + 60)).epsilon(1e-3));
 }
+
+TEST_CASE("fillet: variable radius and face fillet; chamfer: distance-distance") {
+  Engine e(kernel());
+  auto boxWith = [&](const std::string& f) { return build(e, doc(std::string("[") + kBox + ",\n" + f + "]", kBoxParams)); };
+  // Distance-distance: 1 x 2 off each of the four 10 mm vertical edges.
+  CHECK(kernel().volume(boxWith(R"({"id": "c", "type": "chamfer", "edges": {"parallel": "z"}, "d": 1, "d2": 2})").body) ==
+        doctest::Approx(12000 - 4 * 10 * 1.0 * 2 / 2));
+  // Variable: r 1 -> 2 along the vertical edges, so between a plain r 1 and a plain r 2.
+  const double v1 = kernel().volume(boxWith(R"({"id": "f", "type": "fillet", "edges": {"parallel": "z"}, "r": 1})").body);
+  const double v2 = kernel().volume(boxWith(R"({"id": "f", "type": "fillet", "edges": {"parallel": "z"}, "r": 2})").body);
+  const double vv = kernel().volume(boxWith(R"({"id": "f", "type": "fillet", "edges": {"parallel": "z"}, "r": 1, "r2": 2})").body);
+  CHECK(vv < v1 - 1);
+  CHECK(vv > v2 + 1);
+  // Face fillet: every edge around the top face (140 mm of edge, r 1).
+  auto top = boxWith(R"({"id": "f", "type": "fillet", "faces": {"normal": "+z"}, "r": 1})");
+  CHECK(kernel().volume(top.body) == doctest::Approx(12000 - 140 * (1 - kPi / 4)).epsilon(1e-4));
+}
+
+TEST_CASE("draft: side faces lean, the neutral face keeps its size") {
+  Engine e(kernel());
+  // A 10 x 10 x 10 block; its four sides drafted 5 degrees from the bottom face: a frustum.
+  auto r = build(e, doc(R"([{"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+    {"id": "b", "type": "extrude", "sketch": "s1", "depth": 10},
+    {"id": "d", "type": "draft", "faces": [{"normal": "+x"}, {"normal": "-x"}, {"normal": "+y"}, {"normal": "-y"}], "neutral": {"normal": "-z"}, "angle": 5}])"));
+  const double top = 10 - 2 * 10 * std::tan(5 * kPi / 180);
+  CHECK(kernel().volume(r.body) == doctest::Approx(10.0 / 3 * (100 + top * top + 10 * top)).epsilon(1e-3));
+}
+
+TEST_CASE("rib: a gusset in the corner of an L") {
+  Engine e(kernel());
+  // Base 40 x 20 x 5 and a wall 5 x 20 x 40 at x = 0..5; a rib line on the mid plane (XZ) from the
+  // wall at z = 30 to the base at x = 35 fills the triangle (5,5)-(5,30)-(35,5), 4 mm thick.
+  const std::string L = R"([{"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "corner": [0, -10], "width": 40, "height": 20}]},
+    {"id": "base", "type": "extrude", "sketch": "s1", "depth": 5},
+    {"id": "s2", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "corner": [0, -10], "width": 5, "height": 20}]},
+    {"id": "wall", "type": "extrude", "sketch": "s2", "depth": 40})";
+  const double before = kernel().volume(build(e, doc(L + "]")).body);
+  auto r = build(e, doc(L + R"(,
+    {"id": "rs", "type": "sketch", "plane": "XZ", "entities": [{"type": "line", "a": [5, 30], "b": [35, 5]}]},
+    {"id": "rib", "type": "rib", "sketch": "rs", "thickness": 4}])"));
+  CHECK(kernel().volume(r.body) - before == doctest::Approx(0.5 * 25 * 30 * 4).epsilon(1e-6));
+}
+
+TEST_CASE("wrap: emboss and deboss a sketch on a cylinder") {
+  Engine e(kernel());
+  // A cylinder r 10 along z, 30 tall; a 4 x 4 square on the plane x = 10 (tangent), raised / sunk 1 mm.
+  const std::string c = R"([{"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "circle", "center": [0, 0], "r": 10}]},
+    {"id": "body", "type": "extrude", "sketch": "s1", "depth": 30},
+    {"id": "s2", "type": "sketch", "plane": "YZ", "offset": 10, "entities": [{"type": "rectangle", "center": [0, 15], "width": 4, "height": 4}]},
+    {"id": "w", "type": "wrap", "sketch": "s2", "face": {"type": "cylinder"}, "depth": 1, "kind": ")";
+  const double base = kPi * 100 * 30;
+  const double up = kernel().volume(build(e, doc(c + R"(emboss"}])")).body) - base;
+  const double down = base - kernel().volume(build(e, doc(c + R"(deboss"}])")).body);
+  // About the square's area times the depth (the face is curved, so a little off).
+  CHECK(up == doctest::Approx(16).epsilon(0.05));
+  CHECK(down == doctest::Approx(16).epsilon(0.05));
+}
+
+TEST_CASE("missing references: a pick whose face is gone says so") {
+  Engine e(kernel());
+  const std::string d = std::string("[") + kBox + R"(,
+    {"id": "s2", "type": "sketch", "plane": "XY", "offset": 10, "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+    {"id": "boss", "type": "extrude", "sketch": "s2", "depth": 5, "op": "cut"},
+    {"id": "f", "type": "fillet", "edges": {"near": [[-5, 0, 30]]}, "r": 1},
+    {"id": "g", "type": "fillet", "edges": {"feature": "s2"}, "r": 1}])";
+  auto r = build(e, doc(d, kBoxParams), false);
+  INFO(report(r));
+  CHECK(r.features.at(4).message.find("mm away") != std::string::npos);  // moved: nearest is far
+  CHECK(r.features.at(5).message.find("missing reference") != std::string::npos);  // a feature with no faces
+}
