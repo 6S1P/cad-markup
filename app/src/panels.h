@@ -57,9 +57,19 @@ signals:
 protected:
   void dropEvent(QDropEvent* e) override;
   void contextMenuEvent(QContextMenuEvent* e) override;
+  // The rollback bar (SolidWorks): drag it up to roll the model back, down to roll forward.
+  void mousePressEvent(QMouseEvent* e) override;
+  void mouseMoveEvent(QMouseEvent* e) override;
+  void mouseReleaseEvent(QMouseEvent* e) override;
+
+public:
+  // Drops the rollback bar under the row at viewport y (as the mouse would).
+  void dropRollbackBarAt(int y);
+  int rowCenterY(const QString& featureId) const;  // viewport y of a feature row (-1 = none)
 
 private:
   bool refreshing_ = false;
+  bool barDrag_ = false;
   void applyCollapse();
   void toggleCollapsed(const QString& key);
   QSet<QString> collapsed_;  // part / folder rows that are closed (kept across refreshes)

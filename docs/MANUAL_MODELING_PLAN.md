@@ -56,3 +56,4 @@ App tests: windows are invisible in `--shot` runs (PR #65); never run them on sc
 - M3 core features -> m3-features (base m2-sketch): end conditions Blind / Through All / Mid-Plane + Reverse, revolve about a sketch centerline. Not yet: yellow preview body, depth drag arrow.
 - M4 reference geometry -> m4-refgeometry (base m3-features): plane and axis features, shown in the view, usable as sketch / mirror planes and pattern axes. Not yet: Hole Wizard counterbore, edit dimensions in the 3D view, rollback bar drag.
 - M4 Hole Wizard counterbore -> m4-counterbore (base m4-refgeometry).
+- M4 rollback bar drag -> m4-rollback-bar (base m4-counterbore).

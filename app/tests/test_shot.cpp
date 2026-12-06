@@ -683,6 +683,13 @@ int main(int argc, char** argv) {
               refStatus["axis1"].toString() == "ok" && std::abs(ref["volume"].toDouble() - plain["volume"].toDouble() - M_PI * 25 * 10) < 1,
           "reference geometry: a sketch on an offset plane extrudes");
     check(ref["refGeometry"].toInt() == 2, "reference geometry: the plane and the axis are shown");
+    // Rollback bar (M4): dragged below Base plate the later features are rolled back; dragged to the end they return.
+    QJsonObject rolled = commandRun("rollbar", bracket, "rollbar=base");
+    check(rolled["rollback"].toString() == "base" && rolled["volume"].toDouble() < plain["volume"].toDouble(),
+          "rollback bar: dragged up, the model rolls back");
+    QJsonObject back = commandRun("rollbar-end", bracket, "rollbar=base;rollbar=end");
+    check(back["rollback"].isNull() && std::abs(back["volume"].toDouble() - plain["volume"].toDouble()) < 1e-6,
+          "rollback bar: dragged to the end, every feature is back");
   }
   // Folder suppression includes nested folders and forms one undo step.
   for (const QString& action : {QString("suppressed"), QString("restored")}) {

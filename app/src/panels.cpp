@@ -1,5 +1,7 @@
 #include "panels.h"
 
+#include <QMouseEvent>
+
 #include <set>
 
 #include "model.h"
@@ -108,15 +110,17 @@ public:
     QRectF r = QRectF(opt.rect).adjusted(6, 1, -6, -1);
     const QString kind = idx.data(KindRole).toString();
     if (kind == "rollback") {
-      p->setPen(QPen(t.accent, 1.5, Qt::DashLine));
+      const bool atEnd = idx.data(TypeRole).toString() == "end";  // nothing rolled back: a quiet bar
+      const QColor color = atEnd ? t.muted : t.accent;
+      p->setPen(QPen(color, atEnd ? 1.0 : 1.5, atEnd ? Qt::SolidLine : Qt::DashLine));
       p->drawLine(QPointF(r.left() + 4, r.center().y()), QPointF(r.right() - 4, r.center().y()));
       QFont f = opt.font;
       f.setPointSizeF(f.pointSizeF() - 1);
       p->setFont(f);
-      QString label = "  rolled back here  ";
+      QString label = atEnd ? "  rollback bar  " : "  rolled back here  ";
       QRectF lr(r.center().x() - QFontMetricsF(f).horizontalAdvance(label) / 2, r.top(), QFontMetricsF(f).horizontalAdvance(label), r.height());
       p->fillRect(lr, t.panel);
-      p->setPen(t.accent);
+      p->setPen(color);
       p->drawText(lr, Qt::AlignCenter, label);
       p->restore();
       return;
@@ -511,9 +515,16 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
       auto* bar = new QTreeWidgetItem(this);
       bar->setData(0, KindRole, "rollback");
       bar->setData(0, AncestorsRole, ancestors);
-      bar->setToolTip(0, "Features below the line are rolled back. Right-click a feature → Roll to end.");
+      bar->setToolTip(0, "Features below the line are rolled back. Drag the bar down (or right-click a feature → Roll to end) to bring them back.");
       bar->setFlags(Qt::ItemIsEnabled);
     }
+  }
+  if (rollbackAt < 0 && !features.empty()) {  // the bar at the end, ready to drag up
+    auto* bar = new QTreeWidgetItem(this);
+    bar->setData(0, KindRole, "rollback");
+    bar->setData(0, TypeRole, "end");
+    bar->setToolTip(0, "Rollback bar: drag it up to see the model as it was before the features below it.");
+    bar->setFlags(Qt::ItemIsEnabled);
   }
   number = int(features.size());
   int meshNo = 0;
@@ -664,6 +675,64 @@ QStringList FeatureTree::selectedIds() const {
     if (!id.isEmpty() && it->data(0, KindRole).toString() == "feature") out << id;
   }
   return out;
+}
+
+void FeatureTree::mousePressEvent(QMouseEvent* e) {
+  QTreeWidgetItem* it = itemAt(e->position().toPoint());
+  if (e->button() == Qt::LeftButton && it && it->data(0, KindRole).toString() == "rollback") {
+    barDrag_ = true;
+    viewport()->setCursor(Qt::SizeVerCursor);
+    e->accept();
+    return;
+  }
+  QTreeWidget::mousePressEvent(e);
+}
+
+void FeatureTree::mouseMoveEvent(QMouseEvent* e) {
+  if (barDrag_) {
+    if (QTreeWidgetItem* it = itemAt(e->position().toPoint())) setCurrentItem(it, 0, QItemSelectionModel::NoUpdate);
+    e->accept();
+    return;
+  }
+  QTreeWidget::mouseMoveEvent(e);
+}
+
+void FeatureTree::mouseReleaseEvent(QMouseEvent* e) {
+  if (barDrag_) {
+    barDrag_ = false;
+    viewport()->unsetCursor();
+    dropRollbackBarAt(e->position().toPoint().y());
+    e->accept();
+    return;
+  }
+  QTreeWidget::mouseReleaseEvent(e);
+}
+
+int FeatureTree::rowCenterY(const QString& featureId) const {
+  for (int i = 0; i < topLevelItemCount(); ++i) {
+    QTreeWidgetItem* it = topLevelItem(i);
+    if (it->data(0, KindRole).toString() == "feature" && it->data(0, Qt::UserRole).toString() == featureId)
+      return visualItemRect(it).center().y();
+  }
+  return -1;
+}
+
+void FeatureTree::dropRollbackBarAt(int y) {
+  // The bar goes below the last feature row at or above y; below every feature = roll to end.
+  QString after;
+  bool belowAll = true;
+  for (int i = 0; i < topLevelItemCount(); ++i) {
+    QTreeWidgetItem* it = topLevelItem(i);
+    if (it->isHidden() || it->data(0, KindRole).toString() != "feature") continue;
+    const QRect r = visualItemRect(it);
+    if (r.center().y() <= y) after = it->data(0, Qt::UserRole).toString();
+    else belowAll = false;
+  }
+  if (belowAll || after.isEmpty()) {
+    if (lastDoc_.value("rollback", json()).is_string()) emit editOps({{{"op", "rollback"}, {"id", nullptr}}}, "Roll to end");
+    return;
+  }
+  if (lastDoc_.value("rollback", "") != after.toStdString()) emit editOps({{{"op", "rollback"}, {"id", after.toStdString()}}}, "Rollback");
 }
 
 void FeatureTree::dropEvent(QDropEvent* e) {
