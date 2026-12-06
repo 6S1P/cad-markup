@@ -135,6 +135,8 @@ cadTool('cad_edit', 'Edit the CAD model', 'Change the model with document operat
   { ops: z.array(z.record(z.string(), z.any())).min(1), summary: z.string().optional().describe('Short label for the undo history') }, 15 * 60_000);
 cadTool('cad_select', 'Test a selector', 'List the faces or edges a selector matches on the current model (with their bounding box in mm) and highlight them in the app. {component: "J1"} picks an imported component (a KiCad footprint) by reference.',
   { selector: z.any().describe('selector object or array of them'), kind: z.enum(['faces', 'edges']) });
+cadTool('cad_flex', 'Flex test', 'Push parameters to their ends, rebuild each case, and report what breaks (failing features, parts that start to overlap). Run it after building or changing an assembly. ranges: {name: [low, high]}; default: every plain-number parameter at -20 % and +20 %.',
+  { ranges: z.record(z.string(), z.array(z.number()).length(2)).optional() }, 15 * 60_000);
 cadTool('cad_view', 'See the 3D view', 'An image of the 3D view (what the user sees, or a standard view).',
   { view: z.enum(['iso', 'front', 'back', 'left', 'right', 'top', 'bottom']).optional(), width: z.number().int().optional(), height: z.number().int().optional() });
 cadTool('cad_export_step', 'Export STEP', 'Export the current solid to a STEP file (mm).', { path: z.string() });

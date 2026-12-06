@@ -331,6 +331,14 @@ exclusions visible instead of silently changing which edges are rounded.
    that made them; that is the face→feature map.
 5. Warnings: an `add` that leaves a separate body, a cut that removes nothing.
 
+### Flex test
+
+`--flex` pushes every plain-number parameter to -20 % and +20 % (`--flex-range name=low:high`,
+repeatable, sets the ranges instead), rebuilds each case and adds `"flex"` to the report:
+`{"ok", "nominal_failed", "nominal_overlaps", "cases": [{"parameter", "value", "ok", "failed"?,
+"overlaps"?: [{"a", "b", "volume"}]}]}`. A case lists only features that fail there but not at
+the nominal values, and part overlaps that are new or bigger (mm³ shared by two placed parts).
+
 ## Code map
 
 | file | what |
@@ -342,6 +350,7 @@ exclusions visible instead of silently changing which edges are rounded.
 | `src/features.*` | sketch planes, entities, the features |
 | `src/selectors.*` | selector rules |
 | `src/engine.*` | rebuild loop, cache, statuses |
+| `src/flex.*` | flex test (parameters to their ends, failures and overlaps) |
 | `src/main.cpp` | CLI |
 | `tests/` | doctest suite (`ctest`) |
 | `examples/` | `bracket` (M3 holes, fillets), `knob` (revolve), `enclosure` (shell), `flange` (circular pattern, mirror) |

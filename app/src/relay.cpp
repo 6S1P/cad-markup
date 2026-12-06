@@ -16,6 +16,7 @@
 
 #include "mainwindow.h"
 #include "selectors.h"
+#include "flex.h"
 #include "kicad.h"
 #include <QHttpServerConfiguration>
 #include "stepcheck.h"
@@ -303,6 +304,11 @@ json Relay::toolList() {
     "kind"
    ]
   }
+ },
+ {
+  "name": "cad_flex",
+  "description": "Flex test: push parameters to their ends, rebuild each case, and report what breaks (features that fail, parts that start to overlap). Run it after building or changing an assembly. ranges: {\"name\": [low, high]}; without it, every plain-number parameter goes to -20 % and +20 %.",
+  "inputSchema": {"type": "object", "properties": {"ranges": {"type": "object", "description": "parameter -> [low, high]"}}}
  },
  {
   "name": "cad_view",
@@ -723,6 +729,45 @@ QFuture<json> Relay::callTool(const QString& sid, const QString& name, const jso
         emit step(sid, QString("Selected %1 %2").arg(idx.size()).arg(edges ? "edge(s)" : "face(s)"), false);
         QString box = r.contains("bbox") ? QString(" · bounding box %1 to %2 mm").arg(s(r["bbox"]["min"].dump()), s(r["bbox"]["max"].dump())) : QString();
         return done(QString("%1 match(es)%2: %3").arg(idx.size()).arg(box, s(r["matches"].dump())));
+      });
+    }
+    if (name == "cad_flex") {
+      std::map<std::string, std::pair<double, double>> ranges;
+      if (args.contains("ranges") && args["ranges"].is_object())
+        for (auto it = args["ranges"].begin(); it != args["ranges"].end(); ++it) {
+          const json& r = it.value();
+          if (!r.is_array() || r.size() != 2 || !r[0].is_number() || !r[1].is_number())
+            return ready(done("cad_flex: each range must be [low, high] numbers (" + s(it.key()) + ")", true));
+          ranges[it.key()] = {r[0].get<double>(), r[1].get<double>()};
+        }
+      emit step(sid, "Flex test", false);
+      const std::string text = model->doc().dump();
+      return model->onKernel<json>([text, ranges](cad::Kernel& k, BuildPtr) -> json {
+        try {
+          return cad::flexJson(cad::flexTest(k, cad::parseDocument(text), ranges));
+        } catch (const std::exception& e) {
+          return {{"error", e.what()}};
+        }
+      }).then(this, [this](const json& r) {
+        if (r.contains("error")) return done("Flex test failed: " + s(r["error"].get<std::string>()), true);
+        QStringList out;
+        int bad = 0;
+        for (const auto& c : r["cases"]) {
+          if (c["ok"].get<bool>()) continue;
+          ++bad;
+          QString line = QString("- %1 = %2:").arg(s(c["parameter"].get<std::string>()), fmt(c["value"].get<double>()));
+          if (c.contains("error")) line += " document error: " + s(c["error"].get<std::string>());
+          for (const auto& f : c.value("failed", json::array()))
+            line += " " + s(f["id"].get<std::string>()) + " fails (" + s(f["message"].get<std::string>()) + ");";
+          for (const auto& o : c.value("overlaps", json::array()))
+            line += QString(" parts %1 and %2 overlap by %3 mm³;").arg(s(o["a"].get<std::string>()), s(o["b"].get<std::string>()), fmt(o["volume"].get<double>()));
+          out << line;
+        }
+        QString head = bad ? QString("Flex test: %1 of %2 cases break:").arg(bad).arg(r["cases"].size())
+                           : QString("Flex test: all %1 cases rebuild cleanly, no new overlaps.").arg(r["cases"].size());
+        if (!r["nominal_failed"].empty()) out << "Already failing at the nominal values: " + s(r["nominal_failed"].dump());
+        if (!r["nominal_overlaps"].empty()) out << "Parts overlapping at the nominal values (reported only when it grows): " + s(r["nominal_overlaps"].dump());
+        return done(head + (out.isEmpty() ? "" : "\n" + out.join("\n")), bad > 0);
       });
     }
     if (name == "cad_view") {

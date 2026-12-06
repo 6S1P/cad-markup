@@ -108,6 +108,10 @@ Values may be numbers or expressions with parameters ("w/2 + 3", sin/cos in degr
   that holds only sketches of those outlines (PCB outline, window, gasket line). Parts build on
   the skeleton's sketches and parameters, never on each other, so one skeleton change updates
   every part. Mating values (groove and O-ring, boss and screw) come from the same parameter.
+- **Flex test** (cad_flex): after building an assembly or changing its key parameters, run it.
+  It pushes each parameter to -20 %/+20 % (or the ranges you give) and reports features that
+  fail and parts that start to overlap. Fix what breaks (expressions instead of literals, the
+  skeleton) or tell the user which range the model does not take.
 - feature "suppressed": true skips it; document "rollback": id stops the rebuild after it.
 - feature "folder": "Boss ears" (or "Bezel/Boss ears" to nest) groups it in a collapsible folder in the
   tree. Display only: it never changes the build order or geometry. Use folders for big parts
