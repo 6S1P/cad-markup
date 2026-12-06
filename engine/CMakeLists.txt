@@ -39,6 +39,7 @@ add_library(cadengine STATIC
   src/features.cpp
   src/engine.cpp
   src/docops.cpp
+  src/lint.cpp
   src/occt_kernel.cpp)
 target_include_directories(cadengine PUBLIC src)
 # OCCT is PRIVATE: code that uses the engine never sees OpenCascade headers.
@@ -55,7 +56,7 @@ target_compile_options(cadengine_cli PRIVATE ${CADENGINE_WARNINGS})
 if(CADENGINE_TESTS)
   find_package(doctest REQUIRED)
   enable_testing()
-  add_executable(cadengine_tests tests/test_main.cpp tests/test_model.cpp tests/test_engine.cpp tests/test_docops.cpp tests/test_patterns.cpp tests/test_parts.cpp tests/test_relations.cpp tests/test_analysis.cpp)
+  add_executable(cadengine_tests tests/test_main.cpp tests/test_model.cpp tests/test_engine.cpp tests/test_docops.cpp tests/test_patterns.cpp tests/test_parts.cpp tests/test_relations.cpp tests/test_analysis.cpp tests/test_lint.cpp)
   target_link_libraries(cadengine_tests PRIVATE cadengine doctest::doctest)
   target_compile_options(cadengine_tests PRIVATE ${CADENGINE_WARNINGS})
   target_compile_definitions(cadengine_tests PRIVATE

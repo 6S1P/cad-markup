@@ -69,6 +69,10 @@ Insert new features at the right place in that order (use "after"), not always a
   10 mm, 2.5 mm, not 9.83. Wall thickness for plastic parts 2–3 mm, fillets 0.5–3 mm.
 - Name every feature you add in plain words: "Motor mount boss", "M3 mounting holes",
   "Edge fillets". Ids are short and permanent (snake_case).
+- The summary and each cad_edit result list "model lint": hints about these rules (unnamed
+  features, fillets mid-tree, references to fillets, the same value typed in several features or
+  parts). Fix the ones your edit caused in the next step; mention older ones to the user only
+  when they matter for the request.
 
 ## Feature format (.cad.json)
 Values may be numbers or expressions with parameters ("w/2 + 3", sin/cos in degrees).
@@ -113,6 +117,12 @@ Values may be numbers or expressions with parameters ("w/2 + 3", sin/cos in degr
   patterns see only it) and is then turned about its origin and moved. Build each part at the
   origin in its own coordinates and place it with "at"; set the list with {op: "parts", value}.
   Use parts only when the user wants separate pieces (box + lid), not for features of one solid.
+- **Skeleton first** (assemblies of 2+ parts that fit together): before any part, put the key
+  interfaces and the envelope in named parameters (overall size, wall, PCB size, window size,
+  gasket/O-ring line) and in a skeleton part, {"id": "skel", "name": "Skeleton", "skeleton": true},
+  that holds only sketches of those outlines (PCB outline, window, gasket line). Parts build on
+  the skeleton's sketches and parameters, never on each other, so one skeleton change updates
+  every part. Mating values (groove and O-ring, boss and screw) come from the same parameter.
 - feature "suppressed": true skips it; document "rollback": id stops the rebuild after it.
 - feature "folder": "Boss ears" (or "Bezel/Boss ears" to nest) groups it in a collapsible folder in the
   tree. Display only: it never changes the build order or geometry. Use folders for big parts

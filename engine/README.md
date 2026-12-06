@@ -101,6 +101,13 @@ A feature can also carry `"warning"` (it worked, but probably not as meant, e.g.
 that removes nothing). Exit code: `0` all features ok, `1` some feature failed (the body
 is still built from the others), `2` the file could not be used (`{"ok": false, "error": ...}`).
 
+The report also lists `"lint"`: modeling-practice hints read from the document, never
+errors: `{"feature", "rule", "message"}` with rule `unnamed` (no name), `fillet-mid-tree`
+(material added after a fillet/chamfer of the same part), `cosmetic-reference` (a feature that
+refers to a fillet/chamfer, e.g. a sketch on its face), `repeated-value` (the same number typed
+in 3+ features: make it a parameter) and `value-in-parts` (the same number typed in 2+ parts:
+make it a parameter or a skeleton sketch).
+
 `--mesh` writes `{"positions": [...], "normals": [...], "indices": [...], "faces":
 [{"start", "count", "feature"}]}`: triangle index ranges per B-rep face plus the feature
 that owns each face, so a viewer maps a click to a face and then to the feature to edit.
@@ -267,6 +274,11 @@ A document can hold several parts. List them in `"parts"` and give each feature 
 - The result is a compound of the placed parts; every face still knows its feature. The CLI
   report lists `parts` with volume and face count. Parts don't cut or join each other.
 - A document without `"parts"` is a single part, exactly as before.
+- **Skeleton.** One part may be `{"id": "skel", "name": "Skeleton", "skeleton": true}`: it
+  holds only sketches (key interfaces and the envelope: PCB outline, window, gasket line) and
+  makes no solid. Every part may build on its sketches (`{"type": "extrude", "part": "case",
+  "sketch": "pcb_outline", ...}`); parts never refer to each other. A skeleton change rebuilds
+  exactly the steps that use it. Its features need `"part"` like any other part's.
 - Doc op: `{"op": "parts", "value": [...]}` sets the list (a part still used by features
   can't be removed). Move a feature with `{"op": "set", "id", "path": "part", "value": "lid"}`.
 
@@ -344,6 +356,7 @@ exclusions visible instead of silently changing which edges are rounded.
 | `src/features.*` | sketch planes, entities, the features |
 | `src/selectors.*` | selector rules |
 | `src/engine.*` | rebuild loop, cache, statuses |
+| `src/lint.*` | model lint (modeling-practice hints) |
 | `src/main.cpp` | CLI |
 | `tests/` | doctest suite (`ctest`) |
 | `examples/` | `bracket` (M3 holes, fillets), `knob` (revolve), `enclosure` (shell), `flange` (circular pattern, mirror) |

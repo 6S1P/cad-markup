@@ -59,6 +59,7 @@ public:
   QFuture<cad::json> exportBoards(const QString& sessionId, const QStringList& boards, const cad::json& args);
   static cad::json toolList();
   QString summary() const;   // compact model summary for the AI
+  QStringList lint() const;  // the model's lint hints, one line each
   static QString playbook();
   static QString pngBase64(const QImage& img);
 

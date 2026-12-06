@@ -28,6 +28,7 @@ struct PartResult {
   std::string id, name;
   int faceStart = 0, faceCount = 0;
   double volume = 0;
+  bool skeleton = false;  // the skeleton part: sketches only, no solid
   std::string error;  // bad placement
 };
 

@@ -93,3 +93,48 @@ TEST_CASE("parts: moving a part reuses every cached feature step") {
   CHECK(r.rebuilt == 0);
   CHECK(kernel().bounds(r.body)[1].z == doctest::Approx(52).epsilon(1e-6));
 }
+
+namespace {
+std::string skeletonDoc(double pcb) {
+  return std::string(R"({"version": 1, "units": "mm", "parameters": {"pcb_w": )") + std::to_string(pcb) + R"(, "gap": 1},
+  "parts": [{"id": "skel", "name": "Skeleton", "skeleton": true}, {"id": "case", "name": "Case"},
+            {"id": "lid", "name": "Lid", "at": [0, 0, 20]}],
+  "features": [
+    {"id": "pcb", "type": "sketch", "part": "skel", "plane": "XY", "entities": [{"type": "rectangle", "width": "pcb_w", "height": 20}]},
+    {"id": "wall", "type": "sketch", "part": "skel", "plane": "XY", "entities": [{"type": "rectangle", "width": "pcb_w + 2 * gap", "height": 22}]},
+    {"id": "c1", "type": "extrude", "part": "case", "sketch": "wall", "depth": 10},
+    {"id": "c2", "type": "extrude", "part": "case", "sketch": "pcb", "depth": 5, "op": "cut", "direction": "normal"},
+    {"id": "l1", "type": "extrude", "part": "lid", "sketch": "wall", "depth": 2}]})";
+}
+}  // namespace
+
+TEST_CASE("skeleton: parts build on its sketches; one change updates every part") {
+  Engine e(kernel());
+  auto r = e.rebuild(parseDocument(skeletonDoc(30)));
+  REQUIRE(r.ok());
+  REQUIRE(r.parts.size() == 3);
+  CHECK(r.parts[0].skeleton);
+  CHECK(r.parts[0].faceCount == 0);
+  CHECK(r.parts[2].volume == doctest::Approx(32 * 22 * 2).epsilon(1e-6));
+  r = e.rebuild(parseDocument(skeletonDoc(40)));
+  REQUIRE(r.ok());
+  CHECK(r.parts[1].volume == doctest::Approx(42 * 22 * 10 - 40 * 20 * 5).epsilon(1e-6));
+  CHECK(r.parts[2].volume == doctest::Approx(42 * 22 * 2).epsilon(1e-6));
+  CHECK(r.reused == 0);
+  // The same document again: everything is reused.
+  r = e.rebuild(parseDocument(skeletonDoc(40)));
+  CHECK(r.rebuilt == 0);
+}
+
+TEST_CASE("skeleton: errors") {
+  CHECK_THROWS_WITH_AS(parseDocument(R"({"version": 1, "parts": [{"id": "s", "skeleton": true}, {"id": "a"}], "features": [
+    {"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "circle", "r": 5}]},
+    {"id": "b1", "type": "extrude", "sketch": "s1", "depth": 1}]})"),
+                       doctest::Contains("give this feature \"part\""), ParseError);
+  CHECK_THROWS_WITH_AS(parseDocument(R"({"version": 1, "parts": [{"id": "s", "skeleton": true}, {"id": "t", "skeleton": true}], "features": []})"),
+                       doctest::Contains("both a skeleton"), ParseError);
+  CHECK_THROWS_WITH_AS(parseDocument(R"({"version": 1, "parts": [{"id": "s", "skeleton": true}, {"id": "a"}, {"id": "b"}], "features": [
+    {"id": "s1", "type": "sketch", "part": "a", "plane": "XY", "entities": [{"type": "circle", "r": 5}]},
+    {"id": "b1", "type": "extrude", "part": "b", "sketch": "s1", "depth": 1}]})"),
+                       doctest::Contains("or of the skeleton \"s\""), ParseError);
+}

@@ -30,6 +30,9 @@ struct Feature {
 struct Part {
   std::string id, name;
   json placement = json::object();  // {"at": [x, y, z], "rotate": {"axis": "z", "angle": 90}}
+  // The skeleton: sketches only (key interfaces and envelope), no solid. Any part may build on
+  // its sketches; parts reference the skeleton, never each other.
+  bool skeleton = false;
 };
 
 struct Document {

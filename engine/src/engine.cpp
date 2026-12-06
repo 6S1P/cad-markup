@@ -74,12 +74,32 @@ RebuildResult Engine::rebuild(const Document& doc) {
   std::map<std::string, std::string> keys;
   std::map<std::string, Step> next;
   bool pastRollback = false;
+  std::string skeleton;  // the skeleton part, whose sketches every part may build on
+  for (const Part& p : doc.parts)
+    if (p.skeleton) skeleton = p.id;
+  std::map<std::string, std::string> partOf;
 
   for (const Feature& f : doc.features) {
     const std::string partId = f.part.empty() ? firstPart : f.part;
     State& st = states[partId];
     std::string& key = keys[partId];
     if (key.empty()) key = hashKey("cadengine v1 part " + partId);
+    partOf[f.id] = partId;
+    // A skeleton sketch used here joins this part's state; its part key goes into this step's
+    // key, so a skeleton change rebuilds the parts that use it.
+    std::string skeletonKey;
+    if (!skeleton.empty() && partId != skeleton) {
+      for (const auto& ref : featureRefs(f.data)) {
+        auto owner = partOf.find(ref);
+        if (owner == partOf.end() || owner->second != skeleton) continue;
+        const State& sk = states[skeleton];
+        auto sketch = sk.sketches.find(ref);
+        if (sketch != sk.sketches.end()) st.sketches[ref] = sketch->second;
+        if (sk.failed.count(ref)) st.failed.insert(ref);
+        if (sk.suppressed.count(ref)) st.suppressed.insert(ref);
+        skeletonKey = keys[skeleton];
+      }
+    }
     if (f.type == "fillet" || f.type == "chamfer" || f.type == "shell") res.before.emplace(f.id, st);
     FeatureStatus fs;
     fs.id = f.id;
@@ -96,7 +116,7 @@ RebuildResult Engine::rebuild(const Document& doc) {
       continue;
     }
 
-    key = stepKey(key, f, res.parameters);
+    key = stepKey(skeletonKey.empty() ? key : key + "\nskeleton " + skeletonKey, f, res.parameters);
     auto hit = cache_.find(key);
     if (hit != cache_.end()) {
       st = hit->second.state;
@@ -159,6 +179,7 @@ RebuildResult Engine::rebuild(const Document& doc) {
       pr.id = p.id;
       pr.name = p.name;
       pr.faceStart = int(res.faceOwner.size());
+      pr.skeleton = p.skeleton;
       const State& st = states[p.id];
       if (st.body) {
         Shape s = st.body;

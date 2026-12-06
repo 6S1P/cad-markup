@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "units": "mm",
+  "parameters": {
+    "pcb_w": 40,
+    "pcb_h": 30,
+    "gap": 1,
+    "wall": 2,
+    "case_h": 14,
+    "lid_t": 2
+  },
+  "parts": [
+    {"id": "skel", "name": "Skeleton", "skeleton": true},
+    {"id": "case", "name": "Case"},
+    {"id": "lid", "name": "Lid", "at": [0, 0, "case_h + 10"]}
+  ],
+  "features": [
+    {"id": "pcb_outline", "type": "sketch", "name": "PCB outline", "part": "skel", "plane": "XY",
+     "entities": [{"type": "rectangle", "width": "pcb_w", "height": "pcb_h"}]},
+    {"id": "cavity", "type": "sketch", "name": "Cavity", "part": "skel", "plane": "XY",
+     "entities": [{"type": "rectangle", "width": "pcb_w + 2 * gap", "height": "pcb_h + 2 * gap"}]},
+    {"id": "envelope", "type": "sketch", "name": "Envelope", "part": "skel", "plane": "XY",
+     "entities": [{"type": "rectangle", "width": "pcb_w + 2 * (gap + wall)", "height": "pcb_h + 2 * (gap + wall)"}]},
+    {"id": "case_body", "type": "extrude", "name": "Case body", "part": "case", "sketch": "envelope", "depth": "case_h"},
+    {"id": "case_pocket", "type": "extrude", "name": "Pocket", "part": "case", "sketch": "cavity",
+     "depth": "case_h - wall", "op": "cut", "direction": "normal"},
+    {"id": "lid_plate", "type": "extrude", "name": "Lid plate", "part": "lid", "sketch": "envelope", "depth": "lid_t"}
+  ]
+}
