@@ -60,6 +60,10 @@ public:
   static cad::json toolList();
   QString summary() const;   // compact model summary for the AI
   QStringList lint() const;  // the model's lint hints, one line each
+  // What a new message carries: the summary with the full features of the part being worked on
+  // (the selection's, else the last edited one; all features when there are no parts), one line
+  // per other part, and the last edit's report, so Claude rarely needs cad_read first.
+  QString messageContext() const;
   static QString playbook();
   static QString pngBase64(const QImage& img);
 
@@ -70,6 +74,10 @@ signals:
   void edited(const QString& sessionId, const QString& group);
 
 private:
+  QString summaryFor(const QString& focusPart, bool full) const;
+  QString focusPart() const;          // the part the user is working on ("" = unknown)
+  QString lastEditPart_;              // part of the last cad_edit
+  QString lastEditReport_;            // what the last cad_edit returned
   QHttpServerResponse rpcError(const cad::json& id, int code, const QString& msg);
   QFuture<QHttpServerResponse> handleMcp(const QHttpServerRequest& req);
   bool authorized(const QHttpServerRequest& req) const;

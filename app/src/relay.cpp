@@ -391,7 +391,36 @@ QString Relay::pngBase64(const QImage& img) {
   return QString::fromLatin1(png.toBase64());
 }
 
-QString Relay::summary() const {
+QString Relay::summary() const { return summaryFor(QString(), false); }
+
+QString Relay::focusPart() const {
+  const json& doc = win_->model()->doc();
+  if (!doc.contains("parts") || !doc["parts"].is_array() || doc["parts"].empty()) return QString();
+  const std::string first = doc["parts"][0].value("id", "");
+  auto partOf = [&](const std::string& id) -> std::string {
+    for (const auto& f : doc["features"])
+      if (f.value("id", "") == id) return f.value("part", first);
+    for (const auto& p : doc["parts"])
+      if (p.value("id", "") == id) return id;  // a whole part picked
+    return "";
+  };
+  for (const auto& pick : win_->selectionJson()) {
+    const std::string part = partOf(pick.value("feature", ""));
+    if (!part.empty()) return s(part);
+  }
+  for (const auto& p : doc["parts"])
+    if (s(p.value("id", "")) == lastEditPart_) return lastEditPart_;
+  return QString();
+}
+
+QString Relay::messageContext() const {
+  const QString focus = focusPart();
+  QString out = summaryFor(focus, true);
+  if (!lastEditReport_.isEmpty()) out += "\nLast edit's result: " + lastEditReport_;
+  return out;
+}
+
+QString Relay::summaryFor(const QString& focus, bool full) const {
   AppModel* m = win_->model();
   const json& doc = m->doc();
   BuildPtr b = m->last();
@@ -429,10 +458,34 @@ QString Relay::summary() const {
       out << line;
     }
   }
-  out << "Features (numbered as in the app's feature tree; ids are permanent):";
+  // Full feature JSON for the part being worked on (or the whole single-part model), unless it is
+  // very large; other parts get one line each.
+  const QString firstPart = hasParts ? s(doc["parts"][0].value("id", "")) : QString();
+  const bool focused = full && hasParts && !focus.isEmpty();
+  bool withJson = full && (!hasParts || focused);
+  if (withJson) {
+    size_t size = 0;
+    for (const auto& f : doc["features"])
+      if (!focused || s(f.value("part", firstPart.toStdString())) == focus) size += f.dump().size();
+    if (size > 40000) withJson = false;
+  }
+  out << (focused ? "Features of part " + focus + " (numbered as in the app's feature tree; ids are permanent; full JSON below each):"
+                  : QString("Features (numbered as in the app's feature tree; ids are permanent") + (withJson ? "; full JSON below each):" : "):"));
+  std::map<QString, QStringList> otherIds;
+  std::map<QString, int> otherErrors;
   int number = 0;
   for (const auto& f : doc["features"]) {
     QString id = s(f.value("id", ""));
+    if (focused) {
+      const QString part = s(f.value("part", firstPart.toStdString()));
+      if (part != focus) {
+        ++number;
+        otherIds[part] << id;
+        if (const cad::FeatureStatus* st = b ? b->status(id.toStdString()) : nullptr)
+          if (st->status == "error") ++otherErrors[part];
+        continue;
+      }
+    }
     QString line = QString("  #%1 %2 · %3 · \"%4\"").arg(++number).arg(id, s(f.value("type", "")), s(f.value("name", f.value("id", ""))));
     if (f.contains("folder") && f["folder"].is_string()) line += " · folder \"" + s(f["folder"].get<std::string>()) + "\"";
     if (hasParts) line += " · part " + s(f.value("part", doc["parts"][0].value("id", "")));
@@ -443,7 +496,13 @@ QString Relay::summary() const {
       if (!st->warning.empty()) line += " · warning: " + s(st->warning);
     }
     out << line;
+    if (withJson) out << "    " + s(f.dump());
   }
+  for (const auto& [part, ids] : otherIds)
+    out << QString("Part %1: %2 feature(s) (%3)%4; read them with cad_read what=feature when needed")
+               .arg(part).arg(ids.size())
+               .arg(ids.size() > 6 ? ids.mid(0, 3).join(", ") + ", ... " + ids.back() : ids.join(", "))
+               .arg(otherErrors[part] ? QString(", %1 failing").arg(otherErrors[part]) : QString());
   if (doc.contains("rollback")) out << "Rolled back after: " + s(doc["rollback"].get<std::string>());
   if (doc.contains("meshes") && doc["meshes"].is_array() && !doc["meshes"].empty()) {
     out << "Reference meshes (shown for markup; not editable, not part of the solid):";
@@ -505,7 +564,7 @@ void Relay::deliver(const QString& sessionId, const json& message) {
   RelaySession* sess = session(sessionId);
   if (!sess) return;
   QString text = "Message from the user in the CAD Markup app:\n" + s(message.value("text", "")) +
-                 "\n\n" + summary();
+                 "\n\n" + messageContext();
   if (!sess->playbookSent) {
     text += "\n\n--- Modeling playbook (read once) ---\n" + playbook();
     sess->playbookSent = true;
@@ -668,6 +727,14 @@ QFuture<json> Relay::callTool(const QString& sid, const QString& name, const jso
       BuildPtr before = model->last();
       const QStringList lintBefore = lint();
       QString err = win_->edit(ops, label, group);
+      // the part this edit worked on, for the next message's context
+      for (const json& op : ops) {
+        std::string part;
+        if (op.contains("feature") && op["feature"].is_object()) part = op["feature"].value("part", "");
+        for (const auto& f : model->doc()["features"])
+          if (part.empty() && op.contains("id") && f.value("id", "") == op.value("id", "")) part = f.value("part", "");
+        if (!part.empty()) lastEditPart_ = s(part);
+      }
       if (!err.isEmpty()) {
         emit step(sid, "Edit refused: " + err, true);
         return ready(done("Not applied (nothing changed): " + err, true));
@@ -696,7 +763,9 @@ QFuture<json> Relay::callTool(const QString& sid, const QString& name, const jso
         for (const QString& h : lint())
           if (!lintBefore.contains(h)) hints << h;
         if (!hints.isEmpty()) out << "New model lint (modeling-practice hints):" << hints;
-        return done(head + (out.isEmpty() ? "" : "\n" + out.join("\n")), errors > 0 || !r->error.isEmpty());
+        const QString report = head + (out.isEmpty() ? "" : "\n" + out.join("\n"));
+        lastEditReport_ = report.left(2000);
+        return done(report, errors > 0 || !r->error.isEmpty());
       });
     }
     if (name == "cad_select") {

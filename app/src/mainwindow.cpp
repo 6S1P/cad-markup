@@ -1825,6 +1825,11 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       }
       report["suppressedFeatures"] = suppressedFeatures;
       report["historySize"] = model_->history().size();
+      if (qEnvironmentVariable("CAD_MARKUP_DEMO_CONTEXT") == "lid") {
+        tree_->selectIds({"lid_plate"});
+        QApplication::processEvents();
+        report["messageContext"] = relay_->messageContext().toStdString();
+      }
       report["editFeature"] = editId_.toStdString();
       report["editMode"] = editMode_.toStdString();
       report["editRollback"] = model_->doc().value("rollback", "");
