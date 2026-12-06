@@ -127,3 +127,35 @@ TEST_CASE("parts: a part's key changes exactly when its placed shape does") {
   CHECK(afterEdit.parts[0].volume > afterMove.parts[0].volume);
   CHECK(afterEdit.parts[1].volume == doctest::Approx(afterMove.parts[1].volume));
 }
+
+TEST_CASE("revisions: release bumps only parts whose geometry changed") {
+  CHECK(nextRevision("") == "A");
+  CHECK(nextRevision("C") == "D");
+  CHECK(nextRevision("Z") == "AA");
+  CHECK(nextRevision("AZ") == "BA");
+  json doc = json::parse(kTwoParts);
+  Engine e(kernel());
+  auto r = e.rebuild(parseDocument(doc.dump()));
+  std::vector<std::string> changes;
+  doc["parts"] = releaseParts(doc["parts"], r, &changes);
+  CHECK(doc["parts"][0]["rev"] == "A");
+  CHECK(doc["parts"][1]["rev"] == "A");
+  CHECK(changes.size() == 2);
+  r = e.rebuild(parseDocument(doc.dump()));
+  CHECK(r.parts[0].rev == "A");
+  CHECK(!r.parts[0].modified);
+  // Moving the lid is not a new revision; changing the base is.
+  doc["parts"][1]["at"] = json::array({0, 0, 99});
+  doc["features"][1]["depth"] = 12;
+  r = e.rebuild(parseDocument(doc.dump()));
+  CHECK(r.parts[0].modified);
+  CHECK(!r.parts[1].modified);
+  changes.clear();
+  doc["parts"] = releaseParts(doc["parts"], r, &changes);
+  CHECK(doc["parts"][0]["rev"] == "B");
+  CHECK(doc["parts"][1]["rev"] == "A");
+  REQUIRE(changes.size() == 1);
+  CHECK(changes[0] == "Base: A → B");
+  r = e.rebuild(parseDocument(doc.dump()));
+  CHECK(!r.parts[0].modified);
+}

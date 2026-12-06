@@ -264,6 +264,11 @@ A document can hold several parts. List them in `"parts"` and give each feature 
 - The result is a compound of the placed parts; every face still knows its feature. The CLI
   report lists `parts` with volume and face count. Parts don't cut or join each other.
 - A document without `"parts"` is a single part, exactly as before.
+- **Revisions.** A part may carry `"rev": "C"` and `"rev_key"` (its geometry key when rev C
+  was released). The report marks `"modified": true` when the geometry changed since (moving a
+  part is not a change). `releaseParts(parts, result)` gives every new or changed part the next
+  letter (A, B, ... Z, AA); the app's Release parts uses it, and part exports are named
+  `Bezel_revD.step`. Git stays the history; revisions are labels on top.
 - Doc op: `{"op": "parts", "value": [...]}` sets the list (a part still used by features
   can't be removed). Move a feature with `{"op": "set", "id", "path": "part", "value": "lid"}`.
 

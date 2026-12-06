@@ -106,6 +106,8 @@ Document parseDocument(const std::string& text) {
       part.name = p.value("name", part.id);
       for (const char* k : {"at", "rotate"})
         if (p.contains(k)) part.placement[k] = p[k];
+      part.rev = p.value("rev", std::string());
+      part.revKey = p.value("rev_key", std::string());
       doc.parts.push_back(std::move(part));
     }
   }

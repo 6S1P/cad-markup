@@ -34,7 +34,21 @@ struct PartResult {
   // Changes exactly when the placed part's shape changes (its features or its placement). A
   // part whose key is unchanged comes out as the very same shape, so a viewer can keep it.
   std::string key;
+  // Changes exactly when the part's geometry changes (not when it is only moved): what a
+  // released revision remembers.
+  std::string geometryKey;
+  std::string rev;        // its revision label ("" = never released)
+  bool modified = false;  // its geometry changed since that revision was released
+  Shape shape;            // the placed part
 };
+
+struct RebuildResult;
+
+// Release: every part whose geometry is new or changed since its revision gets the next
+// revision (A, B, ... Z, AA) and remembers its geometry key; the others keep theirs. Returns the
+// new "parts" list; `changes` gets one line per bumped part ("Bezel: C → D").
+json releaseParts(const json& parts, const RebuildResult& result, std::vector<std::string>* changes = nullptr);
+std::string nextRevision(const std::string& rev);
 
 struct RebuildResult {
   Shape body;                          // null if no feature made a solid

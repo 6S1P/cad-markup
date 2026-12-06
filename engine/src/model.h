@@ -30,6 +30,8 @@ struct Feature {
 struct Part {
   std::string id, name;
   json placement = json::object();  // {"at": [x, y, z], "rotate": {"axis": "z", "angle": 90}}
+  // Revision label ("C") and the part's geometry key when that revision was released.
+  std::string rev, revKey;
 };
 
 struct Document {

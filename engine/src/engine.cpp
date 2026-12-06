@@ -239,6 +239,12 @@ RebuildResult Engine::rebuild(const Document& doc) {
         pr.volume = placed.volume;
         pr.bounds = placed.bounds;
         pr.key = key;
+        pr.shape = placed.shape;
+      }
+      if (st.body) {
+        pr.geometryKey = keys[p.id];
+        pr.rev = p.rev;
+        pr.modified = !p.rev.empty() && p.revKey != pr.geometryKey;
       }
       pr.faceCount = int(res.faceOwner.size()) - pr.faceStart;
       res.parts.push_back(pr);
@@ -249,6 +255,36 @@ RebuildResult Engine::rebuild(const Document& doc) {
   }
   res.ms = msSince(t0);
   return res;
+}
+
+std::string nextRevision(const std::string& rev) {
+  if (rev.empty()) return "A";
+  std::string next = rev;
+  for (int i = int(next.size()) - 1; i >= 0; --i) {
+    if (next[size_t(i)] < 'Z') {
+      ++next[size_t(i)];
+      return next;
+    }
+    next[size_t(i)] = 'A';
+  }
+  return "A" + next;  // Z -> AA, ZZ -> AAA
+}
+
+json releaseParts(const json& parts, const RebuildResult& result, std::vector<std::string>* changes) {
+  json out = parts.is_array() ? parts : json::array();
+  for (auto& p : out) {
+    const std::string id = p.value("id", "");
+    for (const PartResult& pr : result.parts) {
+      if (pr.id != id || pr.geometryKey.empty()) continue;
+      const std::string rev = p.value("rev", std::string());
+      if (!rev.empty() && p.value("rev_key", std::string()) == pr.geometryKey) continue;  // unchanged
+      const std::string next = nextRevision(rev);
+      p["rev"] = next;
+      p["rev_key"] = pr.geometryKey;
+      if (changes) changes->push_back(p.value("name", id) + ": " + (rev.empty() ? "new" : rev) + " → " + next);
+    }
+  }
+  return out;
 }
 
 }  // namespace cad

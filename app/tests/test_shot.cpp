@@ -476,6 +476,25 @@ int main(int argc, char** argv) {
     check(rep["editFeature"].toString().isEmpty(),
           "Alt double-click: body selection does not open the feature editor");
   }
+  // Release parts: every part gets rev A once; releasing again with nothing changed does nothing.
+  {
+    QString base = tmp.filePath("release-parts");
+    QProcess p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-release-parts"));
+    env.insert("CAD_MARKUP_DEMO_RELEASE", "1");
+    env.remove("CAD_MARKUP_DEMO_SEND");
+    p.setProcessEnvironment(env);
+    p.start(exe, {examples.filePath("box_and_lid.cad.json"), "--shot", base + ".png", "--light"});
+    bool done = p.waitForFinished(90000);
+    if (!done) p.kill();
+    check(done && p.exitCode() == 0, "release parts: app ran and quit");
+    QFile rf(base + "-report.json");
+    QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+    QJsonObject revs = rep["partRevs"].toObject();
+    check(revs["box"].toString() == "A" && revs["lid"].toString() == "A", "release parts: both parts are at rev A");
+    check(rep["historySize"].toInt() == 1, "release parts: one undoable step; a second release with no change adds none");
+  }
   // Folder labels select every feature below them, including nested folders, for model highlighting.
   {
     QString base = tmp.filePath("folder-selection");
