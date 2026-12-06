@@ -5,7 +5,7 @@
 // So before a STEP file is imported, the engine's command-line tool (cadengine.exe, next to
 // the app) loads and meshes it on its own. If that process crashes or hangs, the file is
 // refused with a message instead. Results are remembered per file (path, size, date), so a
-// file is checked once.
+// file is checked once (passes are kept on disk, in the cache folder, across runs).
 #pragma once
 
 #include <QObject>
