@@ -29,6 +29,7 @@
 #include <SelectMgr_Filter.hxx>
 #include <AIS_ColoredDrawer.hxx>
 #include <TopExp.hxx>
+#include <TopoDS_Compound.hxx>
 #include <TopoDS_Iterator.hxx>
 #include <TopoDS.hxx>
 #include <V3d_Viewer.hxx>
@@ -389,8 +390,8 @@ void Viewer::keyPressEvent(QKeyEvent* e) {
 }
 
 void Viewer::wheelEvent(QWheelEvent* e) {
-  // A wheel notch zooms ~3x as far as OCCT's default: big models needed a lot of scrolling.
-  const double steps = e->angleDelta().y() / 120.0 * 3.0;
+  // A wheel notch zooms ~6x as far as OCCT's default: big models needed a lot of scrolling.
+  const double steps = e->angleDelta().y() / 120.0 * 6.0;
   if (UpdateZoom(Aspect_ScrollDelta(pos(e->position()), steps))) update();
 }
 
@@ -712,6 +713,37 @@ double Viewer::depthAtScreen(const QPointF& p) const {
   if (l2 < 1e-6) return handleDepth_;
   const double s = ((p - a).x() * d.x() + (p - a).y() * d.y()) / l2;
   return std::max(0.01, s * handleDepth_);
+}
+
+void Viewer::setPreviewOverlay(BuildPtr r, const QString& id) {
+  if (ctx_.IsNull()) return;
+  if (!overlay_.IsNull()) ctx_->Remove(overlay_, false);
+  overlay_.Nullify();
+  overlayFaces_ = 0;
+  if (r && r->body && !id.isEmpty()) {
+    TopTools_IndexedMapOfShape faces;
+    TopExp::MapShapes(cad::occtShape(r->body), TopAbs_FACE, faces);
+    BRep_Builder builder;
+    TopoDS_Compound mine;
+    builder.MakeCompound(mine);
+    const std::string owner = id.toStdString();
+    for (size_t i = 0; i < r->faceOwner.size() && int(i) < faces.Extent(); ++i)
+      if (r->faceOwner[i] == owner) {
+        builder.Add(mine, faces(int(i) + 1));
+        ++overlayFaces_;
+      }
+    if (overlayFaces_ > 0) {
+      Handle(AIS_Shape) s = new AIS_Shape(mine);
+      s->SetColor(kPreview);
+      s->SetTransparency(0.25);
+      ctx_->Display(s, AIS_Shaded, -1, false);
+      ctx_->SetZLayer(s, Graphic3d_ZLayerId_Topmost);  // over the body the edges are picked on
+      ctx_->Deactivate(s);
+      overlay_ = s;
+    }
+  }
+  view_->Invalidate();
+  update();
 }
 
 void Viewer::setPreviewFeature(const QString& id) {

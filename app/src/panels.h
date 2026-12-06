@@ -52,6 +52,7 @@ signals:
   void newSheet();
   // Assembly parts: action = select | move | assign (a feature to a part) | new | delete | rename:<name>
   void partAction(const QString& id, const QString& action);
+  void partsSelected(const QStringList& parts);  // Shift / Ctrl click on part rows
   void countChanged(int features, int meshes, int sheets);
 
 protected:
@@ -70,6 +71,14 @@ public:
 private:
   bool refreshing_ = false;
   bool barDrag_ = false;
+  QString partAnchor_;          // the last part clicked without Shift (Shift selects from it)
+  QStringList selectedParts_;
+ public:
+  // A part row clicked with these modifiers: select it alone, add / remove it (Ctrl), or every
+  // part row from the anchor to it (Shift). Public for the test hook.
+  void clickPart(const QString& id, Qt::KeyboardModifiers mods);
+  QStringList selectedParts() const;  // part rows selected now
+ private:
   void applyCollapse();
   void toggleCollapsed(const QString& key);
   QSet<QString> collapsed_;  // part / folder rows that are closed (kept across refreshes)

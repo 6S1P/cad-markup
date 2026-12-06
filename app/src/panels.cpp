@@ -1,5 +1,6 @@
 #include "panels.h"
 
+#include <QApplication>
 #include <QMouseEvent>
 
 #include <set>
@@ -286,7 +287,7 @@ FeatureTree::FeatureTree(QWidget* parent) : QTreeWidget(parent) {
       // The chevron opens / closes the part; the rest of the row highlights it.
       int x = viewport()->mapFromGlobal(QCursor::pos()).x();
       if (x < 6 + kIndent * it->data(0, DepthRole).toInt() + 24) toggleCollapsed(it->data(0, HeaderKeyRole).toString());
-      else emit partAction(it->data(0, IdRole).toString(), "select");
+      else clickPart(it->data(0, IdRole).toString(), QApplication::keyboardModifiers());
     }
   });
   connect(this, &QTreeWidget::itemSelectionChanged, this, [this]() {
@@ -666,6 +667,38 @@ void FeatureTree::selectIds(const QStringList& ids) {
     }
   }
   refreshing_ = false;
+}
+
+void FeatureTree::clickPart(const QString& id, Qt::KeyboardModifiers mods) {
+  QStringList order;  // part rows top to bottom
+  for (int i = 0; i < topLevelItemCount(); ++i)
+    if (topLevelItem(i)->data(0, KindRole).toString() == "part") order << topLevelItem(i)->data(0, IdRole).toString();
+  if ((mods & Qt::ShiftModifier) && order.contains(partAnchor_) && order.contains(id)) {
+    const int a = order.indexOf(partAnchor_), b = order.indexOf(id);
+    selectedParts_ = order.mid(std::min(a, b), std::abs(a - b) + 1);
+  } else if (mods & Qt::ControlModifier) {
+    if (selectedParts_.contains(id)) selectedParts_.removeAll(id);
+    else selectedParts_ << id;
+    partAnchor_ = id;
+  } else {
+    selectedParts_ = {id};
+    partAnchor_ = id;
+  }
+  if (selectedParts_.size() == 1 && !(mods & (Qt::ShiftModifier | Qt::ControlModifier))) emit partAction(id, "select");
+  else emit partsSelected(selectedParts_);
+  refreshing_ = true;  // the part rows show selected along with their features
+  for (int i = 0; i < topLevelItemCount(); ++i) {
+    auto* it = topLevelItem(i);
+    if (it->data(0, KindRole).toString() == "part") it->setSelected(selectedParts_.contains(it->data(0, IdRole).toString()));
+  }
+  refreshing_ = false;
+}
+
+QStringList FeatureTree::selectedParts() const {
+  QStringList out;
+  for (auto* it : selectedItems())
+    if (it->data(0, KindRole).toString() == "part") out << it->data(0, IdRole).toString();
+  return out;
 }
 
 QStringList FeatureTree::selectedIds() const {

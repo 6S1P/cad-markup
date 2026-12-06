@@ -144,6 +144,9 @@ private:
   void finishEditUi();
   // The extrude depth arrow while an extrude is open; setDepth changes its depth (or its parameter).
   void updateDepthHandle();
+  // The part a new feature goes in: the part of the feature named first (a picked face's owner,
+  // the sketch), else the selected part row, else a selected feature's part, else the last one's.
+  std::string targetPart(const QStringList& hints) const;
   void setEditDepth(double depth);
   void closeEditForExternal(const QString& reason);
   void refreshEditSelection(BuildPtr build);

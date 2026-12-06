@@ -68,6 +68,10 @@ public:
   int refGeometryCount() const { return int(refObjs_.size()); }
   // While a feature is edited its faces are drawn yellow, as SolidWorks previews a feature.
   void setPreviewFeature(const QString& id);
+  // While edges / faces are picked on the body before the feature, the feature's new faces from
+  // the latest build (r) drawn yellow over it, so the result shows before OK. null = hide.
+  void setPreviewOverlay(BuildPtr r, const QString& id);
+  int previewOverlayFaces() const { return overlayFaces_; }
   // Extrude depth handle (SolidWorks): an arrow from base along dir, depth long. Dragging its
   // tip changes the depth; double-clicking it asks for a value. off = hide.
   void setDepthHandle(bool on, const P3& base = {}, const P3& dir = {}, double depth = 0);
@@ -225,6 +229,8 @@ private:
   std::vector<Handle(AIS_InteractiveObject)> markObjs_;
   std::vector<Handle(AIS_InteractiveObject)> refObjs_;  // reference planes and axes
   QString previewId_;
+  Handle(AIS_InteractiveObject) overlay_;
+  int overlayFaces_ = 0;
   bool handleOn_ = false, handleDrag_ = false;
   P3 handleBase_{}, handleDir_{};
   double handleDepth_ = 0;

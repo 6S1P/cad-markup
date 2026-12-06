@@ -430,6 +430,26 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
     note->setObjectName("panelHint");
     rows_->addRow(note);
   }
+  // Assemblies: which part the feature builds in (Edit Part in SolidWorks), as a list of parts.
+  const json parts = doc_.value("parts", json::array());
+  if (parts.is_array() && !parts.empty() && !expressionMode()) {
+    consumed_ << "part";
+    auto* combo = new QComboBox(form_);
+    combo->setObjectName("edit:part");
+    combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    combo->setMinimumContentsLength(10);
+    combo->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    for (const auto& p : parts)
+      combo->addItem(QString::fromStdString(p.value("name", p.value("id", ""))), QString::fromStdString(p.value("id", "")));
+    const QString current = QString::fromStdString(feature_.value("part", parts[0].value("id", "")));
+    combo->setCurrentIndex(std::max(0, combo->findData(current)));
+    combo->setToolTip("The part this feature is built in");
+    rows_->addRow("In part", combo);
+    containers_["part"] = combo;
+    connect(combo, &QComboBox::activated, this, [this, combo](int) {
+      if (!refreshing_) emitNow("part", combo->currentData().toString().toStdString());
+    });
+  }
   for (auto it = feature_.begin(); it != feature_.end(); ++it) {
     const QString key = QString::fromStdString(it.key());
     if (!consumed_.contains(key)) addGenericRows(it.value(), key, 0);

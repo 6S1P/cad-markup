@@ -266,6 +266,18 @@ void MainWindow::buildUi() {
   connect(tree_, &FeatureTree::editFeatureRequested, this, [this](const QString& id) { openEditFeature(id); });
   connect(tree_, &FeatureTree::editSketchRequested, this, [this](const QString& id) { openSketchEditor(id); });
   connect(tree_, &FeatureTree::partAction, this, &MainWindow::partAction);
+  connect(tree_, &FeatureTree::partsSelected, this, [this](const QStringList& parts) {
+    const json& doc = model_->doc();
+    const json docParts = doc.value("parts", json::array());
+    const std::string first = docParts.empty() ? "" : docParts[0].value("id", "");
+    QStringList ids;
+    for (const auto& f : doc.value("features", json::array()))
+      if (parts.contains(QString::fromStdString(f.value("part", first)))) ids << QString::fromStdString(f.value("id", ""));
+    showModel();
+    tree_->selectIds(ids);
+    viewer_->highlightFeatures(ids);
+    chat_->selectionChanged();
+  });
   connect(tree_, &FeatureTree::newSheet, this, &MainWindow::newSheet);
   connect(tree_, &FeatureTree::removeSheet, this, [this](const QString& id) {
     json keep = json::array();
@@ -557,8 +569,14 @@ void MainWindow::insertFeature(const QString& command) {
       f["plane"] = "YZ";
     }
   }
-  if (part.empty() && !solidSources.isEmpty()) part = featureOf(solidSources.first()).value("part", std::string());
-  if (part.empty() && !features.empty()) part = features.back().value("part", std::string());
+  {
+    QStringList hints;
+    if (!sketchId.isEmpty()) hints << sketchId;
+    for (const Pick& p : viewer_->picks())
+      if ((p.kind == "face" || p.kind == "edge") && !p.feature.isEmpty()) hints << p.feature;
+    hints << solidSources;
+    if (part.empty()) part = targetPart(hints);
+  }
   if (!part.empty()) f["part"] = part;
   // SolidWorks-style names (Boss-Extrude1, Fillet2, ...) and a fresh id.
   int number = 1;
@@ -638,7 +656,12 @@ void MainWindow::newSketch(const json& plane) {
   while (names.contains(QString("Sketch%1").arg(number)) || ids.contains(QString("sketch%1").arg(number))) ++number;
   const QString id = QString("sketch%1").arg(number), name = QString("Sketch%1").arg(number);
   json f = {{"id", id.toStdString()}, {"type", "sketch"}, {"name", name.toStdString()}, {"plane", plane}, {"entities", json::array()}};
-  if (!features.empty() && features.back().contains("part")) f["part"] = features.back()["part"];
+  {
+    QStringList hints;  // a sketch on a face is in that face's part
+    if (plane.is_object() && plane.contains("feature") && plane["feature"].is_string()) hints << QString::fromStdString(plane["feature"].get<std::string>());
+    const std::string part = targetPart(hints);
+    if (!part.empty()) f["part"] = part;
+  }
   json op = {{"op", "insert"}, {"feature", f}};
   if (doc.contains("rollback") && doc["rollback"].is_string()) op["after"] = doc["rollback"];
   editId_ = id;
@@ -1339,6 +1362,7 @@ void MainWindow::onRebuilt(BuildPtr r) {
   const bool pickingPreBody = !editId_.isEmpty() && editPrePick_ && !editPanel_->pickKind().isEmpty();
   if (!pickingPreBody) viewer_->showResult(r);
   else qInfo().noquote() << QString("[perf] onRebuilt version=%1 full display deferred during pre-feature picking").arg(r->version);
+  viewer_->setPreviewOverlay(pickingPreBody ? r : nullptr, editId_);  // the result, before OK
   syncMeshes();
   if (wasWelcome && stageStack_->currentWidget() == viewArea_) QTimer::singleShot(150, viewer_, &Viewer::fit);
   {  // reference planes and axes
@@ -1638,6 +1662,24 @@ void MainWindow::setEditDepth(double depth) {
     if (g.value("id", "") == editId_.toStdString()) editPanel_->showFeature(g, model_->doc(), model_->last());
 }
 
+std::string MainWindow::targetPart(const QStringList& hints) const {
+  const json& doc = model_->doc();
+  const json parts = doc.value("parts", json::array());
+  if (!parts.is_array() || parts.empty()) return {};
+  const json features = doc.value("features", json::array());
+  auto partOf = [&](const QString& id) -> std::string {
+    for (const auto& f : features)
+      if (QString::fromStdString(f.value("id", "")) == id) return f.value("part", parts[0].value("id", ""));
+    return {};
+  };
+  for (const QString& h : hints)
+    if (const std::string p = partOf(h); !p.empty()) return p;
+  if (const QStringList rows = tree_->selectedParts(); !rows.isEmpty()) return rows.first().toStdString();
+  for (const QString& id : tree_->selectedIds())
+    if (const std::string p = partOf(id); !p.empty()) return p;
+  return features.empty() ? parts[0].value("id", "") : features.back().value("part", parts[0].value("id", ""));
+}
+
 void MainWindow::finishEditUi() {
   closingEdit_ = true;
   editId_.clear();
@@ -1650,6 +1692,7 @@ void MainWindow::finishEditUi() {
   sketchEditor_->clear();
   viewer_->endSketch();
   viewer_->setPreviewFeature({});
+  viewer_->setPreviewOverlay(nullptr, {});
   viewer_->setDepthHandle(false);
   viewer_->setPickMode({});
   edgesAct_->setChecked(editEdgesBefore_);
@@ -1882,6 +1925,7 @@ void MainWindow::setEditPickDisplay(bool on) {
   if (on) refreshEditSelection(model_->last());
   else {
     editSelectionBusy_ = false;
+    viewer_->setPreviewOverlay(nullptr, {});
     if (model_->last()) viewer_->showResult(model_->last());
   }
 }
@@ -2327,11 +2371,18 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
         else if (item.startsWith("pick=")) {  // pick=edge:3,7
           QList<Pick> picks;
           for (const QString& n : item.mid(5).section(':', 1).split(',', Qt::SkipEmptyParts)) picks.push_back(Pick{item.mid(5).section(':', 0, 0), n.toInt(), {}});
-          viewer_->setPicks(picks);
+          if (const BuildPtr b = model_->last())  // a face knows its feature (and so its part)
+            for (Pick& pk : picks)
+              if (pk.kind == "face" && pk.index >= 0 && size_t(pk.index) < b->faceOwner.size()) pk.feature = QString::fromStdString(b->faceOwner[size_t(pk.index)]);
+          if (!editId_.isEmpty() && !picks.isEmpty() && picks.first().kind == editPanel_->pickKind()) toggleEditPick(picks.first().index);  // inside a command: add it
+          else viewer_->setPicks(picks);
         }
         else if (item == "accept") acceptEdit();
         else if (item == "cancel") cancelEdit();
-        else if (item.startsWith("depthdrag=")) {  // drag the depth arrow's tip to where depth N would be
+        else if (item.startsWith("partclick=")) {  // partclick=id or id:shift / id:ctrl
+          const QString how = item.mid(10).section(':', 1);
+          tree_->clickPart(item.mid(10).section(':', 0, 0), how == "shift" ? Qt::ShiftModifier : how == "ctrl" ? Qt::ControlModifier : Qt::NoModifier);
+        } else if (item.startsWith("depthdrag=")) {  // drag the depth arrow's tip to where depth N would be
           if (viewer_->depthHandleShown()) {
             const double want = item.mid(10).toDouble(), now = viewer_->depthHandleDepth();
             const QPointF a = viewer_->depthHandleBase(), t = viewer_->depthHandleTip();
@@ -2474,12 +2525,13 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       report["refGeometry"] = viewer_->refGeometryCount();
       report["rollback"] = model_->doc().value("rollback", json());
       report["previewFaces"] = viewer_->previewFaceCount();
+      report["previewOverlay"] = viewer_->previewOverlayFaces();
       report["depthHandle"] = viewer_->depthHandleShown() ? viewer_->depthHandleDepth() : 0.0;
       report["sketchEntities"] = sketchEditor_->isVisible() ? sketchEditor_->entities() : json::array();
       report["sketchStatus"] = sketchEditor_->definitionStatus().toStdString();
       json docFeatures = json::array();
       for (const auto& f : model_->doc().value("features", json::array()))
-        docFeatures.push_back({{"id", f.value("id", "")}, {"name", f.value("name", "")}, {"type", f.value("type", "")}});
+        docFeatures.push_back({{"id", f.value("id", "")}, {"name", f.value("name", "")}, {"type", f.value("type", "")}, {"part", f.value("part", "")}});
       report["docFeatures"] = docFeatures;
       if (model_->last()) {
         json statuses = json::object();

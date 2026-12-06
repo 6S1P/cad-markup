@@ -645,6 +645,13 @@ int main(int argc, char** argv) {
     check(std::abs(dragged["depthHandle"].toDouble() - 8) < 0.05 && dragged["volume"].toDouble() < open["volume"].toDouble() - 1,
           "command extrude: dragging the depth arrow to 8 mm makes it 8 mm deep");
     check(kept["depthHandle"].toDouble() == 0, "command extrude: after OK the depth arrow is gone");
+    QJsonObject parts = commandRun("parts-shift", folders, "partclick=box;partclick=lid:shift");
+    check(parts["selected"].toArray().size() == 8, "tree: Shift-click selects every part from the first to the second (all 8 features)");
+    QJsonObject fillet2 = commandRun("fillet-live", examples.filePath("bracket.cad.json"), "fillet;pick=edge:0");
+    check(fillet2["previewOverlay"].toInt() > 0, "command fillet: the fillet shows yellow while edges are picked, before OK");
+    auto partOfNew = [](const QJsonObject& rep) { const QJsonArray a = rep["docFeatures"].toArray(); return a.isEmpty() ? QString() : a.last().toObject()["part"].toString(); };
+    check(partOfNew(commandRun("part-row", folders, "partclick=box;chamfer")) == "box", "assembly: a chamfer with the Box part row selected goes in Box (not the last part)");
+    check(partOfNew(commandRun("part-face", folders, "pick=face:0;shell")) == "box", "assembly: a shell on a picked Box face goes in Box");
     QJsonObject dropped = commandRun("extrude-cancel", folders, "select=lid_sketch;extrude-cut;cancel");
     check(dropped["editing"].toString().isEmpty() && !hasFeature(dropped, "Cut-Extrude1"),
           "command extruded cut: Cancel removes the new feature");
