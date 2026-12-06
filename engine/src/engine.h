@@ -2,6 +2,7 @@
 #pragma once
 
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -59,6 +60,8 @@ public:
   void clearCache() {
     cache_.clear();
     placed_.clear();
+    checked_.clear();
+    checkEach_.clear();
   }
   Kernel& kernel() { return kernel_; }
 
@@ -75,6 +78,8 @@ private:
   Kernel& kernel_;
   std::map<std::string, Step> cache_;  // key = hash of everything this step depends on
   std::map<std::string, Placed> placed_;  // part id -> its placed shape from the last rebuild
+  std::set<std::string> checked_;    // last-step keys of part bodies that passed the geometry check
+  std::set<std::string> checkEach_;  // parts whose final check failed: every step is checked
 };
 
 }  // namespace cad

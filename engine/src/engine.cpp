@@ -79,7 +79,10 @@ RebuildResult Engine::rebuild(const Document& doc) {
     const std::string partId = f.part.empty() ? firstPart : f.part;
     State& st = states[partId];
     std::string& key = keys[partId];
-    if (key.empty()) key = hashKey("cadengine v1 part " + partId);
+    if (key.empty()) {
+      st.checkEach = checkEach_.count(partId) > 0;
+      key = hashKey("cadengine v1 part " + partId + (st.checkEach ? " check each step" : ""));
+    }
     if (f.type == "fillet" || f.type == "chamfer" || f.type == "shell") res.before.emplace(f.id, st);
     FeatureStatus fs;
     fs.id = f.id;
@@ -146,6 +149,28 @@ RebuildResult Engine::rebuild(const Document& doc) {
   }
 
   cache_ = std::move(next);  // keep only what the latest rebuild used
+
+  // One geometry check per part whose body changed since it last passed (adds and cuts leave
+  // it to here). If it fails, that part is built again checking every step, so the feature
+  // that broke it gets the error, as if each step had been checked.
+  std::set<std::string> checkedNow;
+  bool again = false;
+  for (const auto& [partId, st] : states) {
+    const std::string& key = keys[partId];
+    if (st.checkEach) {
+      if (st.failed.empty()) checkEach_.erase(partId);  // fixed: back to one check per part
+      continue;
+    }
+    if (!st.body || !st.unchecked) continue;
+    if (checked_.count(key) || kernel_.isValid(st.body)) {
+      checkedNow.insert(key);
+    } else {
+      checkEach_.insert(partId);
+      again = true;
+    }
+  }
+  checked_ = std::move(checkedNow);
+  if (again) return rebuild(doc);
   if (doc.parts.empty()) {
     res.body = states[""].body;
     res.faceOwner = states[""].faceOwner;
