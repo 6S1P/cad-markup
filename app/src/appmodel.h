@@ -26,7 +26,11 @@ struct BuildResult {
   std::vector<cad::PartResult> parts;  // assemblies: one per part (empty = a single part)
   std::map<std::string, cad::State> before;  // pre-feature bodies and owners for edit picking
   std::map<std::string, cad::Frame> sketchFrames;  // evaluated planes for graphical sketch editing
+  // The shared parameters plus every part's own whose name no other part uses (for values not
+  // tied to one feature); paramsOf(feature) is exact.
   std::map<std::string, double> params;
+  std::map<std::string, std::map<std::string, double>> partParams;  // parts with their own: shared + own
+  const std::map<std::string, double>& paramsOf(const std::string& featureId) const;
   QString error;  // the whole document failed (bad parameters, unreadable)
   double volume = 0;
   std::array<cad::Vec3, 2> bbox{};

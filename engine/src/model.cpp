@@ -106,6 +106,10 @@ Document parseDocument(const std::string& text) {
       part.name = p.value("name", part.id);
       for (const char* k : {"at", "rotate"})
         if (p.contains(k)) part.placement[k] = p[k];
+      if (p.contains("parameters")) {
+        if (!p["parameters"].is_object()) throw ParseError("part \"" + part.id + "\": \"parameters\" must be an object");
+        part.parameters = p["parameters"];
+      }
       doc.parts.push_back(std::move(part));
     }
   }
@@ -152,7 +156,64 @@ Document parseDocument(const std::string& text) {
     throw ParseError("rollback refers to unknown feature \"" + doc.rollback + "\"");
   }
   resolveParameters(doc.parameters);  // fail early on bad parameters
+  for (const Part& p : doc.parts)
+    if (!p.parameters.empty()) resolvePartParameters(doc.parameters, p.parameters, p.id);
   return doc;
+}
+
+std::map<std::string, double> resolvePartParameters(const json& shared, const json& own, const std::string& partId) {
+  json all = shared.is_object() ? shared : json::object();
+  for (auto it = own.begin(); it != own.end(); ++it) {
+    if (all.contains(it.key()))
+      throw ParseError("part \"" + partId + "\": parameter \"" + it.key() + "\" is also a shared parameter; rename one");
+    all[it.key()] = it.value();
+  }
+  try {
+    return resolveParameters(all);
+  } catch (const ParseError& e) {
+    throw ParseError("part \"" + partId + "\": " + e.what());
+  }
+}
+
+namespace {
+void namesIn(const json& v, std::set<std::string>& out) {
+  if (v.is_string()) {
+    for (const auto& n : exprNames(v.get<std::string>())) out.insert(n);
+  } else if (v.is_structured()) {
+    for (const auto& e : v) namesIn(e, out);
+  }
+}
+}  // namespace
+
+std::map<std::string, std::set<std::string>> parameterUsers(const Document& doc) {
+  std::map<std::string, std::set<std::string>> users;
+  if (doc.parts.empty()) return users;
+  // Shared parameters each shared parameter depends on (itself included).
+  std::map<std::string, std::set<std::string>> closure;
+  std::function<const std::set<std::string>&(const std::string&)> deps = [&](const std::string& name) -> const std::set<std::string>& {
+    auto done = closure.find(name);
+    if (done != closure.end()) return done->second;
+    std::set<std::string>& out = closure[name];
+    out.insert(name);
+    std::set<std::string> direct;
+    if (doc.parameters.contains(name)) namesIn(doc.parameters[name], direct);
+    for (const auto& n : direct)
+      if (doc.parameters.contains(n) && !out.count(n))
+        for (const auto& d : deps(n)) out.insert(d);
+    return out;
+  };
+  std::map<std::string, std::set<std::string>> names;  // part -> names it uses
+  for (const Part& p : doc.parts) {
+    namesIn(p.placement, names[p.id]);
+    namesIn(p.parameters, names[p.id]);
+  }
+  for (const Feature& f : doc.features) namesIn(f.data, names[f.part.empty() ? doc.parts[0].id : f.part]);
+  for (const auto& [part, used] : names)
+    for (const auto& n : used)
+      if (doc.parameters.contains(n))
+        for (const auto& d : deps(n)) users[d].insert(part);
+  for (auto it = doc.parameters.begin(); it != doc.parameters.end(); ++it) users[it.key()];  // unused ones too
+  return users;
 }
 
 Document loadDocument(const std::string& path) {

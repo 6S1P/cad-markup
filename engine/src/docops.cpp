@@ -168,14 +168,25 @@ void applyOne(json& root, const json& op, json& inverse, std::string& line, std:
     line = "Moved " + nameOf(feat);
   } else if (kind == "param") {
     std::string name = op.at("name").get<std::string>();
-    if (!root.contains("parameters") || !root["parameters"].is_object()) root["parameters"] = json::object();
-    json& ps = root["parameters"];
+    const std::string part = op.value("part", "");
+    json* owner = &root;
+    if (!part.empty()) {  // a part's own parameter
+      owner = nullptr;
+      if (root.contains("parts") && root["parts"].is_array())
+        for (auto& p : root["parts"])
+          if (p.value("id", "") == part) owner = &p;
+      if (!owner) throw DocError("no part \"" + part + "\"");
+    }
+    if (!owner->contains("parameters") || !(*owner)["parameters"].is_object()) (*owner)["parameters"] = json::object();
+    json& ps = (*owner)["parameters"];
     json old = ps.contains(name) ? ps[name] : json();
     json value = op.contains("value") ? op["value"] : json();
     if (value.is_null()) ps.erase(name);
     else ps[name] = value;
+    if (ps.empty() && !part.empty()) owner->erase("parameters");
     inverse = {{"op", "param"}, {"name", name}, {"value", old}};
-    line = "Parameter " + name + " " + show(old) + " → " + show(value);
+    if (!part.empty()) inverse["part"] = part;
+    line = "Parameter " + (part.empty() ? "" : part + ".") + name + " " + show(old) + " → " + show(value);
   } else if (kind == "rollback") {
     json old = root.contains("rollback") ? root["rollback"] : json();
     json value = op.contains("id") ? op["id"] : json();

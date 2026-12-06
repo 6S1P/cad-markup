@@ -93,3 +93,33 @@ TEST_CASE("parts: moving a part reuses every cached feature step") {
   CHECK(r.rebuilt == 0);
   CHECK(kernel().bounds(r.body)[1].z == doctest::Approx(52).epsilon(1e-6));
 }
+
+TEST_CASE("scoped parameters: each part has its own, next to the shared ones") {
+  const char* text = R"({"version": 1, "units": "mm", "parameters": {"case_w": 40, "gap": "case_w / 4"},
+  "parts": [{"id": "case", "name": "Case", "parameters": {"t": 10}},
+            {"id": "bezel", "name": "Bezel", "parameters": {"t": 2, "inner": "case_w - 2 * t"}, "at": [0, 0, "t * 10"]},
+            {"id": "spare", "name": "Spare"}],
+  "features": [
+    {"id": "s1", "type": "sketch", "part": "case", "plane": "XY", "entities": [{"type": "rectangle", "width": "case_w", "height": "case_w"}]},
+    {"id": "e1", "type": "extrude", "part": "case", "sketch": "s1", "depth": "t"},
+    {"id": "s2", "type": "sketch", "part": "bezel", "plane": "XY", "entities": [{"type": "rectangle", "width": "inner", "height": "inner"}]},
+    {"id": "e2", "type": "extrude", "part": "bezel", "sketch": "s2", "depth": "t"},
+    {"id": "s3", "type": "sketch", "part": "spare", "plane": "XY", "entities": [{"type": "circle", "r": 1}]},
+    {"id": "e3", "type": "extrude", "part": "spare", "sketch": "s3", "depth": 1}]})";
+  Document doc = parseDocument(text);
+  Engine e(kernel());
+  auto r = e.rebuild(doc);
+  REQUIRE(r.ok());
+  CHECK(r.parts[0].volume == doctest::Approx(40 * 40 * 10).epsilon(1e-6));
+  CHECK(r.parts[1].volume == doctest::Approx(36 * 36 * 2).epsilon(1e-6));
+  CHECK(r.paramsFor("bezel").at("inner") == doctest::Approx(36));
+  CHECK(r.paramsFor("spare").count("t") == 0);
+  auto users = parameterUsers(doc);
+  CHECK(users["case_w"] == std::set<std::string>{"case", "bezel"});
+  CHECK(users["gap"].empty());
+  // A shared name cannot also be a part's.
+  CHECK_THROWS_WITH_AS(parseDocument(R"({"version": 1, "parameters": {"t": 1}, "parts": [{"id": "a", "parameters": {"t": 2}}], "features": []})"),
+                       doctest::Contains("also a shared parameter"), ParseError);
+  CHECK_THROWS_WITH_AS(parseDocument(R"({"version": 1, "parts": [{"id": "a", "parameters": {"t": "nope"}}], "features": []})"),
+                       doctest::Contains("part \"a\""), ParseError);
+}

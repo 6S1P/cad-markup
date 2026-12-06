@@ -12,6 +12,14 @@ bool BuildResult::ok() const {
   return true;
 }
 
+const std::map<std::string, double>& BuildResult::paramsOf(const std::string& featureId) const {
+  if (const cad::FeatureStatus* f = status(featureId)) {
+    auto it = partParams.find(f->part);
+    if (it != partParams.end()) return it->second;
+  }
+  return params;
+}
+
 const cad::FeatureStatus* BuildResult::status(const std::string& id) const {
   for (const auto& f : features) {
     if (f.id == id) return &f;
@@ -137,6 +145,16 @@ void AppModel::scheduleRebuild() {
       r->before = std::move(rr.before);
       r->sketchFrames = std::move(rr.sketchFrames);
       r->params = rr.parameters;
+      r->partParams = rr.partParameters;
+      {
+        std::map<std::string, int> seen;
+        for (const auto& [part, values] : rr.partParameters)
+          for (const auto& [name, value] : values)
+            if (!rr.parameters.count(name)) ++seen[name];
+        for (const auto& [part, values] : rr.partParameters)
+          for (const auto& [name, value] : values)
+            if (seen.count(name) && seen[name] == 1) r->params[name] = value;
+      }
       r->rebuilt = rr.rebuilt;
       r->reused = rr.reused;
       r->ms = rr.ms;

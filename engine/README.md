@@ -260,6 +260,11 @@ A document can hold several parts. List them in `"parts"` and give each feature 
 - The result is a compound of the placed parts; every face still knows its feature. The CLI
   report lists `parts` with volume and face count. Parts don't cut or join each other.
 - A document without `"parts"` is a single part, exactly as before.
+- **Part parameters.** A part may have its own `"parameters"` (`{"id": "bezel", "parameters":
+  {"wall_t": 1.5, "inner": "case_w - 2 * wall_t"}}`): its features and placement see them next to
+  the document's shared parameters (which they may use); a name can't be both. Doc op:
+  `{"op": "param", "part": "bezel", "name": "wall_t", "value": 2}`. `parameterUsers(doc)` tells
+  which parts each shared parameter affects.
 - Doc op: `{"op": "parts", "value": [...]}` sets the list (a part still used by features
   can't be removed). Move a feature with `{"op": "set", "id", "path": "part", "value": "lid"}`.
 

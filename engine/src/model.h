@@ -2,6 +2,7 @@
 #pragma once
 
 #include <map>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -30,6 +31,9 @@ struct Feature {
 struct Part {
   std::string id, name;
   json placement = json::object();  // {"at": [x, y, z], "rotate": {"axis": "z", "angle": 90}}
+  // The part's own parameters (name -> number or expression). Its features and placement see
+  // them next to the document's shared parameters; a name may not be both.
+  json parameters = json::object();
 };
 
 struct Document {
@@ -61,6 +65,13 @@ Document loadDocument(const std::string& path);
 // Evaluates all parameters (they may refer to each other). Throws ParseError on
 // unknown names, cycles or bad expressions.
 std::map<std::string, double> resolveParameters(const json& parameters);
+
+// The parameters a part's features see: the shared ones plus the part's own. Throws ParseError.
+std::map<std::string, double> resolvePartParameters(const json& shared, const json& own, const std::string& partId);
+
+// For each shared parameter, the parts that use it (in features, placement or their own
+// parameters, directly or through other shared parameters). Empty when there are no parts.
+std::map<std::string, std::set<std::string>> parameterUsers(const Document& doc);
 
 // Ids of earlier features a feature refers to (sketch, selector "feature" fields).
 std::vector<std::string> featureRefs(const json& data);

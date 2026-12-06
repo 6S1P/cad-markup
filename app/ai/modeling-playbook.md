@@ -102,6 +102,11 @@ Values may be numbers or expressions with parameters ("w/2 + 3", sin/cos in degr
   patterns see only it) and is then turned about its origin and moved. Build each part at the
   origin in its own coordinates and place it with "at"; set the list with {op: "parts", value}.
   Use parts only when the user wants separate pieces (box + lid), not for features of one solid.
+- Parameters in assemblies: values only one part uses go in that part's own "parameters"
+  ({"id": "bezel", "parameters": {"wall_t": 1.5}}; set with {op: "param", part: "bezel", name,
+  value}); its features and placement see them by plain name. Only values that are really
+  shared (overall size, gasket, PCB size) stay in the document's "parameters"; the summary shows
+  which parts each shared one affects. A name can't be both shared and a part's own.
 - feature "suppressed": true skips it; document "rollback": id stops the rebuild after it.
 - feature "folder": "Boss ears" (or "Bezel/Boss ears" to nest) groups it in a collapsible folder in the
   tree. Display only: it never changes the build order or geometry. Use folders for big parts

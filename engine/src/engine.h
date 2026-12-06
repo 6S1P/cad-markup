@@ -39,7 +39,13 @@ struct RebuildResult {
   std::vector<PartResult> parts;       // one per part (empty when the document has no parts)
   std::map<std::string, State> before;  // pre-feature bodies for fillet/chamfer/shell picking
   std::map<std::string, Frame> sketchFrames;  // evaluated planes for the graphical sketch editor
-  std::map<std::string, double> parameters;
+  std::map<std::string, double> parameters;  // the shared (document) parameters
+  std::map<std::string, std::map<std::string, double>> partParameters;  // parts with their own: shared + own
+  // What a part's features see (the shared parameters for a part without its own).
+  const std::map<std::string, double>& paramsFor(const std::string& part) const {
+    auto it = partParameters.find(part);
+    return it == partParameters.end() ? parameters : it->second;
+  }
   int rebuilt = 0, reused = 0;
   double ms = 0;
   bool ok() const;  // no feature failed

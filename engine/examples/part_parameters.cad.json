@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "units": "mm",
+  "parameters": {
+    "case_w": 50,
+    "case_d": 36
+  },
+  "parts": [
+    {"id": "case", "name": "Case", "parameters": {"wall": 2, "case_h": 12}},
+    {"id": "bezel", "name": "Bezel", "at": [0, 0, 20], "parameters": {"wall": 1.5, "rim": 3}}
+  ],
+  "features": [
+    {"id": "case_sketch", "type": "sketch", "name": "Case outline", "part": "case", "plane": "XY",
+     "entities": [{"type": "rectangle", "width": "case_w", "height": "case_d", "r": 4}]},
+    {"id": "case_body", "type": "extrude", "name": "Case body", "part": "case", "sketch": "case_sketch", "depth": "case_h"},
+    {"id": "case_shell", "type": "shell", "name": "Hollow out", "part": "case", "faces": {"feature": "case_body", "at": "+z"}, "thickness": "wall"},
+    {"id": "bezel_sketch", "type": "sketch", "name": "Bezel outline", "part": "bezel", "plane": "XY",
+     "entities": [{"type": "rectangle", "width": "case_w", "height": "case_d", "r": 4},
+                  {"type": "rectangle", "width": "case_w - 2 * rim", "height": "case_d - 2 * rim", "r": 2}]},
+    {"id": "bezel_ring", "type": "extrude", "name": "Bezel ring", "part": "bezel", "sketch": "bezel_sketch", "depth": "wall"}
+  ]
+}

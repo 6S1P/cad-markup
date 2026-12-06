@@ -67,6 +67,8 @@ RebuildResult Engine::rebuild(const Document& doc) {
   auto t0 = std::chrono::steady_clock::now();
   RebuildResult res;
   res.parameters = resolveParameters(doc.parameters);
+  for (const Part& p : doc.parts)
+    if (!p.parameters.empty()) res.partParameters[p.id] = resolvePartParameters(doc.parameters, p.parameters, p.id);
 
   // Each part builds its own solid from its own features, with its own cache chain.
   const std::string firstPart = doc.parts.empty() ? "" : doc.parts[0].id;
@@ -96,7 +98,7 @@ RebuildResult Engine::rebuild(const Document& doc) {
       continue;
     }
 
-    key = stepKey(key, f, res.parameters);
+    key = stepKey(key, f, res.paramsFor(partId));
     auto hit = cache_.find(key);
     if (hit != cache_.end()) {
       st = hit->second.state;
@@ -117,7 +119,7 @@ RebuildResult Engine::rebuild(const Document& doc) {
             throw FeatureError("depends on " + ref + ", which is suppressed", "unsuppress " + ref + " or remove this feature");
           }
         }
-        fs.warning = runFeature(kernel_, f, res.parameters, work);
+        fs.warning = runFeature(kernel_, f, res.paramsFor(partId), work);
         fs.status = "ok";
         st = std::move(work);
       } catch (const FeatureError& e) {
@@ -160,6 +162,7 @@ RebuildResult Engine::rebuild(const Document& doc) {
       pr.name = p.name;
       pr.faceStart = int(res.faceOwner.size());
       const State& st = states[p.id];
+      const Params& pp = res.paramsFor(p.id);
       if (st.body) {
         Shape s = st.body;
         try {
@@ -173,16 +176,16 @@ RebuildResult Engine::rebuild(const Document& doc) {
               else if (a == "y") axis = {0, 1, 0};
               else if (a == "z") axis = {0, 0, 1};
               else if (a.is_array() && a.size() == 3)
-                axis = {evalValue(a[0], res.parameters, "axis"), evalValue(a[1], res.parameters, "axis"), evalValue(a[2], res.parameters, "axis")};
+                axis = {evalValue(a[0], pp, "axis"), evalValue(a[1], pp, "axis"), evalValue(a[2], pp, "axis")};
               else throw FeatureError("rotate \"axis\" must be \"x\", \"y\", \"z\" or [x, y, z]");
             }
-            double angle = r.contains("angle") ? evalValue(r["angle"], res.parameters, "rotate angle") : 0;
+            double angle = r.contains("angle") ? evalValue(r["angle"], pp, "rotate angle") : 0;
             if (angle != 0) s = kernel_.rotate(s, {0, 0, 0}, axis, angle);
           }
           if (p.placement.contains("at")) {
             const json& a = p.placement["at"];
             if (!a.is_array() || a.size() != 3) throw FeatureError("\"at\" must be [x, y, z]");
-            Vec3 at{evalValue(a[0], res.parameters, "at"), evalValue(a[1], res.parameters, "at"), evalValue(a[2], res.parameters, "at")};
+            Vec3 at{evalValue(a[0], pp, "at"), evalValue(a[1], pp, "at"), evalValue(a[2], pp, "at")};
             if (dot(at, at) > 0) s = kernel_.translate(s, at);
           }
         } catch (const std::exception& e) {
