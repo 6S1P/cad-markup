@@ -162,6 +162,34 @@ int main(int argc, char** argv) {
     check(args.contains("[The model now") && args.contains("Upright wall") && args.contains("Parameters:"),
           "progress: the message carries the model summary (no cad_read needed)");
   }
+  // Agent speed (docs/ARCHITECTURE_TODO.md #15, #16): app chats load only the CAD tools, and an
+  // "auto" chat (the default) runs edits on a fast model at low effort and plans new parts on
+  // the default model at high effort, switched in place.
+  for (const auto& [message, job] : std::initializer_list<std::pair<const char*, const char*>>{
+           {"edit please", "edit"}, {"please design a holder for this", "plan"}}) {
+    QString base = tmp.filePath(QString("route-") + job);
+    QString log = tmp.filePath(QString("fake-claude-route-") + job + ".log");
+    QProcess p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("CAD_MARKUP_PROFILE", tmp.filePath(QString("profile-route-") + job));
+    env.insert("CAD_MARKUP_CLAUDE", QDir(examples.filePath("../../test")).absoluteFilePath("fake-claude.mjs"));
+    env.insert("FAKE_CLAUDE_LOG", log);
+    env.remove("CAD_MARKUP_MODEL");
+    env.insert("CAD_MARKUP_DEMO_SEND", message);
+    p.setProcessEnvironment(env);
+    p.start(exe, {examples.filePath("bracket.cad.json"), "--shot", base + ".png", "--light"});
+    bool done = p.waitForFinished(90000);
+    if (!done) p.kill();
+    check(done && p.exitCode() == 0, QString("route %1: app ran and quit").arg(job));
+    QFile lf(log);
+    QString logged = lf.open(QIODevice::ReadOnly) ? QString::fromUtf8(lf.readAll()) : QString();
+    check(logged.contains("\"--strict-mcp-config\"") && !logged.contains("\"--model\""),
+          QString("route %1: only the CAD tools, no fixed --model").arg(job));
+    const bool edit = QString(job) == "edit";
+    check(logged.contains(edit ? "\"model\":\"sonnet\"" : "\"model\":\"default\"") &&
+              logged.contains(edit ? "\"effortLevel\":\"low\"" : "\"effortLevel\":\"high\""),
+          QString("route %1: switched model and effort for the job").arg(job));
+  }
   // Agent speed: while Claude is still writing a tool call, the status says so (not a frozen
   // "Thinking…"); after a turn, the status and turns.log say how long it took.
   {

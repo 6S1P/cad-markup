@@ -226,6 +226,7 @@ ChatPanel::ChatPanel(MainWindow* win, Relay* relay, Markup* markup)
   // + New: pick the model (speed) for the new chat; the last pick becomes the default.
   auto* newMenu = new QMenu(newBtn_);
   for (auto [m, label] : std::initializer_list<std::pair<const char*, const char*>>{
+           {"auto", "Auto · fast edits, best model for new parts"},
            {"", "Default model (your Claude Code setting)"}, {"opus", "Opus · best, slower"},
            {"sonnet", "Sonnet · balanced"}, {"haiku", "Haiku · fastest"}}) {
     QString model = m;
@@ -365,7 +366,8 @@ QString ChatPanel::systemPrompt() const {
 
 QString ChatPanel::defaultModel() const {
   if (qEnvironmentVariableIsSet("CAD_MARKUP_MODEL")) return qEnvironmentVariable("CAD_MARKUP_MODEL");
-  return QSettings().value("defaultModel").toString();
+  // Auto until the user picks a model for new chats ("" = their Claude Code default).
+  return QSettings().contains("defaultModel") ? QSettings().value("defaultModel").toString() : QString("auto");
 }
 
 void ChatPanel::warm(ClaudeProcess* p) {
@@ -807,7 +809,9 @@ void ChatPanel::deliver(const QString& sid, const Sent& msg) {
     wire(p);
     // The model as it is now, so Claude can start editing without a cad_read round trip
     // (docs/AGENT_SPEED.md). Built at send time, so a retry gets the current model too.
-    p->send(msg.text + "\n\n[The model now (what cad_read gives; no need to read it again):\n" + relay_->summary() + "]", msg.images);
+    // An "auto" chat plans new parts on the default model and does edits on a fast one.
+    const bool plan = ClaudeProcess::isPlanning(msg.text, win_->model()->doc().value("features", json::array()).empty());
+    p->send(msg.text + "\n\n[The model now (what cad_read gives; no need to read it again):\n" + relay_->summary() + "]", msg.images, plan);
   } else {
     json m = {{"text", msg.text.toStdString()}};
     if (!msg.images.isEmpty()) m["image"] = Relay::pngBase64(msg.images.first()).toStdString();
@@ -1245,7 +1249,7 @@ void ChatPanel::finishTiming(ClaudeProcess* p) {
   auto ms = [](qint64 v) { return v < 0 ? QString("-") : QString::number(v); };
   if (f.open(QIODevice::Append | QIODevice::Text))
     f.write(QString("%1  model=%2 total_ms=%3 first_text_ms=%4 first_tool_ms=%5 first_edit_ms=%6 tools=%7\n")
-                .arg(QDateTime::currentDateTime().toString(Qt::ISODate), p->model().isEmpty() ? "default" : p->model(), ms(total),
+                .arg(QDateTime::currentDateTime().toString(Qt::ISODate), p->model().isEmpty() ? "default" : p->model() == "auto" ? "auto-" + p->activeJob() : p->model(), ms(total),
                      ms(t.firstText), ms(t.firstTool), ms(t.firstEdit))
                 .arg(t.tools)
                 .toUtf8());
@@ -1257,7 +1261,7 @@ void ChatPanel::updateProgress() {
   if (!p || !p->busy()) return;
   qint64 t0 = turnStart_.value(id, 0);
   int s = t0 ? int((QDateTime::currentMSecsSinceEpoch() - t0) / 1000) : 0;
-  status_->setText(QString("%1 %2 s · %3").arg(activity_.value(id, "Working…")).arg(s).arg(ClaudeProcess::modelLabel(p->model())));
+  status_->setText(QString("%1 %2 s · %3").arg(activity_.value(id, "Working…")).arg(s).arg(p->activeLabel()));
 }
 
 void ChatPanel::showMoreMenu() {
@@ -1265,6 +1269,7 @@ void ChatPanel::showMoreMenu() {
   if (ClaudeProcess* p = app(current())) {
     QMenu* models = m.addMenu("Model for this chat");
     for (auto [mid, label] : std::initializer_list<std::pair<const char*, const char*>>{
+             {"auto", "Auto · fast edits, best model for new parts"},
              {"", "Default (your Claude Code setting)"}, {"opus", "Opus · best, slower"},
              {"sonnet", "Sonnet · balanced"}, {"haiku", "Haiku · fastest"}}) {
       QString model = mid;
