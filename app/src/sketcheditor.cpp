@@ -138,11 +138,14 @@ void ensureEntityIds(json& feature) {
   }
 }
 
-json stableRef(const json& feature, int entity, int segment) {
+json stableRef(const json& feature, int entity, int segment, const std::string& point = {}) {
   json out = {{"entity", feature["entities"][entity].value("id", "")}};
   if (segment >= 0) out["segment"] = segment;
+  if (!point.empty()) out["point"] = point;
   return out;
 }
+
+bool isDimensionType(const std::string& type) { return type == "length" || type == "distance" || type == "angle"; }
 
 void upgradeRelationRefs(json& feature) {
   json& relations = feature["relations"];
@@ -211,6 +214,8 @@ SketchEditor::SketchEditor(Viewer* viewer)
   add("Touch", "tangent", "Touch/tangent: select two lines, circles, or a line and circle");
   add("Equal", "equal", "Equal length or radius: select the reference, then the entity to change");
   add("Symmetry", "symmetric", "Symmetry: select source, target, then a guide line");
+  add("Dim", "dimension", "Smart Dimension: a line then empty space for its length, a circle then empty space for its "
+                          "diameter, or two lines, points or circles for a distance or angle");
   auto* relations = new QToolButton(bar_);
   relations->setText("Relations");
   relations->setToolTip("Show relation symbols on the sketch");
@@ -344,6 +349,9 @@ QString SketchEditor::hint() const {
   if (tool_ == "rectangle") return drawing_.isEmpty() ? "Click one rectangle corner" : "Click the opposite corner";
   if (tool_ == "circle") return drawing_.isEmpty() ? "Click the circle center" : "Click a point on the circle";
   if (tool_ == "symmetric") return "Select source, target, then guide line";
+  if (tool_ == "dimension")
+    return picked_.isEmpty() ? "Click a line, circle or point to dimension"
+                             : "Click a second line, circle or point, or empty space to dimension this one";
   if (tool_ == "parallel" || tool_ == "perpendicular" || tool_ == "collinear" || tool_ == "tangent" || tool_ == "equal")
     return "Select the reference, then the entity to change";
   return "Click a dimension to change it · select geometry for relations · middle/right-drag pans · wheel zooms";
@@ -485,6 +493,7 @@ void SketchEditor::draw(QPainter& painter) {
     }
   }
 
+  drawDimensionRelations(painter);
   if (relationsVisible_) drawRelations(painter);
 
   if (!drawing_.isEmpty() && hasHover_) {
@@ -526,6 +535,7 @@ SketchEditor::Ref SketchEditor::relationRef(const json& value) const {
     out.entity = value.get<int>();
   } else if (value.is_object()) {
     out.segment = value.value("segment", -1);
+    out.point = value.value("point", "");
     if (value.value("entity", json()).is_number_integer()) out.entity = value["entity"].get<int>();
     else if (value.value("entity", json()).is_string()) {
       const std::string id = value["entity"].get<std::string>();
@@ -542,6 +552,9 @@ SketchEditor::Ref SketchEditor::relationRef(const json& value) const {
 
 QPointF SketchEditor::relationAnchor(Ref ref) const {
   if (ref.entity < 0 || ref.entity >= int(entities_.size())) return {};
+  if (!ref.point.empty())
+    for (const PointHandle& handle : pointHandles())
+      if (handle.entity == ref.entity && handle.field == ref.point) return screen({handle.mm.x(), handle.mm.y()});
   const json& e = entities_[ref.entity];
   const std::string type = e.value("type", "");
   QPointF at;
@@ -588,6 +601,7 @@ void SketchEditor::drawRelations(QPainter& painter) {
   painter.setFont(QFont(painter.font().family(), 10, QFont::Bold));
   for (const json& relation : feature_.value("relations", json::array())) {
     const std::string type = relation.value("type", "");
+    if (isDimensionType(type)) continue;  // drawn as dimensions (drawDimensionRelations)
     QString label = type == "touch" || type == "tangent" ? "Touch / tangent" : QString::fromStdString(type);
     if (!label.isEmpty()) label[0] = label[0].toUpper();
     for (const char* key : {"a", "b", "guide"}) {
@@ -604,6 +618,32 @@ void SketchEditor::drawRelations(QPainter& painter) {
       painter.drawText(box, Qt::AlignCenter, relationGlyph(type));
       relationMarks_.push_back({box.adjusted(-3, -3, 3, 3), label});
     }
+  }
+}
+
+// Length / distance / angle dimensions stored as relations: their value at the middle, clickable.
+void SketchEditor::drawDimensionRelations(QPainter& painter) {
+  const json relations = feature_.value("relations", json::array());
+  const cad::Params params = build_ ? build_->params : cad::Params{};
+  for (int i = 0; i < int(relations.size()); ++i) {
+    const json& relation = relations[size_t(i)];
+    const std::string type = relation.value("type", "");
+    if (!isDimensionType(type)) continue;
+    double value = 0;
+    try {
+      value = cad::evalValue(relation.value("value", json(0)), params, "sketch dimension");
+    } catch (const std::exception&) {
+      continue;
+    }
+    const QPointF a = relationAnchor(relationRef(relation.value("a", json())));
+    const QPointF b = relation.contains("b") ? relationAnchor(relationRef(relation["b"])) : a;
+    const QPointF at = (a + b) * 0.5 + QPointF(0, -14);
+    if (relation.contains("b")) {
+      painter.setPen(QPen(theme::t().accent, 1, Qt::DashLine));
+      painter.drawLine(a, b);
+    }
+    const QString text = type == "angle" ? QString::number(value, 'g', 6) + QString::fromUtf8("\u00b0") : QString::number(value, 'g', 6);
+    drawDimension(painter, at, text, Dimension("relations." + QString::number(i), {}, value, -1, -1, Dimension::Kind::Relation));
   }
 }
 
@@ -716,6 +756,26 @@ void SketchEditor::mousePressEvent(QMouseEvent* event) {
   }
   if (tool_ == "line" || tool_ == "rectangle" || tool_ == "circle") {
     addPoint(local(event->position()));
+    return;
+  }
+  if (tool_ == "dimension") {
+    // A point (any, free or not) wins over the entity under it; empty space ends a one-pick dimension.
+    Ref ref;
+    for (const PointHandle& handle : pointHandles())
+      if (length(screen({handle.mm.x(), handle.mm.y()}) - event->position()) <= 8) {
+        ref = {handle.entity, -1, handle.field};
+        break;
+      }
+    if (ref.entity < 0) ref = entityAt(event->position());
+    if (ref.entity < 0) {
+      if (picked_.size() == 1) finishDimension();
+      update();
+      return;
+    }
+    if (!picked_.empty() && picked_.back() == ref) return;
+    picked_ << ref;
+    if (picked_.size() == 2) finishDimension();
+    update();
     return;
   }
   const Ref ref = entityAt(event->position());
@@ -840,6 +900,112 @@ void SketchEditor::finishDrag() {
               "Drag sketch geometry");
 }
 
+void SketchEditor::finishDimension() {
+  const QList<Ref> picks = picked_;
+  picked_.clear();
+  if (picks.isEmpty()) return;
+  const Ref a = picks[0];
+  const json& ea = entities_[size_t(a.entity)];
+  const std::string typeA = ea.value("type", "");
+  json relation;
+  if (picks.size() == 1) {
+    // One pick: a circle's diameter or a rectangle's side are values of the entity itself.
+    if (a.point.empty() && (typeA == "circle" || typeA == "rectangle")) {
+      for (int i = 0; i < int(dimensions_.size()); ++i) {
+        const Dimension& d = dimensions_[size_t(i)];
+        if (d.entity != a.entity) continue;
+        const bool wanted = typeA == "circle" ? d.kind == Dimension::Kind::Circle
+                                              : d.path.endsWith(a.segment == 1 || a.segment == 3 ? ".height" : ".width");
+        if (wanted) { editDimension(i); return; }
+      }
+      return;
+    }
+    if (!a.point.empty()) { notice_ = "A point needs a second pick to measure to"; update(); return; }
+    relation = {{"type", "length"}, {"a", relationRef(feature_, a)}};
+  } else {
+    const Ref b = picks[1];
+    relation = {{"type", "distance"}, {"a", relationRef(feature_, a)}, {"b", relationRef(feature_, b)}};
+    // Two lines that are not parallel make an angle.
+    const json& eb = entities_[size_t(b.entity)];
+    auto lineDir = [&](const json& e, const Ref& r) -> QPointF {
+      if (!r.point.empty()) return {};
+      if (e.value("type", "") == "line") return point(e["b"]) - point(e["a"]);
+      if (e.value("type", "") == "rectangle" && r.segment >= 0) return r.segment % 2 ? QPointF(0, 1) : QPointF(1, 0);
+      return {};
+    };
+    const QPointF da = lineDir(ea, a), db = lineDir(eb, b);
+    if (length(da) > 1e-9 && length(db) > 1e-9) {
+      const double sine = std::abs(da.x() * db.y() - da.y() * db.x()) / (length(da) * length(db));
+      if (sine > 0.02) relation["type"] = "angle";
+    }
+  }
+  double current = 0;
+  try {
+    current = cad::measureSketch(entities_, relation, build_ ? build_->params : cad::Params{});
+  } catch (const std::exception& e) {
+    notice_ = e.what();
+    update();
+    return;
+  }
+  const bool angle = relation["type"] == "angle";
+  bool ok = false;
+  const QString value = QInputDialog::getText(this, "Smart Dimension", angle ? "Angle (degrees, or an expression):" : "Value (mm, or an expression):",
+                                              QLineEdit::Normal, QString::number(current, 'g', 8), &ok);
+  if (ok) applyDimension(relation, value);
+}
+
+// Adds a dimension relation with `value` (a number, else an expression); refused if the
+// sketch cannot take it (its numbers would have to move).
+bool SketchEditor::applyDimension(json relation, const QString& value) {
+  bool isNumber = false;
+  const double number = value.trimmed().toDouble(&isNumber);
+  relation["value"] = isNumber ? json(number) : json(value.trimmed().toStdString());
+  json next = feature_;
+  ensureEntityIds(next);
+  upgradeRelationRefs(next);
+  // ids may have just been given: point the references at them
+  for (const char* key : {"a", "b"}) {
+    if (!relation.contains(key)) continue;
+    const Ref r = relationRef(relation[key]);
+    if (r.entity >= 0) relation[key] = relationRef(next, r);
+  }
+  next["relations"].push_back(relation);
+  json test = next["entities"];
+  try {
+    const std::string conflict = cad::applySketchRelations(test, next["relations"], build_ ? build_->params : cad::Params{});
+    if (!conflict.empty()) throw std::runtime_error(conflict);
+  } catch (const std::exception& e) {
+    notice_ = e.what();
+    update();
+    return false;
+  }
+  next["entities"] = test;
+  json ops = json::array({{{"op", "set"}, {"id", feature_.value("id", "")}, {"path", "entities"}, {"value", next["entities"]}},
+                          {{"op", "set"}, {"id", feature_.value("id", "")}, {"path", "relations"}, {"value", next["relations"]}}});
+  emitFeature(next, ops, "Add " + QString::fromStdString(relation["type"].get<std::string>()) + " dimension");
+  return true;
+}
+
+bool SketchEditor::addDimension(int a, const QString& pointA, int b, const QString& pointB, const QString& value) {
+  if (a < 0 || a >= int(entities_.size()) || b >= int(entities_.size())) return false;
+  json next = feature_;
+  ensureEntityIds(next);
+  json relation;
+  if (b < 0) {
+    relation = {{"type", "length"}, {"a", stableRef(next, a, -1, pointA.toStdString())}};
+  } else {
+    relation = {{"type", "distance"}, {"a", stableRef(next, a, -1, pointA.toStdString())}, {"b", stableRef(next, b, -1, pointB.toStdString())}};
+    const json& ea = entities_[size_t(a)];
+    const json& eb = entities_[size_t(b)];
+    if (pointA.isEmpty() && pointB.isEmpty() && ea.value("type", "") == "line" && eb.value("type", "") == "line") {
+      const QPointF da = point(ea["b"]) - point(ea["a"]), db = point(eb["b"]) - point(eb["a"]);
+      if (std::abs(da.x() * db.y() - da.y() * db.x()) / (length(da) * length(db)) > 0.02) relation["type"] = "angle";
+    }
+  }
+  if (next["entities"] != feature_["entities"]) feature_ = next;  // ids first, so references hold
+  return applyDimension(relation, value);
+}
+
 bool SketchEditor::dragPoint(int entity, const QString& field, double x, double y) {
   for (const PointHandle& handle : pointHandles()) {
     if (handle.entity != entity || handle.field != field.toStdString()) continue;
@@ -893,7 +1059,10 @@ void SketchEditor::editDimension(int index) {
   const Dimension& dimension = dimensions_[size_t(index)];
   const QString number = QString::number(dimension.value, 'g', 12);
   QString expression = number;
-  if (dimension.kind != Dimension::Kind::Line && !dimension.path.isEmpty()) {
+  if (dimension.kind == Dimension::Kind::Relation) {
+    const json& original = feature_["relations"][dimension.path.section('.', 1, 1).toInt()]["value"];
+    if (original.is_string()) expression = QString::fromStdString(original.get<std::string>());
+  } else if (dimension.kind != Dimension::Kind::Line && !dimension.path.isEmpty()) {
     const json& original = feature_["entities"][dimension.entity][dimension.path.section('.', -1).toStdString()];
     if (original.is_string()) expression = QString::fromStdString(original.get<std::string>());
   }
@@ -940,7 +1109,15 @@ bool SketchEditor::setDimensionText(int index, const QString& text, bool express
     }
     const double evaluated = cad::evalValue(entered, build_ ? build_->params : cad::Params{}, "sketch dimension");
     if (evaluated <= 0) { notice_ = "Dimensions must be greater than zero"; update(); return false; }
-    if (dimension.kind == Dimension::Kind::Field) {
+    if (dimension.kind == Dimension::Kind::Relation) {
+      const int n = dimension.path.section('.', 1, 1).toInt();
+      next["relations"][size_t(n)]["value"] = entered;
+      json test = next["entities"];
+      const std::string conflict = cad::applySketchRelations(test, next["relations"], build_ ? build_->params : cad::Params{});
+      if (!conflict.empty()) throw std::runtime_error(conflict);
+      op["path"] = dimension.path.toStdString() + ".value";
+      op["value"] = entered;
+    } else if (dimension.kind == Dimension::Kind::Field) {
       op["path"] = dimension.path.toStdString();
       op["value"] = entered;
       json* node = &next;
@@ -1003,7 +1180,7 @@ bool SketchEditor::setDimensionText(int index, const QString& text, bool express
 }
 
 json SketchEditor::relationRef(const json& feature, Ref ref) const {
-  return stableRef(feature, ref.entity, ref.segment);
+  return stableRef(feature, ref.entity, ref.segment, ref.point);
 }
 
 void SketchEditor::finishRelation() {

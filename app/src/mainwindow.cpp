@@ -1746,6 +1746,10 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
         sketchEditor_->dragPoint(1, "b", 50, 50);  // a dimensioned point: refused, nothing changes
         sketchEditor_->dragPoint(2, "b", 40, 30);  // the free post: follows up, stays perpendicular
       }
+      if (sketchAction == "smart-dimension") {
+        sketchEditor_->addDimension(1, "", -1, "", "40");  // the base is a number: refused
+        sketchEditor_->addDimension(2, "", -1, "", "25");  // the free post gets a length
+      }
       QApplication::processEvents();
       // captured even when other windows cover it.
       QString screenPath = path;

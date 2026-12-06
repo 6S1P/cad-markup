@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cmath>
 #include <functional>
+#include <map>
 #include <optional>
 
 namespace cad {
@@ -79,12 +80,16 @@ bool isFree(const json& entity, const std::string& field) {
 
 struct Ref {
   int entity = -1, segment = -1;
+  std::string point;    // a point of the entity by its field ("a", "center", "points.2"), or ""
+  int pointIndex = -1;  // that point in Entity::points
 };
 
 struct Relation {
   std::string type;
   Ref a, b, guide;
   int touchA = 0, touchB = 0;
+  double value = 0;  // length, distance (mm) or angle (radians) of a dimension
+  double side = 1;   // distance to a line: which side, as drawn
   // parallel / perpendicular / collinear: the angle from a to b to aim for (the nearest one
   // allowed, from the sketch as drawn), so the solver turns b the short way.
   double targetAngle = 0;
@@ -101,6 +106,7 @@ double number(const json& value, const Params& params) {
 
 struct Model {
   Geometry geometry;
+  std::vector<std::map<std::string, int>> pointFields;  // per entity: field -> point index
   std::vector<Variable> variables;
   std::vector<Relation> relations;
 
@@ -111,6 +117,7 @@ struct Model {
     Point p{number(value[0], params), number(value[1], params)};
     const int index = int(geometry[size_t(entity)].points.size());
     geometry[size_t(entity)].points.push_back(p);
+    pointFields[size_t(entity)][field] = index;
     if (isFree(source, field)) {
       if (value[0].is_number()) variables.push_back({Variable::Kind::X, entity, index, p.x, field, 0, 1});
       if (value[1].is_number()) variables.push_back({Variable::Kind::Y, entity, index, p.y, field, 1, 1});
@@ -118,8 +125,9 @@ struct Model {
     return index;
   }
 
-  int addFixedPoint(int entity, Point p) {
+  int addFixedPoint(int entity, Point p, const std::string& field) {
     const int index = int(geometry[size_t(entity)].points.size());
+    pointFields[size_t(entity)][field] = index;
     geometry[size_t(entity)].points.push_back(p);
     return index;
   }
@@ -134,6 +142,7 @@ struct Model {
   void load(const json& entities, const Params& params) {
     if (!entities.is_array()) throw FeatureError("sketch \"entities\" must be an array");
     geometry.resize(entities.size());
+    pointFields.resize(entities.size());
     for (int i = 0; i < int(entities.size()); ++i) {
       const json& source = entities[size_t(i)];
       Entity& out = geometry[size_t(i)];
@@ -143,7 +152,7 @@ struct Model {
         addPoint(i, source, source.at("b"), "b", params);
       } else if (out.type == "circle") {
         if (source.contains("center")) addPoint(i, source, source["center"], "center", params);
-        else addFixedPoint(i, {});
+        else addFixedPoint(i, {}, "center");
         out.radius = source.contains("d") ? addSize(i, source, "d", Variable::Kind::Radius, 0.5, params)
                                           : addSize(i, source, "r", Variable::Kind::Radius, 1, params);
       } else if (out.type == "rectangle") {
@@ -155,7 +164,7 @@ struct Model {
           addPoint(i, source, source["corner"], "corner", params);
           out.corner = true;
         } else {
-          addFixedPoint(i, {});
+          addFixedPoint(i, {}, "center");
         }
         out.segments.resize(4);
       } else if (out.type == "polygon") {
@@ -191,6 +200,7 @@ Ref ref(const json& value, const json& entities) {
     out.entity = value.get<int>();
   } else if (value.is_object() && value.contains("entity")) {
     out.segment = value.value("segment", -1);
+    out.point = value.value("point", "");
     if (value["entity"].is_number_integer()) {
       out.entity = value["entity"].get<int>();
     } else if (value["entity"].is_string()) {
@@ -216,6 +226,7 @@ struct Line {
 };
 
 std::optional<Line> line(const Geometry& geometry, Ref ref) {
+  if (!ref.point.empty()) return std::nullopt;  // a point of the entity, not the entity
   const Entity& e = geometry[size_t(ref.entity)];
   if (e.type == "line") return Line{e.points[0], e.points[1]};
   if (e.type == "rectangle") {
@@ -235,9 +246,18 @@ std::optional<Line> line(const Geometry& geometry, Ref ref) {
 }
 
 std::optional<Entity> circle(const Geometry& geometry, Ref ref) {
+  if (!ref.point.empty()) return std::nullopt;
   const Entity& e = geometry[size_t(ref.entity)];
   if (e.type != "circle") return std::nullopt;
   return e;
+}
+
+// A point a dimension measures from: a named point of an entity, or a circle's center.
+std::optional<Point> pointOf(const Geometry& geometry, Ref ref) {
+  const Entity& e = geometry[size_t(ref.entity)];
+  if (ref.pointIndex >= 0) return e.points[size_t(ref.pointIndex)];
+  if (e.type == "circle") return e.points[0];
+  return std::nullopt;
 }
 
 Point reflect(Point p, Point a, Point b) {
@@ -246,7 +266,10 @@ Point reflect(Point p, Point a, Point b) {
   return a + d * (2 * dot(q, d)) - q;
 }
 
-std::vector<Relation> prepareRelations(const json& source, const json& entities, const Geometry& geometry) {
+bool isDimension(const std::string& type) { return type == "length" || type == "distance" || type == "angle"; }
+
+std::vector<Relation> prepareRelations(const json& source, const json& entities, const Model& model, const Params& params) {
+  const Geometry& geometry = model.geometry;
   if (source.is_null()) return {};
   if (!source.is_array()) throw FeatureError("sketch \"relations\" must be an array");
   std::vector<Relation> out;
@@ -254,9 +277,38 @@ std::vector<Relation> prepareRelations(const json& source, const json& entities,
     Relation relation;
     relation.type = item.value("type", "");
     relation.a = ref(item.at("a"), entities);
-    relation.b = ref(item.at("b"), entities);
+    relation.b = relation.type == "length" && !item.contains("b") ? relation.a : ref(item.at("b"), entities);
     if (relation.type == "symmetric") relation.guide = ref(item.at("guide"), entities);
+    for (Ref* r : {&relation.a, &relation.b}) {
+      if (r->point.empty()) continue;
+      const auto& fields = model.pointFields[size_t(r->entity)];
+      const auto it = fields.find(r->point);
+      if (it == fields.end()) throw FeatureError("a sketch dimension refers to a missing point \"" + r->point + "\"");
+      r->pointIndex = it->second;
+    }
+    if (isDimension(relation.type)) {
+      if (!item.contains("value")) throw FeatureError("a " + relation.type + " dimension needs a \"value\"");
+      relation.value = evalValue(item["value"], params, "sketch " + relation.type);
+      if (relation.type == "angle") relation.value *= M_PI / 180;
+      else if (relation.value < 0) throw FeatureError("a sketch " + relation.type + " must not be negative");
+    }
     const auto a = line(geometry, relation.a), b = line(geometry, relation.b);
+    if (relation.type == "distance") {  // which side of a line the other entity is on, as drawn
+      const auto pa = pointOf(geometry, relation.a), pb = pointOf(geometry, relation.b);
+      double c = 0;
+      if (pa && b) c = cross(b->b - b->a, *pa - b->a);
+      else if (a && pb) c = cross(a->b - a->a, *pb - a->a);
+      else if (a && b) c = cross(a->b - a->a, (b->a + b->b) * 0.5 - a->a);
+      relation.side = c < 0 ? -1 : 1;
+    }
+    if (relation.type == "angle" && a && b) {  // the nearest of the four ways two lines make that angle
+      const double angle = angleBetween(a->b - a->a, b->b - b->a);
+      double best = 1e300;
+      for (double candidate : {relation.value, -relation.value, M_PI - relation.value, relation.value - M_PI}) {
+        const double off = std::abs(wrapAngle(angle - candidate));
+        if (off < best) { best = off; relation.targetAngle = candidate; }
+      }
+    }
     if (a && b && (relation.type == "parallel" || relation.type == "perpendicular" || relation.type == "collinear")) {
       const double angle = angleBetween(a->b - a->a, b->b - b->a);
       const double offset = relation.type == "perpendicular" ? M_PI / 2 : 0;
@@ -304,6 +356,25 @@ std::vector<double> relationRows(const Relation& relation, const Geometry& geome
     if (!a || !b) throw FeatureError("collinear needs two lines");
     const Point direction = unit(a->b - a->a);
     append(rows, {wrapAngle(angleBetween(a->b - a->a, b->b - b->a) - relation.targetAngle), cross(direction, b->a - a->a)});
+    return rows;
+  }
+  if (type == "length") {
+    if (!a) throw FeatureError("a length dimension needs a line or a straight segment");
+    rows.push_back(length(a->b - a->a) - relation.value);
+    return rows;
+  }
+  if (type == "distance") {
+    const auto pa = pointOf(geometry, relation.a), pb = pointOf(geometry, relation.b);
+    if (pa && pb) rows.push_back(length(*pb - *pa) - relation.value);
+    else if (pa && b) rows.push_back(relation.side * cross(unit(b->b - b->a), *pa - b->a) - relation.value);
+    else if (a && pb) rows.push_back(relation.side * cross(unit(a->b - a->a), *pb - a->a) - relation.value);
+    else if (a && b) rows.push_back(relation.side * cross(unit(a->b - a->a), (b->a + b->b) * 0.5 - a->a) - relation.value);
+    else throw FeatureError("a distance needs two points, a point and a line, or two lines (a circle counts as its center)");
+    return rows;
+  }
+  if (type == "angle") {
+    if (!a || !b) throw FeatureError("an angle needs two lines");
+    rows.push_back(wrapAngle(angleBetween(a->b - a->a, b->b - b->a) - relation.targetAngle));
     return rows;
   }
   if (type == "equal") {
@@ -415,7 +486,7 @@ Eigen::VectorXd residuals(const Eigen::VectorXd& values, const Model& model, std
 SketchDefinition analyzeSketchDefinition(const json& entities, const json& relations, const Params& params) {
   Model model;
   model.load(entities, params);
-  model.relations = prepareRelations(relations, entities, model.geometry);
+  model.relations = prepareRelations(relations, entities, model, params);
 
   SketchDefinition out;
   out.entities.resize(model.geometry.size());
@@ -557,10 +628,26 @@ double tidy(double v) {
 
 }  // namespace
 
+double measureSketch(const json& entities, json dimension, const Params& params) {
+  Model model;
+  model.load(entities, params);
+  const std::string type = dimension.value("type", "");
+  if (!isDimension(type)) throw FeatureError("only length, distance and angle dimensions can be measured");
+  dimension["value"] = 0;
+  const Relation relation = prepareRelations(json::array({dimension}), entities, model, params)[0];
+  if (type == "angle") {
+    const auto a = line(model.geometry, relation.a), b = line(model.geometry, relation.b);
+    if (!a || !b) throw FeatureError("an angle needs two lines");
+    const double angle = std::abs(angleBetween(a->b - a->a, b->b - b->a));
+    return std::min(angle, M_PI - angle) * 180 / M_PI;
+  }
+  return std::abs(relationRows(relation, model.geometry)[0]);
+}
+
 SketchSolve solveSketch(json& entities, const json& relations, const Params& params, const SketchDrag* drag) {
   Model model;
   model.load(entities, params);
-  model.relations = prepareRelations(relations, entities, model.geometry);
+  model.relations = prepareRelations(relations, entities, model, params);
   SketchSolve out;
   const int n = int(model.variables.size());
   Eigen::VectorXd x0(n);

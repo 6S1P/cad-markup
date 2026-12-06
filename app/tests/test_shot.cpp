@@ -416,6 +416,35 @@ int main(int argc, char** argv) {
     check(rep["historySize"].toInt() == 1 && rep["sketchDegreesOfFreedom"].toInt() == 1,
           "sketch drag: one undoable edit; the post's length is still free");
   }
+  // Smart Dimension: a length on a free line drives it; one on numbers is refused.
+  {
+    QString base = tmp.filePath("sketch-smart-dimension");
+    QProcess p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-sketch-smart-dimension"));
+    env.insert("CAD_MARKUP_DEMO_SKETCH", "smart-dimension");
+    env.remove("CAD_MARKUP_DEMO_SEND");
+    p.setProcessEnvironment(env);
+    QString fixture = QDir(examples.filePath("../../app/tests")).absoluteFilePath("sketch_drag.cad.json");
+    p.start(exe, {fixture, "--shot", base + ".png", "--edit-sketch", "drag_sketch", "--light"});
+    bool done = p.waitForFinished(90000);
+    if (!done) p.kill();
+    check(done && p.exitCode() == 0, "smart dimension: app ran and quit");
+    QFile rf(base + "-report.json");
+    QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+    QJsonObject sketch = rep["editedSketch"].toObject();
+    QJsonArray entities = sketch["entities"].toArray();
+    QJsonArray relations = sketch["relations"].toArray();
+    QJsonArray postEnd = entities.size() == 3 ? entities[2].toObject()["b"].toArray() : QJsonArray();
+    QJsonObject last = relations.size() == 3 ? relations[2].toObject() : QJsonObject();
+    check(relations.size() == 3 && last["type"].toString() == "length" && last["value"].toDouble() == 25 &&
+              last["a"].toObject()["entity"].toString() == "post",
+          "smart dimension: one length relation on the post (the one on the base was refused)");
+    check(postEnd.size() == 2 && std::abs(postEnd[0].toDouble() - 30) < 1e-6 && std::abs(postEnd[1].toDouble() - 25) < 1e-6,
+          "smart dimension: the post is now 25 long and still perpendicular");
+    check(rep["historySize"].toInt() == 1 && rep["sketchDegreesOfFreedom"].toInt() == 0,
+          "smart dimension: one undoable edit; the sketch is fully defined");
+  }
   // Edit Feature opens a sketch's dependent solid; Edit Sketch returns to the same 2D session.
   {
     QString base = tmp.filePath("edit-modes");

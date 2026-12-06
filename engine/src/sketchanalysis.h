@@ -40,4 +40,11 @@ struct SketchSolve {
 // move: if relations cannot hold without moving them, nothing moves and solved is false.
 SketchSolve solveSketch(json& entities, const json& relations, const Params& params, const SketchDrag* drag = nullptr);
 
+// Dimensions are relations with a value: {"type": "length", "a": line, "value": mm},
+// {"type": "distance", "a", "b", "value": mm} (two points, a point and a line, or two lines;
+// a reference may name a point: {"entity": "e1", "point": "b"}; a circle counts as its
+// center) and {"type": "angle", "a": line, "b": line, "value": degrees}. The value may be an
+// expression. measureSketch gives a dimension's current value (its "value" is ignored).
+double measureSketch(const json& entities, json dimension, const Params& params);
+
 }  // namespace cad

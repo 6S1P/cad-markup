@@ -27,6 +27,9 @@ public:
   // Drags a point of an entity ("a", "center", "points.2", "segments.0.line", ...) to x, y (mm)
   // and lets go, as the mouse would. False if the point is fixed by its numbers.
   bool dragPoint(int entity, const QString& field, double x, double y);
+  // Smart Dimension without the mouse: a length (b < 0), or a distance or angle between two
+  // entities (or their points, e.g. "b" or "center"), set to `value` (a number or expression).
+  bool addDimension(int a, const QString& pointA, int b, const QString& pointB, const QString& value);
 
 signals:
   void editOps(const OpList& ops, const QString& label);
@@ -45,7 +48,10 @@ private:
   struct Ref {
     int entity = -1;
     int segment = -1;
-    bool operator==(const Ref& other) const { return entity == other.entity && segment == other.segment; }
+    std::string point;  // a point of the entity ("a", "center", ...), for Smart Dimension
+    bool operator==(const Ref& other) const {
+      return entity == other.entity && segment == other.segment && point == other.point;
+    }
   };
   struct Dimension {
     QRectF hit;
@@ -53,7 +59,7 @@ private:
     double value = 0;
     int entity = -1;
     int segment = -1;
-    enum class Kind { Field, Line, Circle } kind = Kind::Field;
+    enum class Kind { Field, Line, Circle, Relation } kind = Kind::Field;  // Relation: path "relations.N"
     Dimension(QString p = {}, QRectF h = {}, double v = 0, int e = -1, int s = -1, Kind k = Kind::Field)
         : hit(h), path(std::move(p)), value(v), entity(e), segment(s), kind(k) {}
   };
@@ -112,6 +118,9 @@ private:
   bool startDrag(const PointHandle& handle);
   void dragTo(QPointF mm);
   void finishDrag();
+  void finishDimension();
+  bool applyDimension(cad::json relation, const QString& value);
+  void drawDimensionRelations(QPainter& painter);
   bool dragging_ = false, dragMoved_ = false;
   PointHandle drag_;
   cad::json dragBase_;

@@ -172,3 +172,48 @@ TEST_CASE("construction lines do not make profile loops and sketch frames are ex
   CHECK(result.sketchFrames["s"].normal.y == doctest::Approx(-1));
   CHECK(kernel->volume(result.body) == doctest::Approx(400));
 }
+
+TEST_CASE("sketch dimensions: length, distance and angle drive free geometry") {
+  // A free line gets a length: it keeps its direction and start where it can.
+  json entities = json::array({{{"type", "line"}, {"id", "l"}, {"a", {0, 0}}, {"b", {8, 0}}, {"free", {"b"}}}});
+  json dims = json::array({{{"type", "length"}, {"a", {{"entity", "l"}}}, {"value", 12}}});
+  CHECK(applySketchRelations(entities, dims, {}).empty());
+  near(entities[0]["b"], 12, 0);
+  CHECK(measureSketch(entities, dims[0], {}) == doctest::Approx(12));
+
+  // A free circle's center at a distance from a dimensioned point (an expression).
+  entities = json::array({{{"type", "line"}, {"id", "edge"}, {"a", {0, 0}}, {"b", {0, 40}}, {"construction", true}},
+                          {{"type", "circle"}, {"id", "hole"}, {"center", {7, 20}}, {"r", 2}, {"free", {"center"}}}});
+  dims = json::array({{{"type", "distance"}, {"a", {{"entity", "edge"}}}, {"b", {{"entity", "hole"}}}, {"value", "wall + 2"}}});
+  CHECK(applySketchRelations(entities, dims, {{"wall", 3}}).empty());
+  near(entities[1]["center"], 5, 20);  // 5 from the edge line, on the side it was drawn
+
+  // Point to point.
+  dims = json::array({{{"type", "distance"}, {"a", {{"entity", "edge"}, {"point", "b"}}}, {"b", {{"entity", "hole"}}}, {"value", 10}}});
+  CHECK(applySketchRelations(entities, dims, {}).empty());
+  CHECK(measureSketch(entities, dims[0], {}) == doctest::Approx(10));
+
+  // An angle turns the free line the short way.
+  entities = json::array({{{"type", "line"}, {"id", "base"}, {"a", {0, 0}}, {"b", {10, 0}}},
+                          {{"type", "line"}, {"id", "arm"}, {"a", {0, 0}}, {"b", {10, 2}}, {"free", {"b"}}}});
+  dims = json::array({{{"type", "angle"}, {"a", {{"entity", "base"}}}, {"b", {{"entity", "arm"}}}, {"value", 30}}});
+  CHECK(applySketchRelations(entities, dims, {}).empty());
+  CHECK(measureSketch(entities, dims[0], {}) == doctest::Approx(30));
+  CHECK(entities[1]["b"][1].get<double>() > 0);
+}
+
+TEST_CASE("sketch dimensions: count as constraints and conflict with fixed numbers") {
+  // Fully dimensioned by a length: the free end has one freedom left (its direction).
+  json entities = json::array({{{"type", "line"}, {"a", {0, 0}}, {"b", {8, 0}}, {"free", {"b"}}}});
+  const json length = json::array({{{"type", "length"}, {"a", 0}, {"value", 8}}});
+  CHECK(analyzeSketchDefinition(entities, length, {}).degreesOfFreedom == 1);
+  // On a dimensioned line a different length is a conflict, and nothing moves.
+  entities[0].erase("free");
+  const json other = json::array({{{"type", "length"}, {"a", 0}, {"value", 9}}});
+  CHECK(!applySketchRelations(entities, other, {}).empty());
+  near(entities[0]["b"], 8, 0);
+  CHECK_THROWS_WITH(applySketchRelations(entities, json::array({{{"type", "length"}, {"a", 0}}}), {}),
+                    doctest::Contains("needs a \"value\""));
+  CHECK_THROWS_WITH(applySketchRelations(entities, json::array({{{"type", "distance"}, {"a", {{"entity", 0}, {"point", "z"}}}, {"b", 0}, {"value", 1}}}), {}),
+                    doctest::Contains("missing point"));
+}

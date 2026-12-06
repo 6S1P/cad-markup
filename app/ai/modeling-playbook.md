@@ -88,6 +88,13 @@ Values may be numbers or expressions with parameters ("w/2 + 3", sin/cos in degr
     positions: {"type":"parallel","a":{"entity":"e1"},"b":{"entity":"e2","segment":0}}.
     Relation types: parallel, perpendicular, collinear, tangent (touch), equal, and symmetric (with
     "guide"). Legacy integer references still open, but new relations should use stable entity IDs.
+  - Dimensions are relations with a "value" (a number or an expression): "length" (one line),
+    "distance" (two points, a point and a line, or two parallel lines) and "angle" (two lines,
+    degrees). A point reference names the point: {"entity":"e1","point":"b"} ("a"/"b" of a line,
+    "center"). Example: {"type":"distance","a":{"entity":"e1","point":"a"},"b":{"entity":"e2"},"value":"wall"}.
+  - The solver moves only "free" values. Plain numbers are fixed: a relation that would have to
+    move them is a conflict, reported as a warning, and nothing moves. To let a relation or
+    dimension drive geometry, mark those values "free".
 - extrude: {"sketch", "depth" | "through_all": true, "direction": "normal"|"reverse"|"both", "op": "new"|"add"|"cut"}
   (cut defaults to reverse, into the material; "both" with depth is symmetric)
 - revolve: {"sketch", "axis": "x"|"y"|{"point","dir"}, "angle"?: 360, "op"}
