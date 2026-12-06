@@ -79,7 +79,9 @@ public:
 
   cad::Kernel& kernelUnsafe() { return *kernel_; }  // only from the kernel thread
 
+  void cancelRebuild();  // stops the running rebuild after the feature it is on
 signals:
+  void progress(int done, int total);  // features done in the running rebuild
   void docChanged(const QString& label);
   void rebuilt(BuildPtr result);
   void busyChanged(bool busy);
@@ -95,6 +97,7 @@ private:
   QString path_;
   bool dirty_ = false;
   bool busy_ = false, again_ = false;
+  std::atomic<bool> cancel_{false};
   quint64 rebuildCount_ = 0, coalescedCount_ = 0, droppedResultCount_ = 0;
   BuildPtr last_;
   QThreadPool pool_;  // one thread: all kernel work

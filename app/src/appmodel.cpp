@@ -48,6 +48,9 @@ AppModel::AppModel(QObject* parent) : QObject(parent) {
                                                                      : QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
   kernel_->setStepCache(QDir::fromNativeSeparators(cache + "/step").toStdString());
   engine_ = std::make_unique<cad::Engine>(*kernel_);
+  engine_->setProgress([this](int done, int total) {
+    QMetaObject::invokeMethod(this, [this, done, total] { emit progress(done, total); }, Qt::QueuedConnection);
+  }, &cancel_);
   // Parts build in parallel, one kernel per thread (dive computer case: 10.2 s -> 7.3 s).
   const std::string stepCache = QDir::fromNativeSeparators(cache + "/step").toStdString();
   engine_->setParallel([stepCache] {
@@ -116,8 +119,15 @@ void AppModel::changed(const QString& label) {
   scheduleRebuild();
 }
 
+void AppModel::cancelRebuild() {
+  if (!busy_) return;
+  cancel_ = true;
+  again_ = false;
+}
+
 void AppModel::scheduleRebuild() {
   if (busy_) { again_ = true; ++coalescedCount_; return; }
+  cancel_ = false;
   ++rebuildCount_;
   busy_ = true;
   emit busyChanged(true);

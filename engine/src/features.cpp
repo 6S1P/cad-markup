@@ -650,6 +650,168 @@ std::string rib(Kernel& k, const Feature& f, const Params& p, State& st) {
   return applyOp(k, st, tool, "add", f.id);
 }
 
+namespace {
+// A box from three edge vectors at o (u and v at right angles; w any direction).
+Shape block(Kernel& k, Vec3 o, Vec3 u, Vec3 v, Vec3 w) {
+  Profile pr;
+  pr.frame.origin = o;
+  pr.frame.xdir = normalized(u);
+  pr.frame.ydir = normalized(v);
+  pr.frame.normal = cross(pr.frame.xdir, pr.frame.ydir);
+  const double a = std::sqrt(dot(u, u)), b = std::sqrt(dot(v, v));
+  Loop l;
+  const Vec2 q[4] = {{0, 0}, {a, 0}, {a, b}, {0, b}};
+  for (int i = 0; i < 4; ++i) l.segments.push_back({Segment::Kind::Line, q[i], q[(i + 1) % 4], {}});
+  pr.loops.push_back(l);
+  return k.prism(k.region(pr), w);
+}
+Vec3 anyPerpendicular(Vec3 d) {
+  const Vec3 a = std::abs(d.z) < 0.9 ? Vec3{0, 0, 1} : Vec3{1, 0, 0};
+  return normalized(cross(d, a));
+}
+}  // namespace
+
+// {"type": "thicken", "faces": selector, "thickness": t, "flip": bool, "op": "add" | "cut"}: surfacing
+// Thicken: the faces grown t mm along their outward normals (inward with flip).
+std::string thicken(Kernel& k, const Feature& f, const Params& p, State& st) {
+  if (!st.body) throw FeatureError("thicken needs a body before it");
+  std::vector<std::string> warnings;
+  const std::vector<int> faces = selectFaces(k, st, need(f.data, "faces", "thicken"), p, &warnings);
+  if (faces.empty()) throw FeatureError("thicken needs faces");
+  const double t = num(f.data, "thickness", p, "thicken");
+  if (t <= 0) throw FeatureError("thicken thickness must be > 0");
+  const bool flip = f.data.value("flip", false);
+  const Shape tool = k.thicken(st.body, faces, flip ? -t : t);
+  const std::string w = applyOp(k, st, tool, str(f.data, "op", flip ? "cut" : "add"), f.id);
+  const std::string sw = selectorWarnings(warnings);
+  return w.empty() ? sw : w;
+}
+
+// {"type": "cavity", "margin": mm, "shrink": %}: mold tools: a block around the part with the
+// part (grown by the shrinkage) taken out, split at "parting_z" into core and cavity halves.
+std::string cavity(Kernel& k, const Feature& f, const Params& p, State& st) {
+  if (!st.body) throw FeatureError("cavity needs a part before it");
+  const double margin = numOr(f.data, "margin", 10, p, "cavity"), shrink = numOr(f.data, "shrink", 0, p, "cavity");
+  if (margin <= 0) throw FeatureError("cavity margin must be > 0");
+  const auto box = k.bounds(st.body);
+  const Vec3 lo = box[0] - Vec3{margin, margin, margin}, hi = box[1] + Vec3{margin, margin, margin};
+  const Vec3 c = (box[0] + box[1]) * 0.5;
+  const Shape part = k.scale(st.body, c, 1 + shrink / 100);  // a copy (also when there is no shrinkage)
+  // Core and cavity: the block split at the parting plane through the part's middle, each half
+  // with the part taken out (a part wholly inside one solid is not a cut OCCT can make).
+  const double split = numOr(f.data, "parting_z", c.z, p, "cavity");
+  if (split <= box[0].z || split >= box[1].z) throw FeatureError("cavity parting_z must cross the part");
+  const Shape lower = block(k, lo, {hi.x - lo.x, 0, 0}, {0, hi.y - lo.y, 0}, {0, 0, split - lo.z});
+  const Shape upper = block(k, Vec3{lo.x, lo.y, split}, {hi.x - lo.x, 0, 0}, {0, hi.y - lo.y, 0}, {0, 0, hi.z - split});
+  OpResult r;
+  r.shape = k.compound({k.boolean(lower, part, Kernel::Bool::Cut).shape, k.boolean(upper, part, Kernel::Bool::Cut).shape});
+  st.body = r.shape;
+  st.faceOwner.assign(k.faces(st.body).size(), f.id);
+  st.faceLook.assign(st.faceOwner.size(), nullptr);
+  return "";
+}
+
+// {"type": "base_flange", "sketch", "thickness", "bend_radius"}: sheet metal: the sketch made into
+// a plate thickness mm thick; later flanges bend with bend_radius.
+std::string baseFlange(Kernel& k, const Feature& f, const Params& p, State& st) {
+  const SketchData& sk = sketchOf(f.data, st, "base flange");
+  const double t = num(f.data, "thickness", p, "base flange");
+  if (t <= 0) throw FeatureError("sheet thickness must be > 0");
+  const Shape tool = k.prism(sk.region, sk.profile.frame.normal * t);
+  return applyOp(k, st, tool, st.body ? "add" : "new", f.id);
+}
+
+// {"type": "edge_flange", "edge": a straight edge on the sheet's face, "length", "thickness",
+//  "radius"}: a flange bent up 90 degrees along the edge; the bend is rounded with radius (inner)
+//  and radius + thickness (outer) when they fit.
+std::string edgeFlange(Kernel& k, const Feature& f, const Params& p, State& st) {
+  if (!st.body) throw FeatureError("edge flange needs a sheet metal body");
+  std::vector<std::string> warnings;
+  const std::vector<int> edges = selectEdges(k, st, f.data.contains("edge") ? f.data["edge"] : need(f.data, "edges", "edge flange"), p, &warnings);
+  if (edges.size() != 1) throw FeatureError("edge flange needs one straight edge");
+  const EdgeInfo& e = k.edges(st.body).at(size_t(edges.front()));
+  if (e.kind != CurveKind::Line || e.faces.size() != 2) throw FeatureError("edge flange needs a straight edge between two flat faces");
+  const auto& fs = k.faces(st.body);
+  const FaceInfo& f0 = fs.at(size_t(e.faces[0]));
+  const FaceInfo& f1 = fs.at(size_t(e.faces[1]));
+  if (f0.kind != SurfaceKind::Plane || f1.kind != SurfaceKind::Plane) throw FeatureError("edge flange needs a straight edge between two flat faces");
+  // The thin face is the sheet's edge (side); the other is its top.
+  const bool firstIsSide = f0.area < f1.area;
+  const Vec3 n = firstIsSide ? f1.normal : f0.normal, s = firstIsSide ? f0.normal : f1.normal;
+  const double t = num(f.data, "thickness", p, "edge flange"), L = num(f.data, "length", p, "edge flange");
+  if (t <= 0 || L <= 0) throw FeatureError("edge flange length and thickness must be > 0");
+  const Vec3 d = normalized(e.dir);
+  const Vec3 a = e.mid - d * (e.length / 2);
+  // The plate: along the edge, from the sheet's underside up to the flange length, t thick outward.
+  const Shape plate = block(k, a - n * t, d * e.length, n * (L + t), s * t);
+  const std::string w = applyOp(k, st, plate, "add", f.id);
+  const double r = numOr(f.data, "radius", 0, p, "edge flange");
+  if (r > 0) {  // round the bend: inner edge on the original edge, outer one on the outside corner
+    auto nearest = [&](Vec3 at) {
+      int best = -1;
+      double bd = 1e9;
+      const auto& es = k.edges(st.body);
+      for (size_t i = 0; i < es.size(); ++i) {
+        if (es[i].kind != CurveKind::Line) continue;
+        const Vec3 q = es[i].mid - at;
+        const double dd = dot(q, q);
+        if (dd < bd) { bd = dd; best = int(i); }
+      }
+      return bd < 1e-6 ? best : -1;
+    };
+    try {
+      const int inner = nearest(e.mid);
+      if (inner >= 0) adopt(st, k.fillet(st.body, {inner}, r), f.id);
+      const int outer = nearest(e.mid - n * t + s * t);
+      if (outer >= 0) adopt(st, k.fillet(st.body, {outer}, r + t), f.id);
+    } catch (const KernelError&) {
+      return "the bend radius does not fit; the bend is sharp";
+    }
+  }
+  return w;
+}
+
+// {"type": "structural_member", "sketch": lines, "size": outer mm, "wall": mm}: weldments: a square
+// tube along every line of the sketch (corners overlap; mitered ends later).
+std::string structuralMember(Kernel& k, const Feature& f, const Params& p, State& st) {
+  const auto found = st.sketches.find(str(f.data, "sketch", ""));
+  if (found == st.sketches.end()) throw FeatureError("structural member needs \"sketch\": the id of a sketch of lines drawn before it");
+  const SketchData& sk = *found->second;
+  if (sk.paths.empty()) throw FeatureError("structural member needs lines in its sketch");
+  const double w = num(f.data, "size", p, "structural member"), wall = numOr(f.data, "wall", 0, p, "structural member");
+  if (w <= 0 || wall < 0 || 2 * wall >= w) throw FeatureError("structural member: size must be > 0 and wall under half of it");
+  std::vector<Shape> tubes;
+  for (const Loop& path : sk.paths)
+    for (const Segment& sg : path.segments) {
+      const Vec3 a = sk.profile.frame.toWorld(sg.a), b = sk.profile.frame.toWorld(sg.b);
+      const Vec3 dv = b - a;
+      if (dot(dv, dv) < 1e-12) continue;
+      const Vec3 d = normalized(dv);
+      const Vec3 u = anyPerpendicular(d), v = cross(d, u);
+      Profile pr;
+      pr.frame.origin = a;
+      pr.frame.xdir = u;
+      pr.frame.ydir = v;
+      pr.frame.normal = d;
+      auto square = [](double h) {
+        Loop l;
+        const Vec2 q[4] = {{-h, -h}, {h, -h}, {h, h}, {-h, h}};
+        for (int i = 0; i < 4; ++i) l.segments.push_back({Segment::Kind::Line, q[i], q[(i + 1) % 4], {}});
+        return l;
+      };
+      pr.loops.push_back(square(w / 2));
+      if (wall > 0) pr.loops.push_back(square(w / 2 - wall));
+      tubes.push_back(k.prism(k.region(pr), dv));
+    }
+  if (tubes.empty()) throw FeatureError("structural member needs lines in its sketch");
+  std::string warning;
+  for (const Shape& tube : tubes) {
+    const std::string wn = applyOp(k, st, tube, st.body ? "add" : "new", f.id);
+    if (warning.empty()) warning = wn;
+  }
+  return warning;
+}
+
 // {"type": "wrap", "sketch": closed profile on a plane parallel to the axis, "face": a cylinder face,
 //  "depth", "kind": "emboss" | "deboss"}. Core: the profile is projected onto the near side of the
 // cylinder (a true unrolled wrap is later), raised or sunk depth mm.
@@ -1232,6 +1394,11 @@ std::string runFeature(Kernel& k, const Feature& f, const Params& p, State& st) 
   if (f.type == "revolve") return revolve(k, f, p, st);
   if (f.type == "sweep") return sweep(k, f, p, st);
   if (f.type == "sketch3d") return sketch3d(k, f, p, st);
+  if (f.type == "thicken") return thicken(k, f, p, st);
+  if (f.type == "cavity") return cavity(k, f, p, st);
+  if (f.type == "base_flange") return baseFlange(k, f, p, st);
+  if (f.type == "edge_flange") return edgeFlange(k, f, p, st);
+  if (f.type == "structural_member") return structuralMember(k, f, p, st);
   if (f.type == "draft") return draft(k, f, p, st);
   if (f.type == "rib") return rib(k, f, p, st);
   if (f.type == "coordinate_system") return coordinateSystem(k, f, p, st);

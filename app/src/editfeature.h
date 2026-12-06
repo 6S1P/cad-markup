@@ -70,6 +70,16 @@ private:
   QPushButton* repair_;
   QWidget* form_;
   QFormLayout* rows_;
+  // Collapsible group boxes (SolidWorks' PropertyManager): a header row; the rows after it, up to
+  // the next header, fold away. Folded titles are remembered.
+  QList<class QToolButton*> groups_;
+  void addGroup(const QString& title, const QString& icon);
+  void applyGroups();
+public:
+  QStringList groupTitles() const;
+  void setGroupCollapsed(const QString& title, bool collapsed);
+  int visibleRowCount() const;
+private:
   QLabel* selectionRule_ = nullptr;
   QListWidget* selection_ = nullptr;
   QCheckBox* pickDisplay_ = nullptr;

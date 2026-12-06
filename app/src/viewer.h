@@ -7,6 +7,7 @@
 
 #include <QWidget>
 #include <QImage>
+#include <QColor>
 #include <QHash>
 #include <QMap>
 #include <QSet>
@@ -75,6 +76,17 @@ public:
   // negative, yellow when steeper than minDeg (they need draft to come out of a mold).
   void setDraftAnalysis(bool on, const P3& pull = {0, 0, 1}, double minDeg = 1);
   bool draftAnalysis() const { return draftOn_; }
+  // Mouse gestures (SolidWorks): Shift + right-drag a short way, then let go; the direction picks
+  // a view. Returns the view for a drag of (dx, dy) pixels ("" = too short) and turns to it.
+  QString gestureTo(double dx, double dy);
+  // Another model is being opened: drop what belonged to the last one (removed-material ghost,
+  // analysis colors, explode offsets).
+  void resetForNewModel();
+  int bodyObjects() const { return (shape_.IsNull() ? 0 : 1) + int(partShapes_.size()) + (ghost_.IsNull() ? 0 : 1); }
+  int shownObjects() const;  // everything in the 3D view that holds model shapes (tests)
+  // Appearances (SolidWorks): a color per feature or per part ("#rrggbb"); a feature's wins.
+  void setAppearances(const QHash<QString, QColor>& features, const QHash<QString, QColor>& parts);
+  int coloredFaces() const { return coloredFaces_; }
   std::array<int, 3> draftCounts() const { return draftCounts_; }  // positive, negative, needs draft  // origin, normal of the cut (tests)
   void setEdges(bool on);
   // "edge" / "face" restricts picking for Edit Feature; empty restores normal picking.
@@ -269,7 +281,9 @@ private:
   TopTools_IndexedDataMapOfShapeListOfShape edgeMap_;
   QList<Pick> picks_;
   QTimer flashTimer_;
-  QTimer tipTimer_;     // hover dwell: then the feature under the mouse and its dimensions
+  QTimer tipTimer_;
+  bool gesture_ = false;  // Shift + right-drag: a mouse gesture
+  QPointF gestureFrom_;     // hover dwell: then the feature under the mouse and its dimensions
   QPointF tipAt_;
   bool xray_ = false, section_ = false, edges_ = true, dark_ = false, firstFit_ = true;
   QString pickMode_;
@@ -302,6 +316,9 @@ private:
   double draftMin_ = 1;
   std::array<int, 3> draftCounts_{};
   void applyDraftAnalysis();
+  QHash<QString, QColor> featureColors_, partColors_;  // appearances
+  void applyAppearances();
+  int coloredFaces_ = 0;
   Mark draft_;           // the mark being drawn (empty type = none)
   bool drafting_ = false;
   QPointF pressPos_;

@@ -33,6 +33,8 @@ public:
   QStringList datumIds() const;
   void setFolderSuppressed(const QString& part, const QString& path, bool suppressed);
   void selectIds(const QStringList& ids);
+  void setFilter(const QString& text);  // feature tree search (SolidWorks' filter box)
+  int visibleFeatureCount() const;
   // Assembly parts: the one under the mouse in the 3D view, and which are hidden / see-through.
   void setHoverPart(const QString& id);
   void setPartStates(const QSet<QString>& hidden, const QSet<QString>& transparent);
@@ -82,6 +84,7 @@ private:
   void applyCollapse();
   void toggleCollapsed(const QString& key);
   QSet<QString> collapsed_;  // part / folder rows that are closed (kept across refreshes)
+  QString filter_;           // the search box: only rows whose name, type or id has it
   bool partHasBoard(const QString& id) const;
   cad::json lastDoc_;        // the document shown (folder menus need every feature's folder)
   QSet<QString> hiddenParts_, transparentParts_;  // shown on the part rows (the viewer owns them)

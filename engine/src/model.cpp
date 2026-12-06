@@ -14,7 +14,7 @@ const std::vector<std::string>& knownFeatureTypes() {
   static const std::vector<std::string> types = {"sketch", "extrude", "revolve", "fillet",
                                                  "chamfer", "shell", "hole", "import",
                                                  "linear_pattern", "circular_pattern", "mirror", "plane", "axis",
-                                                 "sweep", "loft", "draft", "rib", "wrap", "coordinate_system", "point", "sketch3d"};
+                                                 "sweep", "loft", "draft", "rib", "wrap", "coordinate_system", "point", "sketch3d", "thicken", "cavity", "base_flange", "edge_flange", "structural_member"};
   return types;
 }
 
@@ -102,6 +102,26 @@ Document parseDocument(const std::string& text) {
     if (!root["parameters"].is_object()) throw ParseError("\"parameters\" must be an object");
     doc.parameters = root["parameters"];
   }
+  // Configurations (SolidWorks; a design table is the same data as rows): named sets of
+  // parameter values and suppressed features; "configuration" picks the active one.
+  json config;
+  if (root.contains("configuration") && root["configuration"].is_string() && !root["configuration"].get<std::string>().empty()) {
+    const std::string name = root["configuration"];
+    if (!root.contains("configurations") || !root["configurations"].is_object() || !root["configurations"].contains(name))
+      throw ParseError("configuration \"" + name + "\" is not in \"configurations\"");
+    config = root["configurations"][name];
+    if (!config.is_object()) throw ParseError("configuration \"" + name + "\" must be an object");
+    if (config.contains("parameters")) {
+      if (!config["parameters"].is_object()) throw ParseError("configuration \"" + name + "\": \"parameters\" must be an object");
+      if (!doc.parameters.is_object()) doc.parameters = json::object();
+      for (auto it = config["parameters"].begin(); it != config["parameters"].end(); ++it) doc.parameters[it.key()] = it.value();
+    }
+  }
+  auto inList = [&config](const char* key, const std::string& id) {
+    if (!config.is_object() || !config.contains(key) || !config[key].is_array()) return false;
+    for (const auto& x : config[key]) if (x.is_string() && x.get<std::string>() == id) return true;
+    return false;
+  };
   doc.rollback = root.value("rollback", std::string());
 
   if (!root.contains("features") || !root["features"].is_array()) {
@@ -181,6 +201,8 @@ Document parseDocument(const std::string& text) {
     }
     feat.name = f.value("name", feat.id);
     feat.suppressed = f.value("suppressed", false);
+    if (inList("suppressed", feat.id)) feat.suppressed = true;
+    if (inList("unsuppressed", feat.id)) feat.suppressed = false;
     feat.part = f.value("part", std::string());
     if (!feat.part.empty() && !partIds.count(feat.part)) {
       throw ParseError(where + ": part \"" + feat.part + "\" is not in \"parts\"" +

@@ -94,6 +94,8 @@ bool RebuildResult::ok() const {
 
 RebuildResult Engine::rebuild(const Document& doc) {
   auto t0 = std::chrono::steady_clock::now();
+  done_ = 0;
+  total_ = int(doc.features.size());
   RebuildResult res;
   res.parameters = resolveParameters(doc.parameters);
   for (const Part& p : doc.parts)
@@ -185,6 +187,12 @@ RebuildResult Engine::rebuild(const Document& doc) {
         fs.ms = 0;
         ++out.reused;
         out.next[key] = hit->second;
+      } else if (cancel_ && cancel_->load()) {
+        fs.status = "error";
+        fs.message = "rebuild cancelled";
+        fs.suggestion = "rebuild again";
+        fs.part = partId;
+        st.failed.insert(f.id);
       } else {
         auto t1 = std::chrono::steady_clock::now();
         State work = st;  // a failed feature must leave the previous body untouched
@@ -215,6 +223,7 @@ RebuildResult Engine::rebuild(const Document& doc) {
         ++out.rebuilt;
         out.next[key] = Step{st, fs};
       }
+      if (progress_) progress_(++done_, total_);
       if (f.type == "sketch") {
         auto sketch = st.sketches.find(f.id);
         if (sketch != st.sketches.end()) out.frames[f.id] = sketch->second->profile.frame;

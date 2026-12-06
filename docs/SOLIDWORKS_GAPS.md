@@ -38,21 +38,21 @@ Status: todo / doing / PR #n.
 29. Section properties, draft / undercut / thickness analysis - PR #78 (section area / center, draft analysis; thickness and undercut later)
 
 ## Workflow and feel
-30. Configurations / design tables - todo
-31. Equations manager - todo
-32. Feature tree search / filter, drag into folders - todo
-33. Right-click context toolbar on faces - todo
-34. Mouse gestures - todo
-35. Customizable keyboard shortcuts - todo
-36. Appearances / textures - todo
-37. Drawings (2D views, dimensions, PDF / DXF) - todo
-38. Sheet metal, weldments, mold tools, surfacing (knit, trim, thicken) - todo
-39. Pack and Go / file references - todo
+30. Configurations / design tables - PR #79 (named configurations: parameter values + suppressed features, edited as a design table)
+31. Equations manager - PR #79 (Equations command opens the Parameters tab: names, expressions, values, where used)
+32. Feature tree search / filter, drag into folders - PR #79 (filter box; drop features onto a folder; Move to folder was already there)
+33. Right-click context toolbar on faces - PR #79 (icon row at the top of the right-click menu)
+34. Mouse gestures - PR #79 (Shift + right-drag flick: 8 directions pick a view)
+35. Customizable keyboard shortcuts - PR #79
+36. Appearances / textures - PR #79 (colors per feature or part; textures later)
+37. Drawings (2D views, dimensions, PDF / DXF) - PR #79 (front / top / right / iso views, hidden lines, overall dimensions, title block, PDF and DXF; detail views and more dimensions later)
+38. Sheet metal, weldments, mold tools, surfacing (knit, trim, thicken) - PR #79 (base and edge flange with bend radius, structural member tubes, mold core / cavity with shrinkage, Thicken; flat pattern, miters, knit / trim later)
+39. Pack and Go / file references - PR #79
 
 ## Smaller
-40. Rebuild progress + cancel - todo
+40. Rebuild progress + cancel - PR #79 (progress bar, Stop button and Esc)
 41. Math and units in number boxes (10/2+3, 1in) - PR #78
 42. Hover tooltips with feature dimensions - PR #78
 43. Double-click a feature in the 3D view shows its dimensions - PR #78 (double-click opens the edit and shows its dimensions)
 44. Esc backs out one step at a time - PR #78
-45. PropertyManager polish: collapsible group boxes, icons - todo
+45. PropertyManager polish: collapsible group boxes, icons - PR #79 (collapsible group boxes with icons, fold state remembered)

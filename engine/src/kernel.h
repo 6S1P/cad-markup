@@ -107,6 +107,13 @@ inline double densityOf(const std::string& material) {
   return 0;
 }
 
+// A drawing view (SolidWorks drawings): the solid's edges seen along a direction, flattened to
+// 2D (mm, x right, y up), split into visible and hidden lines.
+struct View2D {
+  std::vector<std::vector<std::array<double, 2>>> visible, hidden;
+  std::array<double, 4> box{};  // xmin, ymin, xmax, ymax of the visible lines
+};
+
 struct Mesh {
   std::vector<float> positions;   // xyz per vertex
   std::vector<float> normals;     // xyz per vertex
@@ -196,6 +203,12 @@ public:
   virtual int solidCount(const Shape& s) = 0;
   virtual double volume(const Shape& s) = 0;
   virtual MassProps massProps(const Shape& s) { MassProps m; m.volume = volume(s); return m; }
+  // Surfacing Thicken (SolidWorks): each face swept t mm along its outward normal (inward when t < 0).
+  virtual Shape thicken(const Shape& body, const std::vector<int>& faces, double t) { (void)body; (void)faces; (void)t; throw KernelError("this kernel cannot thicken"); }
+  // The shape scaled about a point (mold shrinkage).
+  virtual Shape scale(const Shape& s, Vec3 center, double factor) { (void)s; (void)center; (void)factor; throw KernelError("this kernel cannot scale"); }
+  // Hidden-line projection: looking along -dir (dir points at the viewer), x along xdir.
+  virtual View2D project(const Shape& s, Vec3 dir, Vec3 xdir, bool withHidden) { (void)s; (void)dir; (void)xdir; (void)withHidden; throw KernelError("this kernel cannot make drawings"); }
   // Section properties: the area and centroid of the solid's cut by a plane (SolidWorks' Section
   // Properties). centroid is the area's center; area 0 when the plane misses.
   virtual MassProps sectionProps(const Shape& s, Vec3 origin, Vec3 normal) { (void)s; (void)origin; (void)normal; throw KernelError("this kernel cannot cut sections"); }

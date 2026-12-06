@@ -241,7 +241,9 @@ QString typeLabel(const QString& type) {
   static const QMap<QString, QString> m = {{"sketch", "sketch"}, {"extrude", "extrude"}, {"revolve", "revolve"}, {"fillet", "fillet"},
                                             {"chamfer", "chamfer"}, {"shell", "shell"}, {"hole", "hole"}, {"import", "imported"},
                                             {"linear_pattern", "pattern"}, {"circular_pattern", "pattern"}, {"mirror", "mirror"},
-                                            {"sweep", "sweep"}, {"loft", "loft"}, {"draft", "draft"}, {"rib", "rib"}, {"wrap", "wrap"}};
+                                            {"sweep", "sweep"}, {"loft", "loft"}, {"draft", "draft"}, {"rib", "rib"}, {"wrap", "wrap"},
+                                            {"thicken", "thicken"}, {"cavity", "cavity"}, {"base_flange", "base flange"}, {"edge_flange", "edge flange"},
+                                            {"structural_member", "structural member"}, {"sketch3d", "3D sketch"}};
   return m.value(type, type);
 }
 }  // namespace
@@ -598,15 +600,42 @@ void FeatureTree::applyCollapse() {
   // Changing row data fires itemChanged, which would otherwise look like a rename.
   const bool was = refreshing_;
   refreshing_ = true;
+  // Searching: a row shows when it matches; a part / folder row when anything under it does.
+  QSet<QString> openHeaders;
+  auto matches = [this](const QTreeWidgetItem* it) {
+    return it->data(0, Qt::DisplayRole).toString().contains(filter_, Qt::CaseInsensitive) ||
+           it->data(0, Qt::UserRole).toString().contains(filter_, Qt::CaseInsensitive) ||
+           it->data(0, Qt::ToolTipRole).toString().contains(filter_, Qt::CaseInsensitive);
+  };
+  if (!filter_.isEmpty())
+    for (int i = 0; i < topLevelItemCount(); ++i) {
+      const QTreeWidgetItem* it = topLevelItem(i);
+      if (it->data(0, HeaderKeyRole).toString().isEmpty() && matches(it))
+        for (const QString& a : it->data(0, AncestorsRole).toStringList()) openHeaders.insert(a);
+    }
   for (int i = 0; i < topLevelItemCount(); ++i) {
     QTreeWidgetItem* it = topLevelItem(i);
     QString key = it->data(0, HeaderKeyRole).toString();
-    if (!key.isEmpty()) it->setData(0, CollapsedRole, collapsed_.contains(key));
+    if (!key.isEmpty()) it->setData(0, CollapsedRole, filter_.isEmpty() && collapsed_.contains(key));
     bool hide = false;
-    for (const QString& a : it->data(0, AncestorsRole).toStringList()) hide |= collapsed_.contains(a);
+    if (!filter_.isEmpty()) hide = key.isEmpty() ? !matches(it) : !openHeaders.contains(key);
+    else
+      for (const QString& a : it->data(0, AncestorsRole).toStringList()) hide |= collapsed_.contains(a);
     it->setHidden(hide);
   }
   refreshing_ = was;
+}
+
+void FeatureTree::setFilter(const QString& text) {
+  filter_ = text.trimmed();
+  applyCollapse();
+}
+
+int FeatureTree::visibleFeatureCount() const {
+  int n = 0;
+  for (int i = 0; i < topLevelItemCount(); ++i)
+    n += !topLevelItem(i)->isHidden() && topLevelItem(i)->data(0, KindRole).toString() == "feature";
+  return n;
 }
 
 void FeatureTree::toggleCollapsed(const QString& key) {
@@ -773,6 +802,19 @@ void FeatureTree::dropEvent(QDropEvent* e) {
   QStringList before;
   for (int i = 0; i < topLevelItemCount(); ++i) before << topLevelItem(i)->data(0, Qt::UserRole).toString();
   QString moved = currentItem() ? currentItem()->data(0, Qt::UserRole).toString() : QString();
+  // Dropped onto a folder row: the feature goes into that folder (SolidWorks), order unchanged.
+  if (QTreeWidgetItem* target = itemAt(e->position().toPoint());
+      target && target->data(0, KindRole).toString() == "folder" && !moved.isEmpty() && currentItem() &&
+      currentItem()->data(0, KindRole).toString() == "feature") {
+    e->setDropAction(Qt::IgnoreAction);
+    e->accept();
+    std::vector<json> ops;
+    for (QTreeWidgetItem* s : selectedItems())
+      if (s->data(0, KindRole).toString() == "feature")
+        ops.push_back({{"op", "set"}, {"id", s->data(0, Qt::UserRole).toString().toStdString()}, {"path", "folder"}, {"value", target->data(0, FolderRole).toString().toStdString()}});
+    if (!ops.empty()) emit editOps(OpList(ops), "Move to folder " + target->data(0, FolderRole).toString());
+    return;
+  }
   QTreeWidget::dropEvent(e);
   if (moved.isEmpty()) return;
   QString after;

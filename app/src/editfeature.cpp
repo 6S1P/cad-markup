@@ -1,10 +1,14 @@
 #include "editfeature.h"
+#include "theme.h"
 
 #include <QComboBox>
 #include <QHBoxLayout>
 #include <QLineEdit>
 #include <QScrollArea>
+#include <QSettings>
 #include <QShortcut>
+#include <QTimer>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -140,7 +144,8 @@ EditFeaturePanel::EditFeaturePanel(QWidget* parent) : QWidget(parent) {
 
 QString EditFeaturePanel::pickKind() const {
   if (type_ == "fillet" || type_ == "chamfer") return feature_.contains("faces") && !feature_["faces"].is_null() ? "face" : "edge";
-  if (type_ == "shell" || type_ == "draft") return "face";
+  if (type_ == "shell" || type_ == "draft" || type_ == "thicken") return "face";
+  if (type_ == "edge_flange") return "edge";
   return {};
 }
 
@@ -204,6 +209,8 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
   discardPending();
   refreshing_ = true;
   while (rows_->rowCount()) rows_->removeRow(0);
+  groups_.clear();
+  QTimer::singleShot(0, this, [this] { applyGroups(); });  // after the rows are in
   edits_.clear();
   evaluated_.clear();
   containers_.clear();
@@ -259,6 +266,7 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
 
   addText("name", "Name");
   addCheck("suppressed", "Suppressed", feature_.value("suppressed", false));
+  addGroup(pretty(type_), type_);
   if (type_ == "extrude") {
     consumed_ << "sketch" << "through_all" << "depth" << "direction" << "op" << "end" << "vertex" << "face" << "offset"
               << "depth2" << "draft" << "thin";
@@ -426,6 +434,34 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
     if (mode == "variable") addText(key2, isFillet ? "End radius" : "Distance 2", true);
     if (mode == "face") addSelectionFields("faces", "Faces (every edge around them; click the model to add or remove)");
     else addSelectionFields("edges", "Edges (click the model to add or remove)");
+  } else if (type_ == "thicken") {
+    consumed_ << "faces" << "thickness" << "flip" << "op";
+    addText("thickness", "Thickness", true);
+    addCheck("flip", "Inward (cut)", feature_.value("flip", false));
+    addSelectionFields("faces", "Faces to thicken (click the model to add or remove)");
+  } else if (type_ == "cavity") {
+    consumed_ << "margin" << "shrink" << "parting_z";
+    addText("margin", "Block margin", true);
+    addText("shrink", "Shrinkage (%)", true);
+    addText("parting_z", "Parting plane Z (empty = middle)", true);
+  } else if (type_ == "base_flange") {
+    consumed_ << "sketch" << "thickness" << "bend_radius";
+    addSketchFields("sketch", "Sheet outline");
+    editSketch();
+    addText("thickness", "Sheet thickness", true);
+    addText("bend_radius", "Bend radius", true);
+  } else if (type_ == "edge_flange") {
+    consumed_ << "edges" << "edge" << "length" << "thickness" << "radius";
+    addText("length", "Flange length", true);
+    addText("thickness", "Sheet thickness", true);
+    addText("radius", "Bend radius", true);
+    addSelectionFields("edges", "Edge (one straight edge of the sheet)");
+  } else if (type_ == "structural_member") {
+    consumed_ << "sketch" << "size" << "wall";
+    addSketchFields("sketch", "Layout sketch (lines)");
+    editSketch();
+    addText("size", "Square tube size", true);
+    addText("wall", "Wall (0 = solid bar)", true);
   } else if (type_ == "rib") {
     consumed_ << "sketch" << "thickness" << "flip";
     addSketchFields("sketch", "Rib sketch (an open line)");
@@ -793,10 +829,65 @@ void EditFeaturePanel::addSketchFields(const QString& path, const QString& label
   }
 }
 
+void EditFeaturePanel::addGroup(const QString& title, const QString& icon) {
+  auto* b = new QToolButton(form_);
+  b->setText(title);
+  b->setCheckable(true);
+  b->setChecked(!QSettings().value("panelCollapsed/" + title, false).toBool());
+  b->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+  b->setArrowType(b->isChecked() ? Qt::DownArrow : Qt::RightArrow);
+  if (!icon.isEmpty()) b->setIcon(theme::icon(icon));
+  b->setAutoRaise(true);
+  b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+  b->setStyleSheet("QToolButton { font-weight: 600; text-align: left; padding: 3px 2px; border-bottom: 1px solid rgba(128,128,128,.35); }");
+  b->setToolTip("Click to fold or unfold");
+  connect(b, &QToolButton::toggled, this, [this, b, title](bool open) {
+    b->setArrowType(open ? Qt::DownArrow : Qt::RightArrow);
+    QSettings().setValue("panelCollapsed/" + title, !open);
+    applyGroups();
+  });
+  rows_->addRow(b);
+  groups_ << b;
+}
+
+void EditFeaturePanel::applyGroups() {
+  QList<int> starts;
+  for (QToolButton* g : groups_) {
+    int row = -1;
+    QFormLayout::ItemRole role;
+    rows_->getWidgetPosition(g, &row, &role);
+    starts << row;
+  }
+  for (int i = 0; i < groups_.size(); ++i) {
+    if (starts[i] < 0) continue;
+    const int end = i + 1 < starts.size() && starts[i + 1] >= 0 ? starts[i + 1] : rows_->rowCount();
+    for (int r = starts[i] + 1; r < end; ++r) rows_->setRowVisible(r, groups_[i]->isChecked());
+  }
+}
+
+QStringList EditFeaturePanel::groupTitles() const {
+  QStringList out;
+  for (QToolButton* g : groups_) out << g->text();
+  return out;
+}
+
+void EditFeaturePanel::setGroupCollapsed(const QString& title, bool collapsed) {
+  for (QToolButton* g : groups_)
+    if (g->text() == title) g->setChecked(!collapsed);
+}
+
+int EditFeaturePanel::visibleRowCount() const {
+  int n = 0;
+  for (int r = 0; r < rows_->rowCount(); ++r) {
+    QLayoutItem* it = rows_->itemAt(r, QFormLayout::FieldRole);
+    if (!it) it = rows_->itemAt(r, QFormLayout::SpanningRole);
+    if (it && it->widget() && it->widget()->isVisibleTo(form_)) ++n;
+  }
+  return n;
+}
+
 void EditFeaturePanel::addSelectionFields(const QString&, const QString& label) {
-  auto* heading = new QLabel(label, form_);
-  heading->setWordWrap(true);
-  rows_->addRow(heading);
+  addGroup(label, "select");
   selectionRule_ = new QLabel(form_);
   selectionRule_->setWordWrap(true);
   selectionRule_->setObjectName("panelHint");

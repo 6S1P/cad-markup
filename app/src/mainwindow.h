@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QElapsedTimer>
 #include <QFileSystemWatcher>
 #include <QSet>
 
@@ -124,9 +125,31 @@ private:
   void addMate(const QString& type);
   // Interference Detection (SolidWorks): parts that overlap (mm³) and the clearance between the others.
   void checkInterference(bool showDialog);
-  void massProperties(bool showDialog);  // SolidWorks' Mass Properties: material, mass, center of gravity, moments
+  void massProperties(bool showDialog);
+  void showConfigurations();
+  // Pack and Go (SolidWorks): the document and every file it references, copied into one folder
+  // with the references pointing at the copies. Returns "" or what went wrong.
+  QString packAndGo(const QString& folder);
+  QStringList fileReferences() const;  // files the document points to (absolute paths that exist)
+  void applyAppearances();          // the document's "appearance" colors, to the viewer
+  void setAppearance(const QColor& c);  // the selected features (or the picked faces' features, or the active part)  // configurations as a design table: rows = configurations, columns = parameters  // SolidWorks' Mass Properties: material, mass, center of gravity, moments
   cad::json lastMass_;
   bool isolated_ = false;
+  void resetModelState();  // before another model loads: nothing of the last one carries over
+  class QLineEdit* treeFilter_ = nullptr;
+  int lastPack_ = 0;
+  cad::json lastDrawing_;  // tests: the exported drawing's scale and line counts
+  int contextBarShown_ = 0;
+  // Customizable keyboard shortcuts (SolidWorks' Customize > Keyboard): a key per command, kept
+  // in the settings ("shortcuts/<command id>").
+  QHash<QString, QAction*> customKeys_;
+  void applyCustomShortcuts();
+  void setCustomShortcut(const QString& commandId, const QKeySequence& key);
+  void showCustomizeShortcuts();  // buttons on the last context toolbar (tests)
+  class QProgressBar* rebuildBar_ = nullptr;
+  QPushButton* stopRebuild_ = nullptr;
+  QElapsedTimer rebuildShowAt_;
+  std::pair<int, int> lastProgress_{0, 0};
   QString featureTip(const QString& featureId) const;  // "Extrude1 (extrude): depth 10 mm, ..."
   QString lastTip_;
   void escapeStep();  // Esc in the view with nothing selected: leave analysis, edit-in-context, isolate

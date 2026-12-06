@@ -1066,3 +1066,89 @@ TEST_CASE("section properties: the area of a cut") {
   CHECK(m.centroid.z == doctest::Approx(12));
   CHECK(kernel().sectionProps(r.body, {0, 0, 50}, {0, 0, 1}).area == doctest::Approx(0));
 }
+
+TEST_CASE("configurations: the active one sets parameters and suppression") {
+  Engine e(kernel());
+  auto make = [](const std::string& active) {
+    return R"({"version": 1, "units": "mm", "parameters": {"w": 10},
+      "configurations": {"Long": {"parameters": {"w": 30}}, "Plain": {"suppressed": ["hole"]}},
+      "configuration": ")" + active + R"(",
+      "features": [{"id": "s", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": "w", "height": 10}]},
+        {"id": "x", "type": "extrude", "sketch": "s", "depth": 10},
+        {"id": "hs", "type": "sketch", "plane": "XY", "entities": [{"type": "circle", "center": [0, 0], "r": 2}]},
+        {"id": "hole", "type": "extrude", "sketch": "hs", "op": "cut", "through_all": true}]})";
+  };
+  auto vol = [&](const std::string& a) { auto r = build(e, parseDocument(make(a))); return kernel().volume(r.body); };
+  const double hole = kPi * 4 * 10;
+  CHECK(vol("") == doctest::Approx(1000 - hole));
+  CHECK(vol("Long") == doctest::Approx(3000 - hole));
+  CHECK(vol("Plain") == doctest::Approx(1000));
+  CHECK_THROWS_AS(parseDocument(make("Nope")), ParseError);
+}
+
+TEST_CASE("rebuild progress and cancel") {
+  Engine e(kernel());
+  std::atomic<bool> cancel{true};
+  int calls = 0, lastTotal = 0;
+  e.setProgress([&](int done, int total) { ++calls; lastTotal = total; (void)done; }, &cancel);
+  const Document d = doc(R"([{"id": "s", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+    {"id": "x", "type": "extrude", "sketch": "s", "depth": 10}])");
+  auto r = e.rebuild(d);
+  CHECK(!r.ok());
+  CHECK(r.features[0].message == "rebuild cancelled");
+  CHECK(calls == 2);
+  CHECK(lastTotal == 2);
+  cancel = false;  // the cancelled features were not cached: they build now
+  r = build(e, d);
+  CHECK(kernel().volume(r.body) == doctest::Approx(1000));
+  e.setProgress(nullptr, nullptr);
+}
+
+TEST_CASE("drawing views: hidden-line projection") {
+  Engine e(kernel());
+  auto r = build(e, doc(R"([{"id": "s", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 40, "height": 20}]},
+    {"id": "x", "type": "extrude", "sketch": "s", "depth": 10},
+    {"id": "hs", "type": "sketch", "plane": "XY", "entities": [{"type": "circle", "center": [0, 0], "r": 4}]},
+    {"id": "hole", "type": "extrude", "sketch": "hs", "op": "cut", "through_all": true}])"));
+  // Top view: the 40 x 20 outline and the hole's circle, nothing hidden that is not also visible.
+  const View2D top = kernel().project(r.body, {0, 0, 1}, {1, 0, 0}, true);
+  CHECK(top.box[2] - top.box[0] == doctest::Approx(40));
+  CHECK(top.box[3] - top.box[1] == doctest::Approx(20));
+  // Front view (looking along +y): 40 wide, 10 high; the hole shows as two hidden lines.
+  const View2D front = kernel().project(r.body, {0, -1, 0}, {1, 0, 0}, true);
+  CHECK(front.box[2] - front.box[0] == doctest::Approx(40));
+  CHECK(front.box[3] - front.box[1] == doctest::Approx(10));
+  CHECK(front.hidden.size() >= 2);
+}
+
+TEST_CASE("sheet metal, weldments, mold, thicken") {
+  Engine e(kernel());
+  // Base flange 40 x 20 x 2, then a 10 mm flange up along its +x edge.
+  auto r = build(e, doc(R"([{"id": "s", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "center": [20, 10], "width": 40, "height": 20}]},
+    {"id": "bf", "type": "base_flange", "sketch": "s", "thickness": 2},
+    {"id": "ef", "type": "edge_flange", "edge": {"near": [[40, 10, 2]]}, "thickness": 2, "length": 10}])"));
+  CHECK(kernel().volume(r.body) == doctest::Approx(40 * 20 * 2 + 2 * 20 * 12));
+  auto b = kernel().bounds(r.body);
+  CHECK(b[1].x == doctest::Approx(42));
+  CHECK(b[1].z == doctest::Approx(12));
+  // With a bend radius the volume changes but stays one solid.
+  auto rr = build(e, doc(R"([{"id": "s", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "center": [20, 10], "width": 40, "height": 20}]},
+    {"id": "bf", "type": "base_flange", "sketch": "s", "thickness": 2},
+    {"id": "ef", "type": "edge_flange", "edge": {"near": [[40, 10, 2]]}, "thickness": 2, "length": 10, "radius": 1}])"));
+  CHECK(kernel().solidCount(rr.body) == 1);
+  // Structural member: a 20 x 20 x 2 tube along a 100 mm line.
+  auto w = build(e, doc(R"([{"id": "s", "type": "sketch", "plane": "XY", "entities": [{"type": "path", "open": true, "start": [0, 0], "segments": [{"line": [100, 0]}]}]},
+    {"id": "m", "type": "structural_member", "sketch": "s", "size": 20, "wall": 2}])"));
+  CHECK(kernel().volume(w.body) == doctest::Approx(100 * (400 - 256)));
+  // Mold cavity: a 10 mm cube in a block with 5 mm margin.
+  auto c = build(e, doc(R"([{"id": "s", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+    {"id": "x", "type": "extrude", "sketch": "s", "depth": 10},
+    {"id": "cv", "type": "cavity", "margin": 5}])"));
+  CHECK(kernel().volume(c.body) == doctest::Approx(20 * 20 * 20 - 1000));
+  CHECK(kernel().solidCount(c.body) == 2);
+  // Thicken the top face of a cube by 3.
+  auto t = build(e, doc(R"([{"id": "s", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+    {"id": "x", "type": "extrude", "sketch": "s", "depth": 10},
+    {"id": "th", "type": "thicken", "faces": {"near": [[0, 0, 10]]}, "thickness": 3}])"));
+  CHECK(kernel().volume(t.body) == doctest::Approx(1300));
+}

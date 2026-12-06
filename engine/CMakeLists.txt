@@ -16,7 +16,7 @@ find_package(Eigen3 CONFIG REQUIRED)
 # Only the OCCT toolkits we use. STEP/STL moved into TKDESTEP/TKDESTL in OCCT 7.8.
 set(OCCT_LIBS TKernel TKMath TKG2d TKG3d TKGeomBase TKBRep TKGeomAlgo TKTopAlgo TKPrim
               TKBO TKBool TKFillet TKOffset TKShHealing TKMesh TKXSBase
-              TKCDF TKLCAF TKCAF TKXCAF)
+              TKCDF TKLCAF TKCAF TKXCAF TKHLR)
 if(TARGET TKDESTEP)
   list(APPEND OCCT_LIBS TKDESTEP TKDESTL)
 else()

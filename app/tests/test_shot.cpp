@@ -768,6 +768,31 @@ int main(int argc, char** argv) {
       check(mass["lastTip"].toString().contains("Depth: 5 mm = t"), "hover tooltip shows the feature's dimensions");
       check(std::abs(mass["sectionProps"].toObject()["area"].toDouble() - 300) < 0.01, "Section Properties: the cut's area");
     }
+    {  // Workflow: configurations, tree filter, gestures, appearances, drawings, pack and go, custom keys, progress, panel groups
+      const QString bracket = examples.filePath("bracket.cad.json");
+      const QString out = QDir(QFileInfo(bracket).absolutePath() + "/../../_shots").absolutePath();
+      QJsonObject wf = commandRun("workflow", bracket, R"(filter=hole;gesture=0,-60;meta=appearance:{"features":{"base":"#ff0000"}};wait=1000)");
+      check(wf["treeVisibleFeatures"].toInt() == 2, "feature tree filter shows only the matching features");
+      check(wf["viewDir"].toArray()[2].toDouble() == -1, "mouse gesture up turns to the Top view");
+      check(wf["coloredFaces"].toInt() == 6, "Appearance colors the feature's faces");
+      const QJsonObject cfg = commandRun("configurations", bracket, R"(meta=configurations:{"Long":{"parameters":{"w":80}}};meta=configuration:"Long";wait=1500)");
+      check(std::abs(cfg["volume"].toDouble() - 29764.77) < 1, "a configuration's parameter values rebuild the part");
+      const QJsonObject dwg = commandRun("drawing", bracket, "drawing=" + out + "/test-drawing.dxf;shortcut=draft-analysis:Ctrl+Alt+D;key=Ctrl+Alt+D");
+      check(dwg["drawing"].toObject()["error"].toString().isEmpty() && dwg["drawing"].toObject()["visible"].toInt() > 50 &&
+                dwg["drawing"].toObject()["hidden"].toInt() > 0,
+            "Drawing: four views with visible and hidden lines, exported to DXF");
+      check(dwg["customKeys"].toObject()["draft-analysis"].toString() == "Ctrl+Alt+D" && dwg["draftAnalysis"].toArray().size() == 3,
+            "a custom keyboard shortcut runs its command");
+      check(dwg["progress"].toArray()[1].toInt() == 8, "rebuild progress counts the features");
+      const QJsonObject panel = commandRun("panel-groups", bracket, "select=base;fillet;fold=Fillet");
+      const QJsonObject open = commandRun("panel-groups-open", bracket, "select=base;fillet;unfold=Fillet");
+      const QString pf = QDir(examples.filePath("../../app/tests")).absoluteFilePath("part_folders.cad.json");
+      const QJsonObject reopened = commandRun("open-another", pf, "explode;open=" + bracket);
+      check(reopened["shownShapes"].toInt() == 1 && reopened["bodyObjects"].toInt() == 1 && reopened["exploded"].toInt() == 0,
+            "opening another model shows only that model (nothing of the last one stays)");
+      check(panel["panelGroups"].toArray().size() == 2 && panel["panelRows"].toInt() < open["panelRows"].toInt(),
+            "edit panel: group boxes fold away");
+    }
     QJsonObject dropped = commandRun("extrude-cancel", folders, "select=lid_sketch;extrude-cut;cancel");
     check(dropped["editing"].toString().isEmpty() && !hasFeature(dropped, "Cut-Extrude1"),
           "command extruded cut: Cancel removes the new feature");

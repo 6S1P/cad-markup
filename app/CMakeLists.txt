@@ -37,6 +37,7 @@ add_executable(cadmarkup WIN32
   src/sketchtools.cpp
   src/commandbar.cpp
   src/featurelinks.cpp
+  src/drawing.cpp
   app.qrc
   app.rc)
 target_include_directories(cadmarkup SYSTEM PRIVATE ${OpenCASCADE_INCLUDE_DIR})

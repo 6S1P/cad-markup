@@ -2,6 +2,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <functional>
 #include <map>
 #include <memory>
@@ -93,6 +94,13 @@ public:
     checkEach_.clear();
   }
   Kernel& kernel() { return kernel_; }
+  // Rebuild progress and cancel (SolidWorks' rebuild bar; Esc stops it). progress(done, total)
+  // runs after each feature (on the building thread); once *cancel is true the features not yet
+  // built fail with "rebuild cancelled" and are not cached, so the next rebuild does them.
+  void setProgress(std::function<void(int, int)> progress, const std::atomic<bool>* cancel) {
+    progress_ = std::move(progress);
+    cancel_ = cancel;
+  }
   // Builds independent parts at the same time on up to `threads` threads, each with its own
   // kernel from `makeKernel` (the calling thread uses this engine's kernel). Off by default.
   void setParallel(std::function<std::unique_ptr<Kernel>()> makeKernel, int threads) {
@@ -101,6 +109,10 @@ public:
   }
 
 private:
+  std::function<void(int, int)> progress_;
+  const std::atomic<bool>* cancel_ = nullptr;
+  std::atomic<int> done_{0};
+  int total_ = 0;
   void applyMates(const Document& doc, RebuildResult& res, std::map<std::string, State>& states, std::vector<Shape>& bodies);
   struct Step {
     State state;  // state after this feature

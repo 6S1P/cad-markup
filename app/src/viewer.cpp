@@ -10,6 +10,7 @@
 #include <QWheelEvent>
 
 #include <AIS_Shape.hxx>
+#include <AIS_ListOfInteractive.hxx>
 #include <AIS_ViewCube.hxx>
 #include <StdSelect_ViewerSelector3d.hxx>
 #include <QDateTime>
@@ -257,6 +258,12 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
   // Like SolidWorks: the left button only selects (on release, if the mouse hardly moved);
   // it never turns the view. Middle = rotate, right = pan, wheel = zoom.
   if (e->button() == Qt::LeftButton) { leftFrom_ = e->position(); leftDown_ = true; return; }
+  if (e->button() == Qt::RightButton && (e->modifiers() & Qt::ShiftModifier) && !sketchMode_) {  // a mouse gesture
+    gesture_ = true;
+    gestureFrom_ = e->position();
+    emit hintChanged("Gesture: let go up for Top, down Bottom, left Left, right Right, up-left Front, up-right Isometric");
+    return;
+  }
   if (e->button() == Qt::RightButton) { rightFrom_ = e->position(); rightDown_ = true; }  // a click (no drag) opens the part menu
   if (e->button() == Qt::MiddleButton || e->button() == Qt::RightButton) rememberView();  // rotate / pan start a view step
   if (PressMouseButton(pos(e->position()), buttons(e->button()), flags(e->modifiers()), false)) update();
@@ -339,6 +346,12 @@ void Viewer::mouseReleaseEvent(QMouseEvent* e) {
     leftDown_ = false;
     return;
   }
+  if (e->button() == Qt::RightButton && gesture_) {
+    gesture_ = false;
+    const QString v = gestureTo(e->position().x() - gestureFrom_.x(), e->position().y() - gestureFrom_.y());
+    emit hintChanged(v.isEmpty() ? hint() : "Gesture: " + v + " view");
+    return;
+  }
   if (ReleaseMouseButton(pos(e->position()), buttons(e->button()), flags(e->modifiers()), false)) update();
   if (e->button() == Qt::RightButton && rightDown_) {
     rightDown_ = false;
@@ -347,6 +360,7 @@ void Viewer::mouseReleaseEvent(QMouseEvent* e) {
 }
 
 void Viewer::mouseMoveEvent(QMouseEvent* e) {
+  if (gesture_) return;  // a gesture: the view stays until it is let go
   if (handleDrag_ && (e->buttons() & Qt::LeftButton)) {
     const double depth = std::round(depthAtScreen(e->position()) * 100) / 100;
     handleDepth_ = depth;  // the arrow follows the mouse; the model rebuilds on release
@@ -423,6 +437,23 @@ void Viewer::keyPressEvent(QKeyEvent* e) {
     return;
   }
   QWidget::keyPressEvent(e);
+}
+
+QString Viewer::gestureTo(double dx, double dy) {
+  if (std::hypot(dx, dy) < 30) return {};
+  // Eight sectors of 45°, screen y down.
+  const double a = std::atan2(-dy, dx) * 180 / M_PI;  // 0 right, 90 up
+  QString v;
+  if (a > 67.5 && a <= 112.5) v = "top";
+  else if (a > 112.5 && a <= 157.5) v = "front";
+  else if (a > 22.5 && a <= 67.5) v = "iso";
+  else if (a > -22.5 && a <= 22.5) v = "right";
+  else if (a > 157.5 || a <= -157.5) v = "left";
+  else if (a > -112.5 && a <= -67.5) v = "bottom";
+  else if (a > -157.5 && a <= -112.5) v = "back";
+  else v = "normal";
+  setView(v);
+  return v;
 }
 
 void Viewer::rememberView() {
@@ -752,15 +783,17 @@ void Viewer::showResult(BuildPtr result) {
         displayShape(shape);
       }
     }
-    for (const auto& gone : previous) ctx_->Remove(gone, false);  // parts that no longer exist
-    for (const auto& gone : previousMeshes) ctx_->Remove(gone, false);
-    previous.clear();
     restyle();
     reusedParts_.clear();  // later restyles (theme, edges) apply to every part again
     if (section_) setSection(true);
     if (firstFit_) { firstFit_ = false; view_->FitAll(0.08, false); }
     applyExplode();
   }
+  // Parts that no longer exist: also when the new model has no parts (or no body yet), so a
+  // model opened after another never shows the old one's parts.
+  for (const auto& gone : previous) ctx_->Remove(gone, false);
+  for (const auto& gone : previousMeshes) ctx_->Remove(gone, false);
+  previous.clear();
   emit picked(picks_);
   view_->Invalidate();
   update();
@@ -914,6 +947,56 @@ void Viewer::setPreviewFeature(const QString& id) {
   else applyPreview();
 }
 
+void Viewer::setAppearances(const QHash<QString, QColor>& features, const QHash<QString, QColor>& parts) {
+  if (features == featureColors_ && parts == partColors_) return;
+  const bool had = !featureColors_.isEmpty() || !partColors_.isEmpty();
+  featureColors_ = features;
+  partColors_ = parts;
+  if (ctx_.IsNull()) return;
+  if (had || !features.isEmpty() || !parts.isEmpty()) restyle();
+  ctx_->UpdateCurrentViewer();
+  update();
+}
+
+void Viewer::applyAppearances() {
+  coloredFaces_ = 0;
+  if ((featureColors_.isEmpty() && partColors_.isEmpty()) || ctx_.IsNull() || !hasBodyPresentation() || !result_) return;
+  QList<Handle(AIS_ColoredShape)> changed;
+  for (size_t i = 0; i < result_->faceOwner.size() && int(i) < faceMap_.Extent(); ++i) {
+    const QString owner = QString::fromStdString(result_->faceOwner[i]);
+    const QString part = partMap_.value(owner);
+    QColor c = featureColors_.value(owner);
+    if (!c.isValid()) c = partColors_.value(part);
+    if (!c.isValid() || lightMeshes_.contains(part)) continue;
+    Handle(AIS_ColoredShape) shape = partShapes_.isEmpty() ? shape_ : partPresentation(part);
+    if (shape.IsNull()) continue;
+    shape->SetCustomColor(faceMap_(int(i) + 1), Quantity_Color(c.redF(), c.greenF(), c.blueF(), Quantity_TOC_sRGB));
+    ++coloredFaces_;
+    if (!changed.contains(shape)) changed.push_back(shape);
+  }
+  for (const auto& shape : changed) ctx_->Redisplay(shape, false);
+  view_->Invalidate();
+}
+
+int Viewer::shownObjects() const {
+  if (ctx_.IsNull()) return 0;
+  AIS_ListOfInteractive all;
+  ctx_->DisplayedObjects(all);
+  int n = 0;
+  for (const auto& o : all)
+    if (Handle(AIS_Shape)::DownCast(o)) ++n;
+  return n;
+}
+
+void Viewer::resetForNewModel() {
+  if (!ctx_.IsNull() && !ghost_.IsNull()) { ctx_->Remove(ghost_, false); ghost_.Nullify(); }
+  draftOn_ = false;
+  featureColors_.clear();
+  partColors_.clear();
+  setExplode({});
+  firstFit_ = true;
+}
+
 void Viewer::setDraftAnalysis(bool on, const P3& pull, double minDeg) {
   const bool was = draftOn_;
   draftOn_ = on;
@@ -986,7 +1069,7 @@ void Viewer::restyle() {
   if (!hasBodyPresentation()) return;
   struct AfterRestyle {
     Viewer* v;
-    ~AfterRestyle() { v->applyPreview(); v->applyDraftAnalysis(); }
+    ~AfterRestyle() { v->applyAppearances(); v->applyPreview(); v->applyDraftAnalysis(); }
   } after{this};
   keptPartsLast_ = reusedParts_.size();
   keptPartsTotal_ += reusedParts_.size();

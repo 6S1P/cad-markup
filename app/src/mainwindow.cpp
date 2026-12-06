@@ -12,6 +12,7 @@
 #include <QDoubleSpinBox>
 #include <QDebug>
 #include <QFormLayout>
+#include <QColorDialog>
 #include <QInputDialog>
 #include <functional>
 #include <set>
@@ -35,7 +36,9 @@
 #include <QMouseEvent>
 #include <cmath>
 #include <QPainter>
+#include <QProgressBar>
 #include <QPushButton>
+#include <QTableWidget>
 #include <QStyle>
 #include <QRegularExpression>
 #include <QScreen>
@@ -44,7 +47,10 @@
 #include <QStackedWidget>
 #include <QStandardPaths>
 #include <QTabWidget>
+#include <QHeaderView>
+#include <QKeySequenceEdit>
 #include <QToolButton>
+#include <QWidgetAction>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
@@ -54,6 +60,7 @@
 #include "lint.h"
 #include "model.h"
 #include "docops.h"
+#include "drawing.h"
 #include "editfeature.h"
 #include "kicad.h"
 #include "stepcheck.h"
@@ -130,7 +137,20 @@ MainWindow::MainWindow() {
   setAcceptDrops(true);
 
   connect(model_, &AppModel::rebuilt, this, &MainWindow::onRebuilt);
-  connect(model_, &AppModel::busyChanged, this, [this](bool b) { busy_->setText(b ? "Rebuilding…" : ""); });
+  connect(model_, &AppModel::busyChanged, this, [this](bool b) {
+    busy_->setText(b ? "Rebuilding…" : "");
+    if (!b) { rebuildBar_->hide(); stopRebuild_->hide(); }
+    else rebuildShowAt_.start();
+  });
+  // A rebuild that takes a while shows how far it is and a Stop button (Esc stops it too).
+  connect(model_, &AppModel::progress, this, [this](int done, int total) {
+    lastProgress_ = {done, total};
+    if (!model_->busy() || total <= 0) return;
+    rebuildBar_->setRange(0, total);
+    rebuildBar_->setValue(done);
+    busy_->setText(QString("Rebuilding %1 / %2").arg(done).arg(total));
+    if (rebuildShowAt_.isValid() && rebuildShowAt_.elapsed() > 400) { rebuildBar_->show(); stopRebuild_->show(); }
+  });
   connect(model_, &AppModel::dirtyChanged, this, [this]() { updateTitle(); });
   connect(model_, &AppModel::historyChanged, this, &MainWindow::updateUndo);
   connect(markup_, &Markup::changed, this, &MainWindow::updateUndo);
@@ -197,6 +217,7 @@ void MainWindow::buildUi() {
   v->setSpacing(0);
   v->addWidget(buildTopBar());
   v->addWidget(buildCommandBar());
+  applyCustomShortcuts();
   split_ = new QSplitter(Qt::Horizontal, central);
   split_->setHandleWidth(1);
   split_->setChildrenCollapsible(false);
@@ -369,6 +390,38 @@ void MainWindow::buildUi() {
     const QList<Pick> under = viewer_->picksUnder(local);
     if (id.isEmpty() && !anyChanged && under.isEmpty()) return;  // not on the model, nothing to show again
     QMenu m(this);
+    if (!under.isEmpty()) {  // the context toolbar (SolidWorks): the face under the cursor, then a command on it
+      auto* bar = new QWidget(&m);
+      auto* row = new QHBoxLayout(bar);
+      row->setContentsMargins(6, 4, 6, 4);
+      row->setSpacing(2);
+      const bool face = under.first().kind == "face";
+      for (auto [cmd, icon, tip] : std::initializer_list<std::tuple<const char*, const char*, const char*>>{
+               {"sketch", "sketch", "Sketch on this face"}, {"fillet", "fillet", "Fillet"}, {"chamfer", "chamfer", "Chamfer"},
+               {"view:normal", "view", "Normal To"}, {"appearance", "appearance", "Appearance"}, {"measure", "measure", "Measure"},
+               {"mass-properties", "mass", "Mass Properties"}}) {
+        if (!face && QString(cmd) == "sketch") continue;
+        auto* b = new QToolButton(bar);
+        b->setIcon(theme::icon(icon));
+        b->setIconSize(QSize(18, 18));
+        b->setAutoRaise(true);
+        b->setToolTip(tip);
+        const QString c = cmd;
+        connect(b, &QToolButton::clicked, this, [this, &m, local, c]() {
+          m.close();
+          viewer_->selectOther(local, 0, false);  // the face (or edge) under the cursor
+          if (c.startsWith("view:")) viewer_->setView(c.mid(5));
+          else runCommand(c);
+        });
+        row->addWidget(b);
+      }
+      row->addStretch();
+      auto* wa = new QWidgetAction(&m);
+      wa->setDefaultWidget(bar);
+      m.addAction(wa);
+      m.addSeparator();
+      contextBarShown_ = row->count() - 1;
+    }
     if (!under.isEmpty()) {  // Select Other (SolidWorks): everything under the cursor, front to back
       QMenu* other = m.addMenu("Select Other");
       for (int i = 0; i < under.size(); ++i) {
@@ -429,6 +482,11 @@ QWidget* MainWindow::buildCommandBar() {
   commands_->addCommand(F, C{"shell", "shell", "Shell", "Hollow the part, removing the faces you pick"});
   commands_->addCommand(F, C{"rib", "rib", "Rib", "A wall from an open sketch line to the body (select the sketch)"});
   commands_->addCommand(F, C{"wrap", "wrap", "Wrap", "Emboss or deboss a sketch onto a cylinder (select the sketch, pick the cylinder)"});
+  commands_->addCommand(F, C{"thicken", "thicken", "Thicken", "Grow the selected faces outward (surfacing)"});
+  commands_->addCommand(F, C{"base-flange", "sheetmetal", "Base\nFlange", "Sheet metal: a plate from the selected sketch"});
+  commands_->addCommand(F, C{"edge-flange", "sheetmetal", "Edge\nFlange", "Sheet metal: bend a flange up along the selected edge"});
+  commands_->addCommand(F, C{"structural-member", "structural", "Structural\nMember", "Weldments: square tube along the lines of the selected sketch"});
+  commands_->addCommand(F, C{"cavity", "cavity", "Mold\nCavity", "Mold tools: core and cavity blocks around the part"});
   commands_->addCommand(F, C{"mate", "mate", "Mate", "Assembly: pick a face on the part to move, then a face on the part to mate it to (flat faces: coincident, round: concentric)"});
   commands_->addCommand(F, C{"explode", "explode", "Exploded\nView", "Move the parts apart to see how they go together (click again to collapse)"});
   commands_->addCommand(F, C{"draft", "draft", "Draft", "Lean faces from a neutral plane, for molding (pick the side faces)"});
@@ -484,6 +542,12 @@ QWidget* MainWindow::buildCommandBar() {
   commands_->addCommand(E, C{"section", "section", "Section\nView", "Cut the view open"});
   commands_->addCommand(E, C{"xray", "xray", "X-ray", "See through the model"});
   commands_->addSeparator(E);
+  commands_->addCommand(E, C{"appearance", "appearance", "Appearance", "Color the selected features (or the faces' features, or the part)"});
+  commands_->addCommand(E, C{"pack-and-go", "packandgo", "Pack\nand Go", "Copy the model and every file it references (STEP, KiCad, STL, images) into one folder"});
+  commands_->addCommand(E, C{"drawing", "drawing", "Make\nDrawing", "A drawing sheet: front, top, right and isometric views with dimensions; export PDF or DXF"});
+  commands_->addCommand(E, C{"customize-keys", "keyboard", "Customize\nKeys", "Give any command a keyboard shortcut"});
+  commands_->addCommand(E, C{"configurations", "configurations", "Configurations", "Named variants of the part: parameter values and suppressed features (a design table)"});
+  commands_->addCommand(E, C{"equations", "equations", "Equations", "Parameters and equations: names, expressions (w/2 + 3), values, where each is used"});
   commands_->addCommand(E, C{"mass-properties", "mass", "Mass\nProperties", "Material, mass, center of gravity and moments of inertia"});
   commands_->addCommand(E, C{"draft-analysis", "draft", "Draft\nAnalysis", "Color faces by draft along the pull direction (a selected flat face, else Top)"});
   commands_->addCommand(E, C{"interference", "interference", "Interference\nDetection", "Parts that overlap, and the clearance between the others"});
@@ -503,7 +567,7 @@ QWidget* MainWindow::buildCommandBar() {
 
 void MainWindow::runCommand(const QString& id) {
   static const QSet<QString> featureCommands = {"extrude", "extrude-cut", "revolve", "revolve-cut", "hole", "fillet",
-                                                 "sweep", "loft", "draft", "rib", "wrap", "chamfer", "shell", "linear-pattern", "circular-pattern", "mirror",
+                                                 "sweep", "loft", "draft", "rib", "wrap", "thicken", "cavity", "base-flange", "edge-flange", "structural-member", "chamfer", "shell", "linear-pattern", "circular-pattern", "mirror",
                                                  "ref-plane", "ref-axis", "ref-midplane", "ref-csys", "ref-point"};
   if (featureCommands.contains(id)) {
     lastCommand_ = id;
@@ -546,6 +610,34 @@ void MainWindow::runCommand(const QString& id) {
   if (id == "mate") { addMate({}); return; }
   if (id == "interference") { checkInterference(true); return; }
   if (id == "mass-properties") { massProperties(true); return; }
+  if (id == "configurations") { showConfigurations(); return; }
+  if (id == "drawing") {
+    if (!model_->last() || !model_->last()->body) { noteStatus("Drawing: build a solid first"); return; }
+    const QString title = model_->path().isEmpty() ? "Part" : QFileInfo(model_->path()).completeBaseName().remove(".cad");
+    (new DrawingDialog(model_, title, this))->show();
+    return;
+  }
+  if (id == "customize-keys") { showCustomizeShortcuts(); return; }
+  if (id == "pack-and-go") {
+    const QStringList refs = fileReferences();
+    const QString dir = QFileDialog::getExistingDirectory(this, QString("Pack and Go: copy the model and %1 referenced file(s) to").arg(refs.size()));
+    if (dir.isEmpty()) return;
+    const QString err = packAndGo(dir);
+    if (err.isEmpty()) noteStatus(QString("Packed the model and %1 file(s) into %2").arg(refs.size()).arg(QDir::toNativeSeparators(dir)));
+    else QMessageBox::warning(this, "Pack and Go", err);
+    return;
+  }
+  if (id == "appearance") {
+    const QColor c = QColorDialog::getColor(QColor(180, 182, 190), this, "Appearance");
+    if (c.isValid()) setAppearance(c);
+    return;
+  }
+  if (id == "equations") {  // the Parameters tab is the equations manager: names, expressions, values
+    detailsAct_->setChecked(true);
+    details_->setVisible(true);
+    details_->setCurrentWidget(params_);
+    return;
+  }
   if (id == "draft-analysis") { toggleDraftAnalysis(); return; }
   if (id == "explode") { toggleExplode(); return; }
   if (id == "flex") { runFlexTest(); return; }
@@ -557,6 +649,8 @@ void MainWindow::insertFeature(const QString& command) {
   static const QMap<QString, Kind> kinds = {
     {"extrude", {"extrude", "", "Boss-Extrude"}}, {"extrude-cut", {"extrude", "cut", "Cut-Extrude"}},
     {"revolve", {"revolve", "", "Revolve"}}, {"revolve-cut", {"revolve", "cut", "Cut-Revolve"}},
+    {"thicken", {"thicken", "", "Thicken"}}, {"cavity", {"cavity", "", "Cavity"}}, {"base-flange", {"base_flange", "", "Base-Flange"}},
+    {"edge-flange", {"edge_flange", "", "Edge-Flange"}}, {"structural-member", {"structural_member", "", "Structural Member"}},
     {"draft", {"draft", "", "Draft"}}, {"rib", {"rib", "", "Rib"}}, {"wrap", {"wrap", "", "Wrap"}}, {"sweep", {"sweep", "", "Sweep"}}, {"loft", {"loft", "", "Loft"}},
     {"hole", {"hole", "", "Hole"}}, {"fillet", {"fillet", "", "Fillet"}}, {"chamfer", {"chamfer", "", "Chamfer"}},
     {"shell", {"shell", "", "Shell"}}, {"linear-pattern", {"linear_pattern", "", "LPattern"}},
@@ -663,7 +757,20 @@ void MainWindow::insertFeature(const QString& command) {
       if (p.kind == "face" && p.index >= 0) { face = p.index; break; }
     if (face >= 0) f["face"] = {{"ids", {face}}};
     else f["at"] = json::array({0, 0, 0});
-  } else if (type == "rib" || type == "wrap") {
+  } else if (type == "thicken") {
+    f["faces"] = json::array();
+    f["thickness"] = 2;
+  } else if (type == "cavity") {
+    f["margin"] = 10;
+    f["shrink"] = 0.5;
+  } else if (type == "edge_flange") {
+    f["edges"] = json::array();
+    f["length"] = 10;
+    f["thickness"] = 1;
+    f["radius"] = 1;
+    for (const auto& g : model_->doc().value("features", json::array()))  // the sheet's own thickness
+      if (g.value("type", "") == "base_flange" && g.contains("thickness")) f["thickness"] = g["thickness"];
+  } else if (type == "base_flange" || type == "structural_member" || type == "rib" || type == "wrap") {
     if (sketchId.isEmpty()) {
       noteStatus(QString("Select a sketch first, then click %1").arg(kind.name));
       return;
@@ -671,6 +778,8 @@ void MainWindow::insertFeature(const QString& command) {
     f["sketch"] = sketchId.toStdString();
     part = featureOf(sketchId).value("part", std::string());
     if (type == "rib") f["thickness"] = 2;
+    else if (type == "base_flange") { f["thickness"] = 1; f["bend_radius"] = 1; }
+    else if (type == "structural_member") { f["size"] = 20; f["wall"] = 2; }
     else {
       f["depth"] = 1;
       f["kind"] = "emboss";
@@ -929,6 +1038,7 @@ QString MainWindow::featureTip(const QString& featureId) const {
 }
 
 void MainWindow::escapeStep() {
+  if (model_->busy() && stopRebuild_->isVisible()) { stopRebuild_->click(); return; }
   if (viewer_->draftAnalysis()) { toggleDraftAnalysis(); return; }
   if (exploded_) { toggleExplode(); return; }
   if (!activePart_.isEmpty()) { partAction(activePart_, "editpart"); return; }
@@ -1015,6 +1125,292 @@ void MainWindow::toggleExplode() {
   viewer_->setExplode(offsets);
   if (exploded_) viewer_->fit();
   noteStatus(exploded_ ? "Exploded view: click Exploded View again to collapse" : "Collapsed");
+}
+
+void MainWindow::applyAppearances() {
+  QHash<QString, QColor> features, parts;
+  const json a = model_->doc().value("appearance", json::object());
+  auto read = [](const json& m, QHash<QString, QColor>& out) {
+    if (!m.is_object()) return;
+    for (auto it = m.begin(); it != m.end(); ++it)
+      if (it.value().is_string()) out[QString::fromStdString(it.key())] = QColor(QString::fromStdString(it.value().get<std::string>()));
+  };
+  if (a.is_object()) {
+    read(a.value("features", json::object()), features);
+    read(a.value("parts", json::object()), parts);
+  }
+  viewer_->setAppearances(features, parts);
+}
+
+void MainWindow::setAppearance(const QColor& c) {
+  QStringList ids;
+  for (const Pick& p : viewer_->picks())
+    if (!p.feature.isEmpty() && !ids.contains(p.feature)) ids << p.feature;
+  if (ids.isEmpty()) ids = tree_->selectedIds();
+  json a = model_->doc().value("appearance", json::object());
+  if (!a.is_object()) a = json::object();
+  if (ids.isEmpty()) {
+    const json parts = model_->doc().value("parts", json::array());
+    const QString part = !activePart_.isEmpty() ? activePart_ : parts.size() == 1 ? QString::fromStdString(parts[0].value("id", "")) : QString();
+    if (part.isEmpty()) { noteStatus("Appearance: select features or faces first"); return; }
+    a["parts"][part.toStdString()] = c.name().toStdString();
+  } else {
+    for (const QString& id : ids) a["features"][id.toStdString()] = c.name().toStdString();
+  }
+  edit({{{"op", "meta"}, {"key", "appearance"}, {"value", a}}}, "Appearance " + c.name());
+}
+
+namespace {
+// Keys whose string values may name a file.
+bool fileKey(const std::string& k) { return k == "source" || k == "path" || k == "file" || k == "image" || k == "step"; }
+// Calls fn(value) for each string under a file key, anywhere in the document.
+void forFileRefs(json& j, const std::function<void(json&)>& fn) {
+  if (j.is_object()) {
+    for (auto it = j.begin(); it != j.end(); ++it) {
+      if (fileKey(it.key()) && it.value().is_string()) fn(it.value());
+      else forFileRefs(it.value(), fn);
+    }
+  } else if (j.is_array()) {
+    for (auto& x : j) forFileRefs(x, fn);
+  }
+}
+}  // namespace
+
+QStringList MainWindow::fileReferences() const {
+  const QDir base = QFileInfo(model_->path()).absoluteDir();
+  QStringList out;
+  json doc = model_->doc();
+  forFileRefs(doc, [&](json& v) {
+    const QString s = QString::fromStdString(v.get<std::string>());
+    if (s.isEmpty()) return;
+    const QFileInfo fi(QDir::isAbsolutePath(s) ? s : base.absoluteFilePath(s));
+    if (fi.isFile() && !out.contains(fi.absoluteFilePath())) out << fi.absoluteFilePath();
+  });
+  return out;
+}
+
+QString MainWindow::packAndGo(const QString& folder) {
+  QDir out(folder);
+  if (!out.exists() && !QDir().mkpath(folder)) return "Cannot make the folder " + folder;
+  const QDir base = QFileInfo(model_->path()).absoluteDir();
+  json doc = model_->doc();
+  QHash<QString, QString> copied;  // source -> name in the folder
+  QString err;
+  forFileRefs(doc, [&](json& v) {
+    const QString s = QString::fromStdString(v.get<std::string>());
+    if (s.isEmpty()) return;
+    const QFileInfo fi(QDir::isAbsolutePath(s) ? s : base.absoluteFilePath(s));
+    if (!fi.isFile()) return;
+    QString name = copied.value(fi.absoluteFilePath());
+    if (name.isEmpty()) {
+      name = fi.fileName();
+      for (int n = 2; QFileInfo::exists(out.filePath(name)) && QFileInfo(out.filePath(name)).absoluteFilePath() != fi.absoluteFilePath(); ++n)
+        name = fi.completeBaseName() + QString("_%1.").arg(n) + fi.suffix();
+      if (QFileInfo(out.filePath(name)).absoluteFilePath() != fi.absoluteFilePath()) {
+        QFile::remove(out.filePath(name));
+        if (!QFile::copy(fi.absoluteFilePath(), out.filePath(name))) err = "Could not copy " + fi.absoluteFilePath();
+      }
+      copied[fi.absoluteFilePath()] = name;
+    }
+    v = name.toStdString();  // relative to the packed model
+  });
+  if (!err.isEmpty()) return err;
+  const QString docName = model_->path().isEmpty() ? "model.cad.json" : QFileInfo(model_->path()).fileName();
+  QFile f(out.filePath(docName));
+  if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return "Cannot write " + f.fileName();
+  f.write(QByteArray::fromStdString(doc.dump(2)));
+  return {};
+}
+
+void MainWindow::applyCustomShortcuts() {
+  QSettings s;
+  s.beginGroup("shortcuts");
+  const QStringList ids = s.childKeys();
+  QSet<QString> seen;
+  for (const QString& id : ids) {
+    const QKeySequence key(s.value(id).toString());
+    if (key.isEmpty()) continue;
+    seen.insert(id);
+    QAction* a = customKeys_.value(id);
+    if (!a) {
+      a = new QAction(this);
+      a->setShortcutContext(Qt::WindowShortcut);
+      connect(a, &QAction::triggered, this, [this, id]() { runCommand(id); });
+      addAction(a);
+      customKeys_[id] = a;
+    }
+    a->setShortcut(key);
+  }
+  s.endGroup();
+  for (auto it = customKeys_.begin(); it != customKeys_.end();) {
+    if (!seen.contains(it.key())) { removeAction(it.value()); it.value()->deleteLater(); it = customKeys_.erase(it); }
+    else ++it;
+  }
+}
+
+void MainWindow::setCustomShortcut(const QString& commandId, const QKeySequence& key) {
+  QSettings s;
+  s.beginGroup("shortcuts");
+  if (!key.isEmpty())  // one command per key: the key leaves any other command
+    for (const QString& other : s.childKeys())
+      if (other != commandId && QKeySequence(s.value(other).toString()) == key) s.remove(other);
+  if (key.isEmpty()) s.remove(commandId);
+  else s.setValue(commandId, key.toString());
+  s.endGroup();
+  applyCustomShortcuts();
+}
+
+void MainWindow::showCustomizeShortcuts() {
+  auto* d = new QDialog(this);
+  d->setAttribute(Qt::WA_DeleteOnClose);
+  d->setWindowTitle("Customize keyboard shortcuts");
+  d->resize(560, 520);
+  auto* lay = new QVBoxLayout(d);
+  auto* search = new QLineEdit(d);
+  search->setPlaceholderText("Search commands");
+  search->setClearButtonEnabled(true);
+  lay->addWidget(search);
+  auto* table = new QTableWidget(d);
+  table->setColumnCount(3);
+  table->setHorizontalHeaderLabels({"Tab", "Command", "Shortcut"});
+  table->verticalHeader()->hide();
+  table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+  QSettings s;
+  for (const QString& tab : {QString("Features"), QString("Sketch"), QString("Evaluate"), QString("Markup")})
+    for (const auto& c : commands_->commands(tab)) {
+      const int r = table->rowCount();
+      table->insertRow(r);
+      table->setItem(r, 0, new QTableWidgetItem(tab));
+      auto* name = new QTableWidgetItem(theme::icon(c.icon), QString(c.text).replace('\n', ' '));
+      name->setToolTip(c.tip);
+      name->setData(Qt::UserRole, c.id);
+      table->setItem(r, 1, name);
+      auto* edit = new QKeySequenceEdit(QKeySequence(s.value("shortcuts/" + c.id).toString()), table);
+      edit->setMaximumSequenceLength(1);
+      edit->setClearButtonEnabled(true);
+      const QString id = c.id;
+      connect(edit, &QKeySequenceEdit::editingFinished, this, [this, edit, id]() { setCustomShortcut(id, edit->keySequence()); });
+      table->setCellWidget(r, 2, edit);
+    }
+  table->resizeColumnToContents(0);
+  connect(search, &QLineEdit::textChanged, table, [table](const QString& t) {
+    for (int r = 0; r < table->rowCount(); ++r) table->setRowHidden(r, !table->item(r, 1)->text().contains(t, Qt::CaseInsensitive));
+  });
+  lay->addWidget(table, 1);
+  lay->addWidget(new QLabel("Click a Shortcut cell and press the keys. A key already used by another command moves to this one.", d));
+  auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, d);
+  connect(buttons, &QDialogButtonBox::rejected, d, &QDialog::reject);
+  lay->addWidget(buttons);
+  d->show();
+}
+
+void MainWindow::showConfigurations() {
+  auto* d = new QDialog(this);
+  d->setAttribute(Qt::WA_DeleteOnClose);
+  d->setWindowTitle("Configurations (design table)");
+  d->resize(640, 360);
+  auto* lay = new QVBoxLayout(d);
+  auto* top = new QHBoxLayout;
+  top->addWidget(new QLabel("Active:", d));
+  auto* active = new QComboBox(d);
+  top->addWidget(active, 1);
+  lay->addLayout(top);
+  lay->addWidget(new QLabel("Each row is a configuration. An empty cell keeps the default value; Suppressed lists feature ids (comma separated).", d));
+  auto* table = new QTableWidget(d);
+  lay->addWidget(table, 1);
+  auto* buttons = new QHBoxLayout;
+  auto* add = new QPushButton("Add configuration", d);
+  auto* del = new QPushButton("Delete", d);
+  buttons->addWidget(add);
+  buttons->addWidget(del);
+  buttons->addStretch();
+  auto* close = new QPushButton("Close", d);
+  buttons->addWidget(close);
+  lay->addLayout(buttons);
+  connect(close, &QPushButton::clicked, d, &QDialog::close);
+  auto refreshing = std::make_shared<bool>(false);
+  auto fill = [this, table, active, refreshing]() {
+    *refreshing = true;
+    const json& doc = model_->doc();
+    const json cfgs = doc.value("configurations", json::object());
+    QStringList params;
+    const json defaults = doc.value("parameters", json::object());
+    for (auto it = defaults.begin(); it != defaults.end(); ++it) params << QString::fromStdString(it.key());
+    QStringList cols = params;
+    cols << "Suppressed";
+    table->clear();
+    table->setColumnCount(cols.size());
+    table->setHorizontalHeaderLabels(cols);
+    table->setRowCount(int(cfgs.size()));
+    QStringList names;
+    int row = 0;
+    for (auto it = cfgs.begin(); it != cfgs.end(); ++it, ++row) {
+      names << QString::fromStdString(it.key());
+      table->setVerticalHeaderItem(row, new QTableWidgetItem(QString::fromStdString(it.key())));
+      const json ps = it.value().value("parameters", json::object());
+      for (int c = 0; c < params.size(); ++c) {
+        const std::string k = params[c].toStdString();
+        table->setItem(row, c, new QTableWidgetItem(ps.contains(k) ? showValue(ps[k]) : QString()));
+      }
+      QStringList sup;
+      for (const auto& s : it.value().value("suppressed", json::array())) if (s.is_string()) sup << QString::fromStdString(s.get<std::string>());
+      table->setItem(row, int(params.size()), new QTableWidgetItem(sup.join(", ")));
+    }
+    table->resizeColumnsToContents();
+    active->clear();
+    active->addItem("Default");
+    active->addItems(names);
+    const QString cur = QString::fromStdString(doc.value("configuration", ""));
+    active->setCurrentIndex(std::max(0, active->findText(cur)));
+    *refreshing = false;
+  };
+  fill();
+  connect(model_, &AppModel::docChanged, d, [fill](const QString&) { fill(); });
+  connect(active, &QComboBox::activated, d, [this, active](int i) {
+    edit({{{"op", "meta"}, {"key", "configuration"}, {"value", i <= 0 ? json() : json(active->itemText(i).toStdString())}}},
+         i <= 0 ? QString("Default configuration") : "Configuration " + active->itemText(i));
+  });
+  connect(table, &QTableWidget::cellChanged, d, [this, table, refreshing](int row, int col) {
+    if (*refreshing || !table->verticalHeaderItem(row)) return;
+    json cfgs = model_->doc().value("configurations", json::object());
+    const std::string name = table->verticalHeaderItem(row)->text().toStdString();
+    json& c = cfgs[name];
+    if (!c.is_object()) c = json::object();
+    const QString text = table->item(row, col) ? table->item(row, col)->text().trimmed() : QString();
+    if (col == table->columnCount() - 1) {
+      json list = json::array();
+      for (const QString& s : text.split(',', Qt::SkipEmptyParts)) list.push_back(s.trimmed().toStdString());
+      if (list.empty()) c.erase("suppressed");
+      else c["suppressed"] = list;
+    } else {
+      const std::string p = table->horizontalHeaderItem(col)->text().toStdString();
+      if (!c.contains("parameters") || !c["parameters"].is_object()) c["parameters"] = json::object();
+      if (text.isEmpty()) c["parameters"].erase(p);
+      else c["parameters"][p] = parseTyped(text);
+      if (c["parameters"].empty()) c.erase("parameters");
+    }
+    edit({{{"op", "meta"}, {"key", "configurations"}, {"value", cfgs}}}, "Edit configuration " + QString::fromStdString(name));
+  });
+  connect(add, &QPushButton::clicked, d, [this, d]() {
+    bool ok = false;
+    const QString name = QInputDialog::getText(d, "New configuration", "Name:", QLineEdit::Normal, "", &ok).trimmed();
+    if (!ok || name.isEmpty()) return;
+    json cfgs = model_->doc().value("configurations", json::object());
+    if (cfgs.contains(name.toStdString())) return;
+    cfgs[name.toStdString()] = json::object();
+    edit({{{"op", "meta"}, {"key", "configurations"}, {"value", cfgs}}}, "Add configuration " + name);
+  });
+  connect(del, &QPushButton::clicked, d, [this, table]() {
+    const int row = table->currentRow();
+    if (row < 0 || !table->verticalHeaderItem(row)) return;
+    const std::string name = table->verticalHeaderItem(row)->text().toStdString();
+    json cfgs = model_->doc().value("configurations", json::object());
+    cfgs.erase(name);
+    std::vector<json> ops{{{"op", "meta"}, {"key", "configurations"}, {"value", cfgs.empty() ? json() : cfgs}}};
+    if (model_->doc().value("configuration", "") == name) ops.insert(ops.begin(), json{{"op", "meta"}, {"key", "configuration"}, {"value", nullptr}});
+    edit(ops, "Delete configuration " + QString::fromStdString(name));
+  });
+  d->show();
 }
 
 void MainWindow::massProperties(bool showDialog) {
@@ -1592,7 +1988,20 @@ QWidget* MainWindow::buildLeftPanel() {
   auto* split = new QSplitter(Qt::Vertical, panel);
   leftSplit_ = split;
   split->setChildrenCollapsible(false);
-  split->addWidget(tree_);
+  {  // the tree with its search box (SolidWorks' feature tree filter)
+    auto* box = new QWidget(panel);
+    auto* bl = new QVBoxLayout(box);
+    bl->setContentsMargins(0, 0, 0, 0);
+    bl->setSpacing(4);
+    treeFilter_ = new QLineEdit(box);
+    treeFilter_->setObjectName("treeFilter");
+    treeFilter_->setPlaceholderText("Filter features (name or type)");
+    treeFilter_->setClearButtonEnabled(true);
+    connect(treeFilter_, &QLineEdit::textChanged, tree_, &FeatureTree::setFilter);
+    bl->addWidget(treeFilter_);
+    bl->addWidget(tree_, 1);
+    split->addWidget(box);
+  }
   details_ = new QTabWidget(panel);
   details_->setDocumentMode(true);
   details_->addTab(propertyStack_, "Properties");
@@ -1797,6 +2206,17 @@ QWidget* MainWindow::buildStage() {
   bottom->addWidget(hint_);
   bottom->addStretch();
   bottom->addWidget(busy_);
+  rebuildBar_ = new QProgressBar(stage);
+  rebuildBar_->setFixedWidth(120);
+  rebuildBar_->setTextVisible(false);
+  rebuildBar_->setMaximumHeight(8);
+  rebuildBar_->hide();
+  bottom->addWidget(rebuildBar_);
+  stopRebuild_ = new QPushButton("Stop", stage);
+  stopRebuild_->setToolTip("Stop the rebuild after the feature it is on (Esc)");
+  stopRebuild_->hide();
+  connect(stopRebuild_, &QPushButton::clicked, this, [this] { model_->cancelRebuild(); noteStatus("Rebuild stopped: the rest is not built (rebuild again to finish)"); });
+  bottom->addWidget(stopRebuild_);
   bottom->addSpacing(10);
   whatsWrong_ = new QPushButton(stage);
   whatsWrong_->setFlat(true);
@@ -2030,6 +2450,7 @@ void MainWindow::onRebuilt(BuildPtr r) {
     }
     viewer_->setPartMap(partOf);
   }
+  applyAppearances();
   const bool pickingPreBody = !editId_.isEmpty() && editPrePick_ && !editPanel_->pickKind().isEmpty();
   if (!pickingPreBody) viewer_->showResult(r);
   else qInfo().noquote() << QString("[perf] onRebuilt version=%1 full display deferred during pre-feature picking").arg(r->version);
@@ -3103,6 +3524,49 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
         else if (item == "mate" || item.startsWith("mate=")) addMate(item.mid(5));
         else if (item == "draftanalysis") toggleDraftAnalysis();
         else if (item.startsWith("tip=")) lastTip_ = featureTip(item.mid(4));
+        else if (item.startsWith("filter=")) treeFilter_->setText(item.mid(7));
+        else if (item.startsWith("open=")) {  // open=path: open another model, as File > Open
+          openFile(item.mid(5));
+          QElapsedTimer w;
+          w.start();
+          while ((model_->busy() || !model_->last() || model_->last()->version != model_->version()) && w.elapsed() < 60000)
+            QApplication::processEvents(QEventLoop::AllEvents, 20);
+          QApplication::processEvents();
+        }
+        else if (item.startsWith("drawing=")) {  // drawing=path.pdf|.dxf: make the sheet (not shown) and export it
+          lastDrawing_ = json();
+          const QString path = item.mid(8);
+          auto* d = new DrawingDialog(model_, "Test", this);
+          d->setAttribute(Qt::WA_DontShowOnScreen);
+          d->rebuild([this, d, path]() {
+            QString err;
+            if (path.endsWith(".png", Qt::CaseInsensitive)) {  // a picture of the sheet (tests)
+              QImage img(int(d->sheet().width * 4), int(d->sheet().height * 4), QImage::Format_RGB32);
+              QPainter p(&img);
+              paintSheet(p, d->sheet(), 4);
+              p.end();
+              if (!img.save(path)) err = "cannot write " + path;
+            } else {
+              err = path.endsWith(".dxf", Qt::CaseInsensitive) ? writeDxf(d->sheet(), path) : writePdf(d->sheet(), path);
+            }
+            int vis = 0, hid = 0;
+            for (const auto& it : d->sheet().items) { vis += it.kind == SheetItem::Visible; hid += it.kind == SheetItem::Hidden; }
+            lastDrawing_ = {{"error", err.toStdString()}, {"scale", d->sheet().scale}, {"visible", vis}, {"hidden", hid}, {"bytes", QFileInfo(path).size()}};
+            d->deleteLater();
+          });
+          QElapsedTimer w;
+          w.start();
+          while (lastDrawing_.is_null() && w.elapsed() < 60000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+        }
+        else if (item.startsWith("shortcut=")) setCustomShortcut(item.mid(9).section(':', 0, 0), QKeySequence(item.mid(9).section(':', 1)));
+        else if (item.startsWith("key=")) {  // key=Ctrl+Alt+M: press it in the window
+          const QKeySequence k(item.mid(4));
+          for (QAction* a : customKeys_) if (a->shortcut() == k) a->trigger();
+        }
+        else if (item.startsWith("gesture=")) viewer_->gestureTo(item.mid(8).section(',', 0, 0).toDouble(), item.mid(8).section(',', 1).toDouble());
+        else if (item.startsWith("fold=")) { editPanel_->setGroupCollapsed(item.mid(5), true); QApplication::processEvents(); }
+        else if (item.startsWith("unfold=")) editPanel_->setGroupCollapsed(item.mid(7), false);
+        else if (item.startsWith("packandgo=")) lastPack_ = packAndGo(item.mid(10)).isEmpty() ? fileReferences().size() : -1;
         else if (item == "mass") {
           lastMass_ = json();
           massProperties(false);
@@ -3333,6 +3797,16 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
         report["measures"] = measures;
         report["measureInfo"] = viewer_->measureInfo().toStdString();
         report["lastTip"] = lastTip_.toStdString();
+        report["treeVisibleFeatures"] = tree_->visibleFeatureCount();
+        report["coloredFaces"] = viewer_->coloredFaces();
+        report["packed"] = lastPack_;
+        report["shownShapes"] = viewer_->shownObjects();
+        report["bodyObjects"] = viewer_->bodyObjects();
+        report["drawing"] = lastDrawing_;
+        { json k = json::object(); for (auto it = customKeys_.begin(); it != customKeys_.end(); ++it) k[it.key().toStdString()] = it.value()->shortcut().toString().toStdString(); report["customKeys"] = k; }
+        { json g = json::array(); for (const QString& t : editPanel_->groupTitles()) g.push_back(t.toStdString()); report["panelGroups"] = g; }
+        report["panelRows"] = editPanel_->visibleRowCount();
+        report["progress"] = {lastProgress_.first, lastProgress_.second};
       }
       report["previewOverlay"] = viewer_->previewOverlayFaces();
       report["depthHandle"] = viewer_->depthHandleShown() ? viewer_->depthHandleDepth() : 0.0;
@@ -3478,9 +3952,25 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
 
 // ── Files ─────────────────────────────────────────────────────────────────────────
 
+void MainWindow::resetModelState() {
+  flash_ = {};  // a change flash of the old model must not compare against the new one
+  viewer_->resetForNewModel();
+  exploded_ = false;
+  isolated_ = false;
+  activePart_.clear();
+  fadedForContext_.clear();
+  instantId_.clear();
+  lastInterference_ = json();
+  lastMass_ = json();
+  if (treeFilter_) treeFilter_->clear();
+  viewer_->showAllParts();
+  tree_->setPartStates({}, {});
+}
+
 void MainWindow::newFile() {
   if (!maybeSave()) return;
   if (!editId_.isEmpty()) cancelEdit();
+  resetModelState();
   aiChanged_.clear();
   markup_->clear();
   model_->load(cad::newDocument(), {});
@@ -3490,6 +3980,7 @@ void MainWindow::newFile() {
 
 void MainWindow::startPlate() {
   if (!editId_.isEmpty()) cancelEdit();
+  resetModelState();
   aiChanged_.clear();
   model_->load(plateDocument(), {});
   updateTitle();
@@ -3520,8 +4011,7 @@ bool MainWindow::openFile(const QString& path) {
     return false;
   }
   importWarnings_ = guardImports(doc);
-  viewer_->showAllParts();  // hidden / see-through parts belong to the file that was open
-  tree_->setPartStates({}, {});
+  resetModelState();  // hidden parts, explode, isolate, flashes: they belong to the file that was open
   tree_->collapseParts(doc);
   aiChanged_.clear();
   markup_->clear();

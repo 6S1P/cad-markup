@@ -24,6 +24,10 @@
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepAlgoAPI_Common.hxx>
+#include <GCPnts_QuasiUniformDeflection.hxx>
+#include <HLRAlgo_Projector.hxx>
+#include <HLRBRep_Algo.hxx>
+#include <HLRBRep_HLRToShape.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
@@ -987,6 +991,82 @@ public:
         m.centroid = {c.X(), c.Y(), c.Z()};
       }
       return m;
+    });
+  }
+
+  Shape thicken(const Shape& body, const std::vector<int>& faces, double t) override {
+    return guarded("thicken", [&] {
+      const ShapeData& in = data(body);
+      in.index();
+      TopoDS_Compound c;
+      BRep_Builder b;
+      b.MakeCompound(c);
+      for (int f : faces) {
+        if (f < 0 || f >= in.faceMap.Extent()) throw KernelError("face index out of range");
+        const TopoDS_Face face = TopoDS::Face(in.faceMap(f + 1));
+        double u0, u1, v0, v1;
+        BRepTools::UVBounds(face, u0, u1, v0, v1);
+        BRepAdaptor_Surface ad(face);
+        BRepLProp_SLProps props(ad, (u0 + u1) / 2, (v0 + v1) / 2, 1, 1e-7);
+        if (!props.IsNormalDefined()) throw KernelError("a face has no normal to thicken along");
+        gp_Dir n = props.Normal();
+        if (face.Orientation() == TopAbs_REVERSED) n.Reverse();
+        BRepPrimAPI_MakePrism mk(face, gp_Vec(n) * t);
+        if (!mk.IsDone()) throw KernelError("thicken failed");
+        b.Add(c, mk.Shape());
+      }
+      return wrap(c);
+    });
+  }
+
+  Shape scale(const Shape& s, Vec3 center, double factor) override {
+    return guarded("scale", [&] {
+      gp_Trsf t;
+      t.SetScale(P(center), factor);
+      BRepBuilderAPI_Transform mk(occ(s), t, true);
+      return wrap(mk.Shape());
+    });
+  }
+
+  View2D project(const Shape& s, Vec3 dir, Vec3 xdir, bool withHidden) override {
+    return guarded("drawing view", [&] {
+      View2D v;
+      Handle(HLRBRep_Algo) algo = new HLRBRep_Algo();
+      algo->Add(occ(s));
+      algo->Projector(HLRAlgo_Projector(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(dir.x, dir.y, dir.z), gp_Dir(xdir.x, xdir.y, xdir.z))));
+      algo->Update();
+      algo->Hide();
+      HLRBRep_HLRToShape out(algo);
+      bool first = true;
+      auto flatten = [&](const TopoDS_Shape& c, std::vector<std::vector<std::array<double, 2>>>& lines, bool box) {
+        if (c.IsNull()) return;
+        for (TopExp_Explorer e(c, TopAbs_EDGE); e.More(); e.Next()) {
+          BRepAdaptor_Curve curve(TopoDS::Edge(e.Current()));
+          std::vector<std::array<double, 2>> line;
+          if (curve.GetType() == GeomAbs_Line) {
+            const gp_Pnt a = curve.Value(curve.FirstParameter()), b = curve.Value(curve.LastParameter());
+            line = {{a.X(), a.Y()}, {b.X(), b.Y()}};
+          } else {
+            GCPnts_QuasiUniformDeflection pts(curve, 0.02);
+            if (!pts.IsDone()) continue;
+            for (int i = 1; i <= pts.NbPoints(); ++i) line.push_back({pts.Value(i).X(), pts.Value(i).Y()});
+          }
+          if (box)
+            for (const auto& p : line) {
+              if (first) { v.box = {p[0], p[1], p[0], p[1]}; first = false; }
+              v.box = {std::min(v.box[0], p[0]), std::min(v.box[1], p[1]), std::max(v.box[2], p[0]), std::max(v.box[3], p[1])};
+            }
+          if (line.size() >= 2) lines.push_back(std::move(line));
+        }
+      };
+      flatten(out.VCompound(), v.visible, true);         // sharp edges
+      flatten(out.OutLineVCompound(), v.visible, true);  // silhouettes of round faces
+      flatten(out.Rg1LineVCompound(), v.visible, true);  // smooth (tangent) edges
+      if (withHidden) {
+        flatten(out.HCompound(), v.hidden, false);
+        flatten(out.OutLineHCompound(), v.hidden, false);
+      }
+      return v;
     });
   }
 
