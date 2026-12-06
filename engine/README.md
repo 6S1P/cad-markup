@@ -25,7 +25,7 @@ tools come next.
 Install [MSYS2](https://www.msys2.org/) (default `C:\msys64`), then in any shell:
 
 ```sh
-C:\msys64\usr\bin\bash.exe -lc "pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,opencascade,nlohmann-json,doctest}"
+C:\msys64\usr\bin\bash.exe -lc "pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,opencascade,nlohmann-json,eigen3,doctest}"
 ```
 
 Build and test from Git Bash (or the MSYS2 UCRT64 shell):
@@ -59,7 +59,7 @@ ctest --test-dir engine/build -C Release --output-on-failure
 ### Linux (Ubuntu 24.04)
 
 ```sh
-sudo apt install cmake ninja-build g++ nlohmann-json3-dev doctest-dev \
+sudo apt install cmake ninja-build g++ nlohmann-json3-dev libeigen3-dev doctest-dev \
   libocct-foundation-dev libocct-modeling-data-dev libocct-modeling-algorithms-dev \
   libocct-data-exchange-dev libocct-ocaf-dev libocct-visualization-dev libocct-draw-dev occt-misc
 cmake -S engine -B engine/build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -173,6 +173,13 @@ indices and `{"entity": index, "segment": index}` remain readable. Segments sele
 entity moves to satisfy the relation against the first; circles can be tangent or equal, and
 symmetry mirrors lines, circles, rectangles, polygons and paths. Relations are evaluated on
 every rebuild and parameters/expressions still work in the untouched fields.
+
+**Defined and free values.** Every number in a sketch is a dimension: typed on purpose, so the
+sketch editor shows it as defined (black) and it does not drag. Only values in an entity's
+`"free"` mark are undefined (blue, draggable): `"free": true` for all of its plain-number values, or
+a list such as `["a", "width", "center", "points.2", "segments.0.line", "segments.1.arc.to"]`.
+The editor marks geometry drawn by hand as free and removes a value from the mark when it is
+given a dimension. Expressions are never free. The engine ignores `"free"` when it builds.
 
 **`extrude`**: `sketch`, `depth` or `through_all: true`, `direction`
 (`normal` | `reverse` | `both`), `op` (`new` | `add` | `cut`).

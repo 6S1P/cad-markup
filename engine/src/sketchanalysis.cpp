@@ -36,14 +36,36 @@ struct Entity {
   std::vector<Point> points;
   std::vector<PathSegment> segments;
   double width = 0, height = 0, radius = 0;
+  bool corner = false;  // rectangle: points[0] is the lower-left corner, not the center
 };
 
 using Geometry = std::vector<Entity>;
 
+// The rectangle's center, for rectangles given by center or by corner.
+Point center(const Entity& e) {
+  return e.corner ? e.points[0] + Point{e.width / 2, e.height / 2} : e.points[0];
+}
+
+// One value the analysis may move: a point coordinate (x or y) or a size.
 struct Variable {
-  int entity = -1, point = -1, axis = 0;
+  enum class Kind { X, Y, Width, Height, Radius } kind = Kind::X;
+  int entity = -1, point = -1;
   double value = 0;
 };
+
+// A plain number is a dimension: it was typed on purpose (by the user or Claude), so it stays
+// fixed. Only values the editor marked "free" (sketched by hand, never given a value) can move:
+// "free": true frees every plain-number value of the entity, or "free": ["a", "width",
+// "points.2", "segments.0.line", ...] frees the listed ones. Expressions are never free.
+bool isFree(const json& entity, const std::string& field) {
+  const auto it = entity.find("free");
+  if (it == entity.end()) return false;
+  if (it->is_boolean()) return it->get<bool>();
+  if (!it->is_array()) return false;
+  for (const json& item : *it)
+    if (item.is_string() && item.get<std::string>() == field) return true;
+  return false;
+}
 
 struct Ref {
   int entity = -1, segment = -1;
@@ -70,15 +92,16 @@ struct Model {
   std::vector<Variable> variables;
   std::vector<Relation> relations;
 
-  int addPoint(int entity, const json& value, const Params& params, Point offset = {}) {
+  // `field` names the value inside its entity ("a", "center", "points.2", "segments.0.line",
+  // "segments.1.arc.to"), as listed in the entity's "free" mark.
+  int addPoint(int entity, const json& source, const json& value, const std::string& field, const Params& params) {
     if (!value.is_array() || value.size() != 2) throw FeatureError("a sketch point must be [x, y]");
-    Point p{number(value[0], params) + offset.x, number(value[1], params) + offset.y};
+    Point p{number(value[0], params), number(value[1], params)};
     const int index = int(geometry[size_t(entity)].points.size());
     geometry[size_t(entity)].points.push_back(p);
-    for (int axis = 0; axis < 2; ++axis) {
-      if (!value[size_t(axis)].is_number()) continue;
-      const double coordinate = axis == 0 ? p.x : p.y;
-      variables.push_back({entity, index, axis, coordinate});
+    if (isFree(source, field)) {
+      if (value[0].is_number()) variables.push_back({Variable::Kind::X, entity, index, p.x});
+      if (value[1].is_number()) variables.push_back({Variable::Kind::Y, entity, index, p.y});
     }
     return index;
   }
@@ -89,6 +112,13 @@ struct Model {
     return index;
   }
 
+  double addSize(int entity, const json& source, const std::string& field, Variable::Kind kind, double scale, const Params& params) {
+    const json& value = source.at(field);
+    const double size = number(value, params) * scale;
+    if (value.is_number() && isFree(source, field)) variables.push_back({kind, entity, -1, size});
+    return size;
+  }
+
   void load(const json& entities, const Params& params) {
     if (!entities.is_array()) throw FeatureError("sketch \"entities\" must be an array");
     geometry.resize(entities.size());
@@ -97,31 +127,41 @@ struct Model {
       Entity& out = geometry[size_t(i)];
       out.type = source.value("type", "");
       if (out.type == "line") {
-        addPoint(i, source.at("a"), params);
-        addPoint(i, source.at("b"), params);
+        addPoint(i, source, source.at("a"), "a", params);
+        addPoint(i, source, source.at("b"), "b", params);
       } else if (out.type == "circle") {
-        if (source.contains("center")) addPoint(i, source["center"], params);
+        if (source.contains("center")) addPoint(i, source, source["center"], "center", params);
         else addFixedPoint(i, {});
-        out.radius = source.contains("d") ? number(source.at("d"), params) / 2 : number(source.at("r"), params);
+        out.radius = source.contains("d") ? addSize(i, source, "d", Variable::Kind::Radius, 0.5, params)
+                                          : addSize(i, source, "r", Variable::Kind::Radius, 1, params);
       } else if (out.type == "rectangle") {
-        out.width = number(source.at("width"), params);
-        out.height = number(source.at("height"), params);
-        if (source.contains("center")) addPoint(i, source["center"], params);
-        else if (source.contains("corner")) addPoint(i, source["corner"], params, {out.width / 2, out.height / 2});
-        else addFixedPoint(i, {});
+        out.width = addSize(i, source, "width", Variable::Kind::Width, 1, params);
+        out.height = addSize(i, source, "height", Variable::Kind::Height, 1, params);
+        if (source.contains("center")) {
+          addPoint(i, source, source["center"], "center", params);
+        } else if (source.contains("corner")) {
+          addPoint(i, source, source["corner"], "corner", params);
+          out.corner = true;
+        } else {
+          addFixedPoint(i, {});
+        }
         out.segments.resize(4);
       } else if (out.type == "polygon") {
-        for (const json& point : source.at("points")) addPoint(i, point, params);
+        const json& points = source.at("points");
+        for (size_t k = 0; k < points.size(); ++k) addPoint(i, source, points[k], "points." + std::to_string(k), params);
       } else if (out.type == "path") {
-        int start = addPoint(i, source.at("start"), params);
-        for (const json& segment : source.at("segments")) {
+        int start = addPoint(i, source, source.at("start"), "start", params);
+        const json& segments = source.at("segments");
+        for (size_t k = 0; k < segments.size(); ++k) {
+          const json& segment = segments[k];
+          const std::string prefix = "segments." + std::to_string(k);
           if (segment.contains("line")) {
-            const int end = addPoint(i, segment["line"], params);
+            const int end = addPoint(i, source, segment["line"], prefix + ".line", params);
             out.segments.push_back({start, -1, end, false});
             start = end;
           } else {
-            const int through = addPoint(i, segment.at("arc").at("through"), params);
-            const int end = addPoint(i, segment.at("arc").at("to"), params);
+            const int through = addPoint(i, source, segment.at("arc").at("through"), prefix + ".arc.through", params);
+            const int end = addPoint(i, source, segment.at("arc").at("to"), prefix + ".arc.to", params);
             out.segments.push_back({start, through, end, true});
             start = end;
           }
@@ -168,7 +208,7 @@ std::optional<Line> line(const Geometry& geometry, Ref ref) {
   if (e.type == "line") return Line{e.points[0], e.points[1]};
   if (e.type == "rectangle") {
     if (ref.segment < 0 || ref.segment > 3) throw FeatureError("a rectangle relation must select a side from 0 to 3");
-    const Point c = e.points[0];
+    const Point c = center(e);
     const Point p[4] = {{c.x - e.width / 2, c.y - e.height / 2}, {c.x + e.width / 2, c.y - e.height / 2},
                         {c.x + e.width / 2, c.y + e.height / 2}, {c.x - e.width / 2, c.y + e.height / 2}};
     return Line{p[size_t(ref.segment)], p[size_t((ref.segment + 1) % 4)]};
@@ -304,7 +344,8 @@ std::vector<double> relationRows(const Relation& relation, const Geometry& geome
       mirrorPoint(0);
       rows.push_back(target.radius - source.radius);
     } else if (source.type == "rectangle") {
-      mirrorPoint(0);
+      const Point delta = center(target) - reflect(center(source), guide->a, guide->b);
+      append(rows, {delta.x, delta.y});
       append(rows, {target.width - source.width, target.height - source.height});
     } else if (source.type == "polygon" || source.type == "path") {
       if (source.points.size() != target.points.size()) throw FeatureError("symmetric entities must have matching geometry");
@@ -321,9 +362,15 @@ Eigen::VectorXd residuals(const Eigen::VectorXd& values, const Model& model, std
   Geometry geometry = model.geometry;
   for (size_t i = 0; i < model.variables.size(); ++i) {
     const Variable& variable = model.variables[i];
-    Point& point = geometry[size_t(variable.entity)].points[size_t(variable.point)];
-    if (variable.axis == 0) point.x = values[Eigen::Index(i)];
-    else point.y = values[Eigen::Index(i)];
+    Entity& entity = geometry[size_t(variable.entity)];
+    const double value = values[Eigen::Index(i)];
+    switch (variable.kind) {
+      case Variable::Kind::X: entity.points[size_t(variable.point)].x = value; break;
+      case Variable::Kind::Y: entity.points[size_t(variable.point)].y = value; break;
+      case Variable::Kind::Width: entity.width = value; break;
+      case Variable::Kind::Height: entity.height = value; break;
+      case Variable::Kind::Radius: entity.radius = value; break;
+    }
   }
   std::vector<double> rows;
   for (const Relation& relation : model.relations) {
@@ -373,10 +420,10 @@ SketchDefinition analyzeSketchDefinition(const json& entities, const json& relat
     }
     return out;
   }
-  if (baseResidual.size() == 0) {
-    out.degreesOfFreedom = n;
-    for (const Variable& variable : model.variables) out.entities[size_t(variable.entity)].underdefined = true;
-  } else {
+  // The directions the free values can move in while every relation still holds. With no
+  // relations, every free value moves on its own.
+  Eigen::MatrixXd nullspace = Eigen::MatrixXd::Identity(n, n);
+  if (baseResidual.size() > 0) {
     Eigen::MatrixXd jacobian(baseResidual.size(), n);
     for (int column = 0; column < n; ++column) {
       const double step = 1e-5 * std::max(1.0, std::abs(initial[column]));
@@ -385,7 +432,7 @@ SketchDefinition analyzeSketchDefinition(const json& entities, const json& relat
       minus[column] -= step;
       jacobian.col(column) = (residuals(plus, model) - residuals(minus, model)) / (2 * step);
     }
-    const Eigen::JacobiSVD<Eigen::MatrixXd> svd(jacobian, Eigen::ComputeFullU | Eigen::ComputeFullV);
+    const Eigen::JacobiSVD<Eigen::MatrixXd> svd(jacobian, Eigen::ComputeFullV);
     const auto singular = svd.singularValues();
     const double largest = singular.size() ? singular[0] : 0;
     const double tolerance = 1e-9 * std::max(1.0, largest);
@@ -393,38 +440,32 @@ SketchDefinition analyzeSketchDefinition(const json& entities, const json& relat
     for (int i = 0; i < singular.size(); ++i) {
       if (singular[i] > tolerance) ++rank;
     }
-    out.degreesOfFreedom = n - rank;
-    const Eigen::MatrixXd nullspace = svd.matrixV().rightCols(n - rank);
-    std::vector<std::vector<bool>> pointMobility(model.geometry.size());
-    for (size_t i = 0; i < model.geometry.size(); ++i) pointMobility[i].resize(model.geometry[i].points.size());
-    for (int variableIndex = 0; variableIndex < n; ++variableIndex) {
-      const bool moving = nullspace.row(variableIndex).norm() > 1e-7;
-      const Variable& variable = model.variables[size_t(variableIndex)];
-      pointMobility[size_t(variable.entity)][size_t(variable.point)] = pointMobility[size_t(variable.entity)][size_t(variable.point)] || moving;
-    }
-    for (size_t i = 0; i < model.geometry.size(); ++i) {
-      Entity& entity = model.geometry[i];
-      SketchEntityDefinition& definition = out.entities[i];
-      definition.underdefined = std::find(pointMobility[i].begin(), pointMobility[i].end(), true) != pointMobility[i].end();
-      if (entity.type == "path") {
-        for (const PathSegment& segment : entity.segments) {
-          const bool moving = pointMobility[i][size_t(segment.start)] || pointMobility[i][size_t(segment.end)] ||
-                              (segment.through >= 0 && pointMobility[i][size_t(segment.through)]);
-          definition.segments.push_back(moving);
-        }
-      } else if (entity.type == "rectangle") {
-        definition.segments.assign(4, definition.underdefined);
-      }
-    }
+    nullspace = svd.matrixV().rightCols(n - rank);
   }
-  if (baseResidual.size() == 0) {
-    for (size_t i = 0; i < model.geometry.size(); ++i) {
-      const Entity& entity = model.geometry[i];
-      if (entity.type == "path") {
-        out.entities[i].segments.assign(entity.segments.size(), out.entities[i].underdefined);
-      } else if (entity.type == "rectangle") {
-        out.entities[i].segments.assign(4, out.entities[i].underdefined);
+  out.degreesOfFreedom = int(nullspace.cols());
+
+  std::vector<std::vector<bool>> pointMobility(model.geometry.size());
+  std::vector<bool> sizeMobility(model.geometry.size(), false);  // width, height or radius can move
+  for (size_t i = 0; i < model.geometry.size(); ++i) pointMobility[i].resize(model.geometry[i].points.size());
+  for (int variableIndex = 0; variableIndex < n; ++variableIndex) {
+    if (nullspace.row(variableIndex).norm() <= 1e-7) continue;
+    const Variable& variable = model.variables[size_t(variableIndex)];
+    if (variable.point >= 0) pointMobility[size_t(variable.entity)][size_t(variable.point)] = true;
+    else sizeMobility[size_t(variable.entity)] = true;
+  }
+  for (size_t i = 0; i < model.geometry.size(); ++i) {
+    const Entity& entity = model.geometry[i];
+    SketchEntityDefinition& definition = out.entities[i];
+    definition.underdefined = sizeMobility[i] ||
+                              std::find(pointMobility[i].begin(), pointMobility[i].end(), true) != pointMobility[i].end();
+    if (entity.type == "path") {
+      for (const PathSegment& segment : entity.segments) {
+        const bool moving = pointMobility[i][size_t(segment.start)] || pointMobility[i][size_t(segment.end)] ||
+                            (segment.through >= 0 && pointMobility[i][size_t(segment.through)]);
+        definition.segments.push_back(moving);
       }
+    } else if (entity.type == "rectangle") {
+      definition.segments.assign(4, definition.underdefined);
     }
   }
   return out;

@@ -69,6 +69,58 @@ QVector<QPointF> arcPoints(QPointF a, QPointF through, QPointF b) {
   return out;
 }
 
+// Every value of an entity that a "free" mark can name (see engine/src/sketchanalysis.cpp).
+std::vector<std::string> valueFields(const json& entity) {
+  const std::string type = entity.value("type", "");
+  std::vector<std::string> out;
+  if (type == "line") out = {"a", "b"};
+  else if (type == "circle") out = {"center", entity.contains("d") ? "d" : "r"};
+  else if (type == "rectangle") out = {entity.contains("corner") ? "corner" : "center", "width", "height"};
+  else if (type == "polygon") {
+    for (size_t k = 0; k < entity.value("points", json::array()).size(); ++k) out.push_back("points." + std::to_string(k));
+  } else if (type == "path") {
+    out.push_back("start");
+    const json segments = entity.value("segments", json::array());
+    for (size_t k = 0; k < segments.size(); ++k) {
+      const std::string prefix = "segments." + std::to_string(k);
+      if (segments[k].contains("line")) out.push_back(prefix + ".line");
+      else {
+        out.push_back(prefix + ".arc.through");
+        out.push_back(prefix + ".arc.to");
+      }
+    }
+  }
+  return out;
+}
+
+// Giving a value a dimension fixes it: drop it from the entity's "free" mark.
+void fixValues(json& entity, const std::vector<std::string>& fields) {
+  if (!entity.contains("free")) return;
+  json free = entity["free"];
+  if (free.is_boolean()) {
+    if (!free.get<bool>()) { entity.erase("free"); return; }
+    free = json::array();
+    for (const std::string& field : valueFields(entity)) free.push_back(field);
+  }
+  if (!free.is_array()) return;
+  json kept = json::array();
+  for (const json& item : free)
+    if (!item.is_string() || std::find(fields.begin(), fields.end(), item.get<std::string>()) == fields.end()) kept.push_back(item);
+  if (kept.empty()) entity.erase("free");
+  else entity["free"] = kept;
+}
+
+// The fields holding the two ends of a straight segment (a line, or path segment `segment`).
+std::vector<std::string> segmentEndFields(const json& entity, int segment) {
+  if (entity.value("type", "") == "line") return {"a", "b"};
+  std::string start = "start";
+  if (segment > 0) {
+    const json& previous = entity["segments"][size_t(segment - 1)];
+    start = "segments." + std::to_string(segment - 1) + (previous.contains("line") ? ".line" : ".arc.to");
+  }
+  return {start, "segments." + std::to_string(segment) + ".line"};
+}
+
 void ensureEntityIds(json& feature) {
   std::set<std::string> used;
   for (json& entity : feature["entities"]) {
@@ -724,6 +776,7 @@ void SketchEditor::addPoint(QPointF mm) {
     if (r < 1e-6) return;
     e = {{"type", "circle"}, {"center", {a.x(), a.y()}}, {"r", r}};
   }
+  e["free"] = true;  // sketched by hand, not given a value yet: draggable until dimensioned
   json next = feature_;
   next["entities"].push_back(e);
   ensureEntityIds(next);
@@ -791,6 +844,8 @@ bool SketchEditor::setDimensionText(int index, const QString& text, bool express
       const QStringList parts = dimension.path.split('.');
       for (int i = 0; i + 1 < parts.size(); ++i) node = parts[i] == "entities" ? &(*node)["entities"] : &(*node)[parts[i].toInt()];
       (*node)[parts.last().toStdString()] = entered;
+      if (parts.size() >= 3 && parts[0] == "entities")
+        fixValues(next["entities"][parts[1].toInt()], {parts.mid(2).join('.').toStdString()});
     } else if (dimension.kind == Dimension::Kind::Circle) {
       if (dimension.path.isEmpty()) {
         op["path"] = "entities." + std::to_string(dimension.entity) + ".r";
@@ -801,6 +856,7 @@ bool SketchEditor::setDimensionText(int index, const QString& text, bool express
         op["value"] = entered;
         next["entities"][dimension.entity]["d"] = entered;
       }
+      fixValues(next["entities"][dimension.entity], {"r", "d"});
     } else {
       json& e = next["entities"][dimension.entity];
       QPointF a, b;
@@ -818,6 +874,9 @@ bool SketchEditor::setDimensionText(int index, const QString& text, bool express
       const json endpoint = json::array({a.x() + direction.x() * evaluated, a.y() + direction.y() * evaluated});
       if (e.value("type", "") == "line") e["b"] = endpoint;
       else e["segments"][dimension.segment]["line"] = endpoint;
+      // A length is not stored as its own value yet (Smart Dimension will), so typing one fixes
+      // both ends of the segment.
+      fixValues(e, segmentEndFields(e, dimension.segment));
       op["path"] = "entities";
       op["value"] = next["entities"];
     }
@@ -825,6 +884,16 @@ bool SketchEditor::setDimensionText(int index, const QString& text, bool express
     notice_ = e.what();
     update();
     return false;
+  }
+  // A changed "free" mark must reach the document too, not only the edited value.
+  if (next["entities"] != feature_["entities"] && op["path"] != "entities") {
+    bool onlyValue = true;
+    for (size_t i = 0; i < next["entities"].size() && i < feature_["entities"].size(); ++i)
+      if (next["entities"][i].value("free", json()) != feature_["entities"][i].value("free", json())) onlyValue = false;
+    if (!onlyValue) {
+      op["path"] = "entities";
+      op["value"] = next["entities"];
+    }
   }
   emitFeature(next, op, "Edit sketch dimension");
   return true;

@@ -80,6 +80,10 @@ Values may be numbers or expressions with parameters ("w/2 + 3", sin/cos in degr
   - {"type": "polygon", "points": [[x,y], ...]}
   - {"type": "path", "start": [x,y], "segments": [{"line": [x,y]}, {"arc": {"through": [x,y], "to": [x,y]}}]}
   - Loops inside loops are holes. Front plane XZ: sketch x = world X, sketch y = world Z.
+  - Every number you write is a dimension (fixed). An entity's "free": true (or a list like
+    ["center", "width"]) marks values the user may drag; the editor sets it on hand-drawn geometry.
+    Don't add "free" unless you deliberately leave geometry for the user to place, and keep the
+    user's "free" marks unless you give those values a dimension.
   - Sketch entities may have a permanent short "id" (e.g. "e1"). Relations use those IDs, not array
     positions: {"type":"parallel","a":{"entity":"e1"},"b":{"entity":"e2","segment":0}}.
     Relation types: parallel, perpendicular, collinear, tangent (touch), equal, and symmetric (with
