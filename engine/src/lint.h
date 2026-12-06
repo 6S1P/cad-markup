@@ -11,7 +11,7 @@ namespace cad {
 
 struct LintIssue {
   std::string feature;  // the feature it is about ("" = the document)
-  std::string rule;     // unnamed, fillet-mid-tree, cosmetic-reference, repeated-value, value-in-parts
+  std::string rule;     // unnamed, fillet-mid-tree, cosmetic-reference, repeated-value, value-in-parts, mating-value
   std::string message;  // one line: what and how to fix it
 };
 
