@@ -44,6 +44,11 @@ struct State {
     std::string op;  // "add" or "cut"
   };
   std::map<std::string, std::vector<Tool>> tools;
+  // Geometry checks: a full check after every add / cut is slow on big bodies, so by default
+  // an add / cut only marks the body unchecked and the engine checks each part's final body
+  // once. `checkEach` (set after that final check failed) checks every step, to name the culprit.
+  bool checkEach = false;
+  bool unchecked = false;
 };
 
 // Runs one feature, updating `state`. Returns a warning ("" if none). Throws
