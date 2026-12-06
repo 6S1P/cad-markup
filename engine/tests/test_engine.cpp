@@ -456,6 +456,8 @@ TEST_CASE("import: colors and names stay on the faces through later features") {
     {"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "circle", "center": [1.5, 1.5], "r": 0.5}]},
     {"id": "cut1", "type": "extrude", "sketch": "s1", "through_all": true, "op": "cut"}])"));
   CHECK(status(r, "cut1").status == "ok");
+  // An assembly is many bodies by nature: importing one is not worth a warning.
+  CHECK(status(r, "board").warning.empty());
   REQUIRE(r.faceLook.size() == r.faceOwner.size());
   int u1 = 0, bare = 0;
   for (size_t i = 0; i < r.faceLook.size(); ++i) {

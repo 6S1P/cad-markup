@@ -499,7 +499,12 @@ std::string importStep(Kernel& k, const Feature& f, const Params& p, State& st) 
   }
   if (f.data.contains("at")) s = k.translate(s, vec3(f.data["at"], p, "import \"at\""));
   if (k.solidCount(s) == 0) throw FeatureError("the STEP file has no solids (only surfaces or wires)");
-  return applyOp(k, st, s, str(f.data, "op", st.body ? "add" : "new"), f.id, looks);
+  const std::string op = str(f.data, "op", st.body ? "add" : "new");
+  std::string warning = applyOp(k, st, s, op, f.id, looks);
+  // An imported assembly (a KiCad board, a bought part) is many bodies by nature: saying so on
+  // every import is noise, so only an import joined onto an existing body keeps the warning.
+  if (op == "new" || (op == "add" && warning.rfind("this makes ", 0) == 0)) warning.clear();
+  return warning;
 }
 
 std::string hole(Kernel& k, const Feature& f, const Params& p, State& st) {
