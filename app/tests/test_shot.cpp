@@ -357,6 +357,9 @@ int main(int argc, char** argv) {
     check(rep["sketchEditorActive"].toBool() && rep["sketchDimensions"].toInt() == 4 &&
               rep["editMode"].toString() == "sketch" && rep["sketchOrthographic"].toBool(),
           "sketch " + action + ": geometry and dimensions are active in the orthographic 2D editor");
+    // The fixture's sketch has only plain numbers: they are dimensions, so nothing is free.
+    check(rep["sketchDegreesOfFreedom"].toInt() == 0 && rep["sketchDefinition"].toString() == "Fully defined",
+          "sketch " + action + ": plain numbers are dimensions, so the sketch is fully defined");
     QJsonArray datums = rep["datumReferences"].toArray();
     check(datums.size() == 4 && datums[0].toString() == "origin" && datums[1].toString() == "XY" &&
               datums[2].toString() == "XZ" && datums[3].toString() == "YZ",

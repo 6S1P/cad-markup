@@ -1824,6 +1824,8 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       report["sketchEditorActive"] = sketchEditor_->isVisible();
       report["sketchDimensions"] = sketchEditor_->dimensionCount();
       report["sketchRelations"] = sketchEditor_->relationCount();
+      report["sketchDegreesOfFreedom"] = sketchEditor_->degreesOfFreedom();
+      report["sketchDefinition"] = sketchEditor_->definitionStatus().toStdString();
       for (const auto& f : model_->doc().value("features", json::array()))
         if (f.value("id", "") == editId_.toStdString()) report["editedSketch"] = f;
       json viewerPicks = json::array();
