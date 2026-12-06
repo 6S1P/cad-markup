@@ -11,6 +11,7 @@ option(CADENGINE_TESTS "Build the doctest test suite" ON)
 # OpenCascade (geometry kernel), kept behind src/kernel.h so it can be swapped later.
 find_package(OpenCASCADE REQUIRED)
 find_package(nlohmann_json 3 REQUIRED)
+find_package(Eigen3 CONFIG REQUIRED)
 
 # Only the OCCT toolkits we use. STEP/STL moved into TKDESTEP/TKDESTL in OCCT 7.8.
 set(OCCT_LIBS TKernel TKMath TKG2d TKG3d TKGeomBase TKBRep TKGeomAlgo TKTopAlgo TKPrim
@@ -34,6 +35,7 @@ add_library(cadengine STATIC
   src/kernel.cpp
   src/selectors.cpp
   src/sketchrelations.cpp
+  src/sketchanalysis.cpp
   src/features.cpp
   src/engine.cpp
   src/docops.cpp
@@ -41,7 +43,7 @@ add_library(cadengine STATIC
 target_include_directories(cadengine PUBLIC src)
 # OCCT is PRIVATE: code that uses the engine never sees OpenCascade headers.
 target_include_directories(cadengine SYSTEM PRIVATE ${OpenCASCADE_INCLUDE_DIR})
-target_link_libraries(cadengine PUBLIC nlohmann_json::nlohmann_json PRIVATE ${OCCT_LIBS})
+target_link_libraries(cadengine PUBLIC nlohmann_json::nlohmann_json PRIVATE ${OCCT_LIBS} Eigen3::Eigen)
 target_compile_options(cadengine PRIVATE ${CADENGINE_WARNINGS})
 target_compile_definitions(cadengine PRIVATE _USE_MATH_DEFINES)
 
@@ -53,7 +55,7 @@ target_compile_options(cadengine_cli PRIVATE ${CADENGINE_WARNINGS})
 if(CADENGINE_TESTS)
   find_package(doctest REQUIRED)
   enable_testing()
-  add_executable(cadengine_tests tests/test_main.cpp tests/test_model.cpp tests/test_engine.cpp tests/test_docops.cpp tests/test_patterns.cpp tests/test_parts.cpp tests/test_relations.cpp)
+  add_executable(cadengine_tests tests/test_main.cpp tests/test_model.cpp tests/test_engine.cpp tests/test_docops.cpp tests/test_patterns.cpp tests/test_parts.cpp tests/test_relations.cpp tests/test_analysis.cpp)
   target_link_libraries(cadengine_tests PRIVATE cadengine doctest::doctest)
   target_compile_options(cadengine_tests PRIVATE ${CADENGINE_WARNINGS})
   target_compile_definitions(cadengine_tests PRIVATE

@@ -13,10 +13,12 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QToolButton>
+#include <QToolTip>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <set>
 
 #include "sketchrelations.h"
@@ -107,6 +109,16 @@ void upgradeRelationRefs(json& feature) {
   }
 }
 
+QString relationGlyph(const std::string& type) {
+  if (type == "parallel") return "∥";
+  if (type == "perpendicular") return "⊥";
+  if (type == "collinear") return "≡";
+  if (type == "touch" || type == "tangent") return "T";
+  if (type == "equal") return "=";
+  if (type == "symmetric") return "S";
+  return "?";
+}
+
 }  // namespace
 
 SketchEditor::SketchEditor(Viewer* viewer)
@@ -147,6 +159,17 @@ SketchEditor::SketchEditor(Viewer* viewer)
   add("Touch", "tangent", "Touch/tangent: select two lines, circles, or a line and circle");
   add("Equal", "equal", "Equal length or radius: select the reference, then the entity to change");
   add("Symmetry", "symmetric", "Symmetry: select source, target, then a guide line");
+  auto* relations = new QToolButton(bar_);
+  relations->setText("Relations");
+  relations->setToolTip("Show relation symbols on the sketch");
+  relations->setCheckable(true);
+  relations->setChecked(true);
+  relations->setAutoRaise(true);
+  connect(relations, &QToolButton::toggled, this, [this](bool visible) {
+    relationsVisible_ = visible;
+    update();
+  });
+  layout->addWidget(relations);
   layout->addStretch(1);
   bar_->adjustSize();
   bar_->move(8, 8);
@@ -173,6 +196,9 @@ void SketchEditor::clear() {
   hasFrame_ = false;
   drawing_.clear();
   picked_.clear();
+  definition_ = cad::SketchDefinition{};
+  definitionValid_ = false;
+  relationMarks_.clear();
   hide();
 }
 
@@ -204,6 +230,21 @@ void SketchEditor::evaluate() {
       notice_ = e.what();
     }
   }
+  definitionValid_ = false;
+  try {
+    definition_ = cad::analyzeSketchDefinition(entities_, feature_.value("relations", json()), build_ ? build_->params : cad::Params{});
+    definitionValid_ = true;
+  } catch (const std::exception& e) {
+    definition_ = cad::SketchDefinition{};
+    if (notice_.isEmpty()) notice_ = e.what();
+  }
+}
+
+QString SketchEditor::definitionStatus() const {
+  if (!definitionValid_) return "Definition unavailable";
+  if (definition_.conflicting) return "Conflicting relations";
+  if (definition_.fullyDefined()) return "Fully defined";
+  return QString("Underdefined · %1 DOF").arg(definition_.degreesOfFreedom);
 }
 
 QPointF SketchEditor::screen(cad::Vec2 p) const {
@@ -235,8 +276,10 @@ void SketchEditor::setTool(const QString& tool) {
   tool_ = tool;
   drawing_.clear();
   picked_.clear();
-  for (QToolButton* button : bar_->findChildren<QToolButton*>())
+  for (QToolButton* button : bar_->findChildren<QToolButton*>()) {
+    if (!button->property("sketchTool").isValid()) continue;
     button->setChecked(button->property("sketchTool").toString() == tool);
+  }
   setCursor(tool == "select" || tool == "parallel" || tool == "perpendicular" || tool == "collinear" ||
                     tool == "tangent" || tool == "equal" || tool == "symmetric"
                 ? Qt::ArrowCursor
@@ -272,9 +315,25 @@ void SketchEditor::drawDimension(QPainter& painter, QPointF anchor, const QStrin
 
 void SketchEditor::draw(QPainter& painter) {
   dimensions_.clear();
+  relationMarks_.clear();
   if (!hasFrame_) return;
   painter.setRenderHint(QPainter::Antialiasing);
   const QColor geometry("#70c7ff"), construction("#9aa0a8"), selected = theme::t().accent;
+  const QColor defined("#15181c"), conflict("#e86a61");
+  auto underdefined = [this](int entity, int segment = -1) {
+    if (entity < 0 || entity >= int(definition_.entities.size())) return true;
+    const cad::SketchEntityDefinition& definition = definition_.entities[size_t(entity)];
+    if (segment >= 0 && segment < int(definition.segments.size())) return definition.segments[size_t(segment)];
+    return definition.underdefined;
+  };
+  auto conflicting = [this](int entity) {
+    return entity >= 0 && entity < int(definition_.entities.size()) && definition_.entities[size_t(entity)].conflicting;
+  };
+  auto entityColor = [&](int entity, int segment, bool chosen) {
+    if (chosen) return selected;
+    if (conflicting(entity)) return conflict;
+    return underdefined(entity, segment) ? geometry : defined;
+  };
   auto polyline = [&painter](const QVector<QPointF>& points) {
     if (points.size() < 2) return;
     QPainterPath path(points.first());
@@ -312,8 +371,8 @@ void SketchEditor::draw(QPainter& painter) {
     const std::string type = e.value("type", "");
     const bool chosen = selected_.entity == i;
     painter.setBrush(Qt::NoBrush);
-    painter.setPen(QPen(chosen ? selected : type == "line" || e.value("construction", false) ? construction : geometry,
-                        chosen ? 2.4 : 1.7, type == "line" || e.value("construction", false) ? Qt::DashLine : Qt::SolidLine,
+    painter.setPen(QPen(entityColor(i, -1, chosen), chosen ? 2.4 : 1.7,
+                        type == "line" || e.value("construction", false) ? Qt::DashLine : Qt::SolidLine,
                         Qt::RoundCap, Qt::RoundJoin));
     if (type == "line") {
       const QPointF a = point(e["a"]), b = point(e["b"]);
@@ -356,6 +415,8 @@ void SketchEditor::draw(QPainter& painter) {
       QPointF a = point(e["start"]);
       for (int s = 0; s < int(e["segments"].size()); ++s) {
         const json& segment = e["segments"][s];
+        painter.setPen(QPen(entityColor(i, s, chosen), chosen ? 2.4 : 1.7,
+                            e.value("construction", false) ? Qt::DashLine : Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         if (segment.contains("line")) {
           const QPointF b = point(segment["line"]);
           polyline(project({a, b}));
@@ -373,25 +434,7 @@ void SketchEditor::draw(QPainter& painter) {
     }
   }
 
-  for (const json& relation : feature_.value("relations", json::array())) {
-    const json ref = relation.value("b", json());
-    int entity = -1;
-    if (ref.is_number_integer()) entity = ref.get<int>();
-    else if (ref.is_object() && ref.value("entity", json()).is_number_integer()) entity = ref["entity"].get<int>();
-    else if (ref.is_object() && ref.value("entity", json()).is_string()) {
-      const std::string id = ref["entity"].get<std::string>();
-      for (int i = 0; i < int(entities_.size()); ++i)
-        if (entities_[i].value("id", "") == id) { entity = i; break; }
-    }
-    if (entity < 0 || entity >= int(entities_.size())) continue;
-    const json& e = entities_[entity];
-    QPointF at;
-    if (e.value("type", "") == "line") at = (point(e["a"]) + point(e["b"])) * 0.5;
-    else if (e.contains("center")) at = point(e["center"]);
-    else continue;
-    painter.setPen(construction);
-    painter.drawText(screen({at.x(), at.y()}) + QPointF(7, -7), QString::fromStdString(relation.value("type", "")));
-  }
+  if (relationsVisible_) drawRelations(painter);
 
   if (!drawing_.isEmpty() && hasHover_) {
     painter.setPen(QPen(selected, 1.5, Qt::DashLine));
@@ -407,12 +450,110 @@ void SketchEditor::draw(QPainter& painter) {
       polyline(project(points));
     }
   }
+  if (definitionValid_ && !entities_.empty()) {
+    const QString status = definitionStatus();
+    const QColor statusColor = definition_.conflicting ? conflict : definition_.fullyDefined() ? defined : geometry;
+    painter.setFont(QFont(painter.font().family(), 9, QFont::DemiBold));
+    const int statusWidth = QFontMetrics(painter.font()).horizontalAdvance(status) + 18;
+    QRectF statusRect(10, height() - 64, statusWidth, 24);
+    painter.setPen(QPen(statusColor, 1));
+    painter.setBrush(QColor(250, 250, 248, 235));
+    painter.drawRoundedRect(statusRect, 4, 4);
+    painter.drawText(statusRect, Qt::AlignCenter, status);
+  }
   painter.setPen(theme::t().text);
   painter.setBrush(QColor(28, 29, 32, 215));
   QRectF hintRect(10, height() - 34, std::min(width() - 20, 850), 24);
   painter.drawRoundedRect(hintRect, 4, 4);
   painter.drawText(hintRect.adjusted(7, 0, -7, 0), Qt::AlignVCenter | Qt::AlignLeft,
                    QFontMetricsF(painter.font()).elidedText(notice_.isEmpty() ? hint() : notice_, Qt::ElideRight, int(hintRect.width() - 14)));
+}
+
+SketchEditor::Ref SketchEditor::relationRef(const json& value) const {
+  Ref out;
+  if (value.is_number_integer()) {
+    out.entity = value.get<int>();
+  } else if (value.is_object()) {
+    out.segment = value.value("segment", -1);
+    if (value.value("entity", json()).is_number_integer()) out.entity = value["entity"].get<int>();
+    else if (value.value("entity", json()).is_string()) {
+      const std::string id = value["entity"].get<std::string>();
+      for (int i = 0; i < int(entities_.size()); ++i) {
+        if (entities_[i].value("id", "") == id) {
+          out.entity = i;
+          break;
+        }
+      }
+    }
+  }
+  return out;
+}
+
+QPointF SketchEditor::relationAnchor(Ref ref) const {
+  if (ref.entity < 0 || ref.entity >= int(entities_.size())) return {};
+  const json& e = entities_[ref.entity];
+  const std::string type = e.value("type", "");
+  QPointF at;
+  if (type == "line") {
+    at = (point(e["a"]) + point(e["b"])) * 0.5;
+  } else if (type == "circle") {
+    const QPointF c = e.contains("center") ? point(e["center"]) : QPointF();
+    const double r = e.contains("d") ? number(e, "d") / 2 : number(e, "r");
+    at = c + QPointF(r * 0.7, r * 0.7);
+  } else if (type == "rectangle") {
+    const double w = number(e, "width"), h = number(e, "height");
+    QPointF c;
+    if (e.contains("center")) c = point(e["center"]);
+    else if (e.contains("corner")) c = point(e["corner"]) + QPointF(w / 2, h / 2);
+    if (ref.segment >= 0 && ref.segment < 4) {
+      const QPointF p[4] = {c + QPointF(-w / 2, -h / 2), c + QPointF(w / 2, -h / 2),
+                            c + QPointF(w / 2, h / 2), c + QPointF(-w / 2, h / 2)};
+      at = (p[ref.segment] + p[(ref.segment + 1) % 4]) * 0.5;
+    } else {
+      at = c;
+    }
+  } else if (type == "polygon") {
+    for (const json& p : e["points"]) at += point(p);
+    if (!e["points"].empty()) at /= double(e["points"].size());
+  } else if (type == "path") {
+    at = point(e["start"]);
+    if (ref.segment >= 0 && ref.segment < int(e["segments"].size())) {
+      const json& segment = e["segments"][ref.segment];
+      if (segment.contains("arc")) at = point(segment["arc"]["through"]);
+      else {
+        const QPointF a = ref.segment == 0 ? point(e["start"])
+                                           : point(e["segments"][ref.segment - 1].contains("line")
+                                                       ? e["segments"][ref.segment - 1]["line"]
+                                                       : e["segments"][ref.segment - 1]["arc"]["to"]);
+        at = (a + point(segment["line"])) * 0.5;
+      }
+    }
+  }
+  return screen({at.x(), at.y()});
+}
+
+void SketchEditor::drawRelations(QPainter& painter) {
+  std::map<std::pair<int, int>, int> relationSlots;
+  painter.setFont(QFont(painter.font().family(), 10, QFont::Bold));
+  for (const json& relation : feature_.value("relations", json::array())) {
+    const std::string type = relation.value("type", "");
+    QString label = type == "touch" || type == "tangent" ? "Touch / tangent" : QString::fromStdString(type);
+    if (!label.isEmpty()) label[0] = label[0].toUpper();
+    for (const char* key : {"a", "b", "guide"}) {
+      if (!relation.contains(key)) continue;
+      const Ref ref = relationRef(relation[key]);
+      if (ref.entity < 0 || ref.entity >= int(entities_.size())) continue;
+      const int slot = relationSlots[{ref.entity, ref.segment}]++;
+      QRectF box(0, 0, 20, 20);
+      box.moveCenter(relationAnchor(ref) + QPointF(13 + 21 * slot, -13));
+      painter.setPen(QPen(QColor("#9aa0a8"), 1));
+      painter.setBrush(QColor(28, 29, 32, 225));
+      painter.drawRoundedRect(box, 4, 4);
+      painter.setPen(QColor("#f0f0ee"));
+      painter.drawText(box, Qt::AlignCenter, relationGlyph(type));
+      relationMarks_.push_back({box.adjusted(-3, -3, 3, 3), label});
+    }
+  }
 }
 
 void SketchEditor::render(QPainter& painter, const QSize& size) {
@@ -537,6 +678,17 @@ void SketchEditor::mouseMoveEvent(QMouseEvent* event) {
   }
   hover_ = local(event->position());
   hasHover_ = true;
+  const RelationMark* hovered = nullptr;
+  if (relationsVisible_) {
+    for (const RelationMark& mark : relationMarks_) {
+      if (mark.hit.contains(event->position())) {
+        hovered = &mark;
+        break;
+      }
+    }
+  }
+  if (hovered) QToolTip::showText(event->globalPosition().toPoint(), hovered->label, this);
+  else QToolTip::hideText();
   update();
 }
 

@@ -5,6 +5,7 @@
 #include <QWidget>
 
 #include "panels.h"
+#include "sketchanalysis.h"
 
 class Viewer;
 class QToolButton;
@@ -18,6 +19,8 @@ public:
   void render(QPainter& painter, const QSize& size);
   int dimensionCount() const { return int(dimensions_.size()); }
   int relationCount() const { return int(feature_.value("relations", cad::json::array()).size()); }
+  int degreesOfFreedom() const { return definition_.degreesOfFreedom; }
+  QString definitionStatus() const;
   const cad::Frame& frame() const { return frame_; }
   bool setDimensionText(int index, const QString& text, bool expression = false);
   bool addRelation(const QString& type, int a, int b, int guide = -1);
@@ -51,6 +54,10 @@ private:
     Dimension(QString p = {}, QRectF h = {}, double v = 0, int e = -1, int s = -1, Kind k = Kind::Field)
         : hit(h), path(std::move(p)), value(v), entity(e), segment(s), kind(k) {}
   };
+  struct RelationMark {
+    QRectF hit;
+    QString label;
+  };
 
   void syncGeometry();
   void setTool(const QString& tool);
@@ -67,6 +74,9 @@ private:
   void editDimension(int index);
   void addPoint(QPointF mm);
   void finishRelation();
+  void drawRelations(QPainter& painter);
+  Ref relationRef(const cad::json& value) const;
+  QPointF relationAnchor(Ref ref) const;
   void emitFeature(const cad::json& next, const cad::json& op, const QString& label);
   cad::json relationRef(const cad::json& feature, Ref ref) const;
 
@@ -84,4 +94,8 @@ private:
   QPointF hover_;
   bool hasHover_ = false;
   std::vector<Dimension> dimensions_;
+  cad::SketchDefinition definition_;
+  bool definitionValid_ = false;
+  bool relationsVisible_ = true;
+  std::vector<RelationMark> relationMarks_;
 };
