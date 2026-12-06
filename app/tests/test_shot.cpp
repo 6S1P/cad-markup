@@ -647,6 +647,27 @@ int main(int argc, char** argv) {
     QJsonObject fillet = commandRun("fillet", examples.filePath("bracket.cad.json"), "pick=edge:0,2;fillet");
     check(fillet["editing"].toString() == "fillet1" && fillet["statuses"].toObject()["fillet1"].toString() == "ok",
           "command fillet: the edges selected before it are filleted");
+    // Sketching by hand (M2): a chain of lines closed on its start is a profile; a centerline is
+    // reference geometry; Trim cuts at crossings; a sketch on a picked flat face extrudes from it.
+    const QString bracket = examples.filePath("bracket.cad.json");
+    const QString square = "sketch=XY;at=0,0;at=20,0;at=20,20;at=0,20;at=0,0";
+    QJsonObject drawn = commandRun("sketch-draw", bracket, square + ";tool=centerline;at=10,-5;at=10,25;tool=circle;at=40,0;at=43,0");
+    const QJsonArray entities = drawn["sketchEntities"].toArray();
+    check(drawn["editing"].toString() == "sketch1" && entities.size() == 3 &&
+              entities[0].toObject()["type"].toString() == "path" && !entities[0].toObject().contains("open") &&
+              entities[0].toObject()["segments"].toArray().size() == 4,
+          "sketch: a chain of lines ending on its start is a closed profile");
+    check(entities.size() == 3 && entities[1].toObject()["type"].toString() == "line" &&
+              entities[1].toObject()["construction"].toBool(),
+          "sketch: a centerline is construction geometry");
+    QJsonObject trimmed = commandRun("sketch-trim", bracket, square + ";tool=centerline;at=10,-5;at=10,25;tool=trim;at=15,0");
+    const QJsonObject piece = trimmed["sketchEntities"].toArray().first().toObject();
+    check(piece["open"].toBool() && piece["segments"].toArray().size() == 4, "sketch: Trim cuts the square open at the centerline");
+    QJsonObject offset = commandRun("sketch-offset", bracket, square + ";pickent=0;offset=2");
+    check(offset["sketchEntities"].toArray().size() == 2, "sketch: Offset Entities adds a copy");
+    QJsonObject onFace = commandRun("sketch-face", bracket, "pick=face:5;sketch;at=0,0;at=4,0;at=4,4;at=0,4;at=0,0;extrude;accept");
+    check(onFace["statuses"].toObject()["sketch1"].toString() == "ok" && onFace["statuses"].toObject()["extrude1"].toString() == "ok",
+          "sketch: a sketch on a picked flat face extrudes");
   }
   // Folder suppression includes nested folders and forms one undo step.
   for (const QString& action : {QString("suppressed"), QString("restored")}) {

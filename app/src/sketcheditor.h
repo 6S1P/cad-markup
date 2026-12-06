@@ -108,6 +108,7 @@ private:
     QString kind;  // "", "endpoint", "center", "origin", "start", "horizontal", "vertical"
   };
   Snap snap(QPointF px) const;
+  bool exactClick_ = false;  // clickAt: the point is exact mm, not a pixel
   void commitEntities(const std::vector<cad::json>& added, int replace, const QString& label);
   void editEntityTool(QPointF px);
   QString drawingHint() const;

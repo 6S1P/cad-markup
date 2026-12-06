@@ -51,3 +51,5 @@ App tests: windows are invisible in `--shot` runs (PR #65); never run them on sc
 
 ## Status
 (updated as work lands)
+- M1 shell -> #67 (base integration)
+- M2 sketch -> m2-sketch (base m1-shell): plane/face sketches, line chains, centerline, rectangles, circle, 3-point arc, slot, polygon, point, snapping (ends, centers, origin, H/V), trim, extend, offset, mirror, sketch fillet, For construction. Not yet: tangent arc, automatic relations, sketch chamfer, convert entities.

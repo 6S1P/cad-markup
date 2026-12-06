@@ -830,14 +830,16 @@ void SketchEditor::mousePressEvent(QMouseEvent* event) {
 void SketchEditor::clickAt(double x, double y) {
   hover_ = QPointF(x, y);
   hasHover_ = true;
+  exactClick_ = true;
   pressAt(screen({x, y}));
+  exactClick_ = false;
 }
 
 // Inferencing, as in SolidWorks: the cursor snaps to points nearby (ends, centers, the origin,
 // the chain's start), else lines up horizontally or vertically with the last point.
 SketchEditor::Snap SketchEditor::snap(QPointF px) const {
-  Snap out{local(px), ""};
-  double best = 10;
+  Snap out{exactClick_ ? hover_ : local(px), ""};
+  double best = exactClick_ ? 0.5 : 10;
   auto consider = [&](QPointF mm, const char* kind) {
     const double d = length(screen({mm.x(), mm.y()}) - px);
     if (d < best) {

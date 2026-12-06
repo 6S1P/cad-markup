@@ -98,6 +98,10 @@ private:
   // "sk-line", "measure", ...
   void runCommand(const QString& id);
   void insertFeature(const QString& command);
+  // A new, empty sketch on a plane ("XY", "XZ", "YZ" or {"face": selector}), opened for drawing.
+  void newSketch(const cad::json& plane);
+  void sketchOnFace(int face);
+  void showPlaneMenu();
   void showShortcutBox();
   void showViewMenu();
   void placeCorner();

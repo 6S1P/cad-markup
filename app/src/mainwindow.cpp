@@ -166,6 +166,7 @@ void MainWindow::buildUi() {
   viewer_ = new Viewer(this);
   viewer_->setMarkup(markup_);
   sketchEditor_ = new SketchEditor(viewer_);
+  sketchEditor_->setToolbarVisible(false);  // the sketch tools are on the command bar's Sketch tab
   tree_ = new FeatureTree(this);
   props_ = new PropertyPanel(this);
   editPanel_ = new EditFeaturePanel(this);
@@ -351,12 +352,27 @@ QWidget* MainWindow::buildCommandBar() {
   commands_->addCommand(F, C{"circular-pattern", "circularPattern", "Circular\nPattern", "Repeat features around an axis"});
   commands_->addCommand(F, C{"mirror", "mirror", "Mirror", "Mirror features about a plane"});
 
-  commands_->addCommand(S, C{"sketch", "sketch", "Sketch", "Edit the selected sketch, or close the open one"});
+  commands_->addCommand(S, C{"sketch", "sketch", "Sketch",
+                             "New sketch on a plane or the selected flat face; edit the selected sketch; or close the open one"});
   commands_->addCommand(S, C{"sk-dimension", "dimension", "Smart\nDimension", "Dimension a line, circle, distance or angle"});
   commands_->addSeparator(S);
-  commands_->addCommand(S, C{"sk-line", "line", "Line", "Draw a line"});
-  commands_->addCommand(S, C{"sk-rectangle", "rectangle", "Rectangle", "Corner rectangle"});
-  commands_->addCommand(S, C{"sk-circle", "circle", "Circle", "Circle by center and radius"});
+  commands_->addCommand(S, C{"sk-line", "line", "Line", "Chain of lines: click the start again to close a profile (L)"});
+  commands_->addCommand(S, C{"sk-centerline", "centerline", "Centerline", "Reference line: guides relations and mirrors, not part of the profile"});
+  commands_->addMenu(S, C{"sk-rectangles", "rectangle", "Rectangle", "Rectangles"},
+                     {C{"sk-rectangle", "rectangle", "Corner Rectangle", "Two opposite corners"},
+                      C{"sk-center-rectangle", "rectangle", "Center Rectangle", "Center, then a corner"}});
+  commands_->addCommand(S, C{"sk-circle", "circle", "Circle", "Center and radius"});
+  commands_->addCommand(S, C{"sk-arc", "arc", "3 Point\nArc", "Start, end, then a point on the arc"});
+  commands_->addCommand(S, C{"sk-slot", "slot", "Slot", "Two arc centers, then the width"});
+  commands_->addCommand(S, C{"sk-polygon", "polygon", "Polygon", "Center, then a corner (keys 3-9: sides)"});
+  commands_->addCommand(S, C{"sk-point", "point", "Point", "A reference point"});
+  commands_->addSeparator(S);
+  commands_->addCommand(S, C{"sk-trim", "trim", "Trim\nEntities", "Click the piece to remove"});
+  commands_->addCommand(S, C{"sk-extend", "extend", "Extend\nEntities", "Extend a line to the next crossing"});
+  commands_->addCommand(S, C{"sk-offset", "offset", "Offset\nEntities", "A copy at a distance"});
+  commands_->addCommand(S, C{"sk-mirror", "mirrorEntities", "Mirror\nEntities", "Mirror about a centerline"});
+  commands_->addCommand(S, C{"sk-sketch-fillet", "sketchFillet", "Sketch\nFillet", "Round a corner"});
+  commands_->addCommand(S, C{"sk-construction", "centerline", "For\nConstruction", "The selected entity becomes reference geometry, or back"});
   commands_->addSeparator(S);
   commands_->addMenu(S, C{"sk-relations", "relations", "Add\nRelation", "Constrain sketch geometry"},
                      {C{"sk-parallel", "relations", "Parallel", "Reference line, then the line to move"},
@@ -395,9 +411,10 @@ void MainWindow::runCommand(const QString& id) {
   if (id.startsWith("sk-")) {
     const QString tool = id.mid(3);
     if (editId_.isEmpty() || editMode_ != "sketch") {
-      noteStatus("Open a sketch first: select it and click Sketch (or double-click it)");
+      noteStatus("Open a sketch first: click Sketch, or select one and click Sketch");
       return;
     }
+    if (tool == "construction") { sketchEditor_->toggleConstruction(); return; }
     lastCommand_ = id;
     sketchEditor_->setTool(tool);
     return;
@@ -411,7 +428,10 @@ void MainWindow::runCommand(const QString& id) {
         if (f.value("type", "") == "sketch") { openSketchEditor(sel); return; }
         if (f.contains("sketch") && f["sketch"].is_string()) { openSketchEditor(QString::fromStdString(f["sketch"].get<std::string>())); return; }
       }
-    noteStatus("Select a sketch to edit");
+    // As in SolidWorks: a flat face selected first is the sketch plane; else pick a plane.
+    for (const Pick& p : viewer_->picks())
+      if (p.kind == "face" && p.index >= 0) { sketchOnFace(p.index); return; }
+    showPlaneMenu();
     return;
   }
   if (id == "measure" || id == "pin" || id == "pen" || id == "arrow" || id == "erase") { setTool(id); return; }
@@ -532,6 +552,67 @@ void MainWindow::insertFeature(const QString& command) {
   }
   queuedPicks_ = picks.mid(1);
   showEditTarget(f, false, picks.value(0, -1));
+}
+
+void MainWindow::showPlaneMenu() {
+  auto* menu = new QMenu(this);
+  menu->setAttribute(Qt::WA_DeleteOnClose);
+  menu->addSection("Sketch on");
+  for (const auto& [label, plane] : {std::pair<const char*, const char*>{"Front Plane", "XZ"}, {"Top Plane", "XY"}, {"Right Plane", "YZ"}}) {
+    const std::string p = plane;
+    menu->addAction(theme::icon("plane"), label, this, [this, p]() { newSketch(p); });
+  }
+  menu->addSeparator();
+  menu->addAction("Or select a flat face, then click Sketch")->setEnabled(false);
+  menu->popup(QCursor::pos());
+}
+
+// The picked face's plane, as a rule that survives rebuilds: the face made by that feature,
+// flat, nearest its center.
+void MainWindow::sketchOnFace(int face) {
+  if (model_->busy()) { noteStatus("Wait for the rebuild, then click Sketch again"); return; }
+  model_->onKernel<json>([face](cad::Kernel& k, BuildPtr b) -> json {
+    if (!b || !b->body) return {{"error", "There is no solid to sketch on"}};
+    const auto& faces = k.faces(b->body);
+    if (face < 0 || face >= int(faces.size())) return {{"error", "That face is gone"}};
+    const cad::FaceInfo& info = faces[size_t(face)];
+    if (info.kind != cad::SurfaceKind::Plane) return {{"error", "Sketch on a flat face (or pick a plane)"}};
+    json sel = {{"type", "plane"}, {"near", json::array({json::array({info.centroid.x, info.centroid.y, info.centroid.z})})}};
+    if (face < int(b->faceOwner.size()) && !b->faceOwner[size_t(face)].empty()) sel["feature"] = b->faceOwner[size_t(face)];
+    return {{"plane", {{"face", sel}}}};
+  }).then(this, [this](const json& result) {
+    if (result.contains("error")) { noteStatus(QString::fromStdString(result["error"].get<std::string>())); return; }
+    newSketch(result["plane"]);
+  });
+}
+
+void MainWindow::newSketch(const json& plane) {
+  if (!editId_.isEmpty()) acceptEdit();
+  const json& doc = model_->doc();
+  const json features = doc.value("features", json::array());
+  int number = 1;
+  QSet<QString> ids, names;
+  for (const auto& g : features) {
+    ids << QString::fromStdString(g.value("id", ""));
+    names << QString::fromStdString(g.value("name", ""));
+  }
+  while (names.contains(QString("Sketch%1").arg(number)) || ids.contains(QString("sketch%1").arg(number))) ++number;
+  const QString id = QString("sketch%1").arg(number), name = QString("Sketch%1").arg(number);
+  json f = {{"id", id.toStdString()}, {"type", "sketch"}, {"name", name.toStdString()}, {"plane", plane}, {"entities", json::array()}};
+  if (!features.empty() && features.back().contains("part")) f["part"] = features.back()["part"];
+  json op = {{"op", "insert"}, {"feature", f}};
+  if (doc.contains("rollback") && doc["rollback"].is_string()) op["after"] = doc["rollback"];
+  editId_ = id;
+  beginEditSession();
+  const QString error = edit({op}, "Insert " + name, editGroup_);
+  if (!error.isEmpty()) {
+    editId_.clear();
+    editGroup_.clear();
+    noteStatus(error);
+    return;
+  }
+  showEditTarget(f, true);
+  sketchEditor_->setTool("line");
 }
 
 // S: the commands for what you are doing, at the cursor.
@@ -2119,6 +2200,14 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       // Each step waits for the rebuild it started.
       for (const QString& item : qEnvironmentVariable("CAD_MARKUP_DEMO_COMMANDS").split(';', Qt::SkipEmptyParts)) {
         if (item.startsWith("select=")) tree_->selectIds(item.mid(7).split(',', Qt::SkipEmptyParts));
+        else if (item.startsWith("sketch=")) newSketch(item.mid(7).toStdString());
+        else if (item.startsWith("tool=")) sketchEditor_->setTool(item.mid(5));
+        else if (item.startsWith("at=")) sketchEditor_->clickAt(item.mid(3).section(',', 0, 0).toDouble(), item.mid(3).section(',', 1).toDouble());
+        else if (item == "endchain") sketchEditor_->finishChain();
+        else if (item.startsWith("pickent=")) sketchEditor_->selectEntity(item.mid(8).toInt());
+        else if (item.startsWith("offset=")) sketchEditor_->offsetSelected(item.mid(7).toDouble());
+        else if (item.startsWith("corner="))
+          sketchEditor_->filletCorner(item.mid(7).section(':', 0, 0).toInt(), item.mid(7).section(':', 1, 1), item.mid(7).section(':', 2).toDouble());
         else if (item.startsWith("pick=")) {  // pick=edge:3,7
           QList<Pick> picks;
           for (const QString& n : item.mid(5).section(':', 1).split(',', Qt::SkipEmptyParts)) picks.push_back(Pick{item.mid(5).section(':', 0, 0), n.toInt(), {}});
@@ -2135,6 +2224,10 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
         } else runCommand(item);
         QElapsedTimer waited;
         waited.start();
+        while ((model_->busy() || !model_->last() || model_->last()->version != model_->version()) && waited.elapsed() < 30000)
+          QApplication::processEvents(QEventLoop::AllEvents, 20);
+        while (item == "sketch" && editId_.isEmpty() && waited.elapsed() < 5000)  // a face sketch asks the kernel first
+          QApplication::processEvents(QEventLoop::AllEvents, 20);
         while ((model_->busy() || !model_->last() || model_->last()->version != model_->version()) && waited.elapsed() < 30000)
           QApplication::processEvents(QEventLoop::AllEvents, 20);
       }
@@ -2252,6 +2345,8 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       report["cornerVisible"] = corner_ && corner_->isVisible();
       report["treeVisible"] = tree_->isVisible();
       report["lastCommand"] = lastCommand_.toStdString();
+      report["sketchEntities"] = sketchEditor_->isVisible() ? sketchEditor_->entities() : json::array();
+      report["sketchStatus"] = sketchEditor_->definitionStatus().toStdString();
       json docFeatures = json::array();
       for (const auto& f : model_->doc().value("features", json::array()))
         docFeatures.push_back({{"id", f.value("id", "")}, {"name", f.value("name", "")}, {"type", f.value("type", "")}});
