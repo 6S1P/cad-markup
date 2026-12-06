@@ -1,7 +1,10 @@
 // The rebuild engine: .cad.json document -> solid body, with per-step caching.
 #pragma once
 
+#include <algorithm>
+#include <functional>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
@@ -32,6 +35,7 @@ struct PartResult {
   bool skeleton = false;  // the skeleton part: sketches only, no solid
   std::string in;     // the part it sits in ("" = top level)
   std::array<Vec3, 2> bounds{};  // of the placed part
+  std::string instanceOf;  // the part it is a copy of ("" = its own features)
   std::string error;  // bad placement
   // Changes exactly when the placed part's shape changes (its features or its placement). A
   // part whose key is unchanged comes out as the very same shape, so a viewer can keep it.
@@ -88,6 +92,12 @@ public:
     checkEach_.clear();
   }
   Kernel& kernel() { return kernel_; }
+  // Builds independent parts at the same time on up to `threads` threads, each with its own
+  // kernel from `makeKernel` (the calling thread uses this engine's kernel). Off by default.
+  void setParallel(std::function<std::unique_ptr<Kernel>()> makeKernel, int threads) {
+    makeKernel_ = std::move(makeKernel);
+    threads_ = std::max(1, threads);
+  }
 
 private:
   struct Step {
@@ -101,6 +111,9 @@ private:
     std::array<Vec3, 2> bounds{};
   };
   Kernel& kernel_;
+  std::function<std::unique_ptr<Kernel>()> makeKernel_;
+  int threads_ = 1;
+  std::vector<std::unique_ptr<Kernel>> pool_;  // kernels of the other threads, kept between rebuilds
   std::map<std::string, Step> cache_;  // key = hash of everything this step depends on
   std::map<std::string, Placed> placed_;  // part id -> its placed shape from the last rebuild
   std::set<std::string> checked_;    // last-step keys of part bodies that passed the geometry check

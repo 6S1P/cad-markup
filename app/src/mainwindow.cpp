@@ -2708,6 +2708,13 @@ void MainWindow::partAction(const QString& id, const QString& action) {
     return;
   }
   if (action == "delete") {
+    QStringList copies;
+    for (const auto& p : parts)
+      if (p.value("instance_of", "") == id.toStdString()) copies << QString::fromStdString(p.value("name", p.value("id", "")));
+    if (!copies.isEmpty()) {
+      report("These parts are instances of this one: " + copies.join(", ") + ". Delete them first.");
+      return;
+    }
     json keep = json::array();
     std::string parentOfDeleted;
     for (const auto& p : parts)

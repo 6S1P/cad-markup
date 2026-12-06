@@ -7,6 +7,7 @@
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <thread>
 
 #include "engine.h"
 #include "flex.h"
@@ -62,7 +63,7 @@ json meshJson(const Mesh& m, const std::vector<std::string>& owner, const std::v
 }  // namespace
 
 int main(int argc, char** argv) {
-  std::string input, stepOut, stlOut, meshOut, stepCache;
+  std::string input, stepOut, stlOut, meshOut, stepCache, threadsArg;
   bool flex = false;
   std::map<std::string, std::pair<double, double>> flexRanges;
   for (int i = 1; i < argc; ++i) {
@@ -89,6 +90,7 @@ int main(int argc, char** argv) {
       flex = true;
     }
     else if (a == "--step-cache") { if (!value(stepCache)) return usage(); }
+    else if (a == "--threads") { if (!value(threadsArg)) return usage(); }
     else if (a == "-h" || a == "--help") { usage(); return 0; }
     else if (!a.empty() && a[0] == '-') return usage();
     else if (input.empty()) input = a;
@@ -104,6 +106,9 @@ int main(int argc, char** argv) {
     auto kernel = makeOcctKernel();
     kernel->setStepCache(stepCache);
     Engine engine(*kernel);
+    // Parts build in parallel (default: up to 4 threads; --threads 1 builds them one by one).
+    const int threads = threadsArg.empty() ? std::min(4, std::max(1, int(std::thread::hardware_concurrency()))) : std::max(1, std::atoi(threadsArg.c_str()));
+    engine.setParallel([stepCache] { auto k = makeOcctKernel(); k->setStepCache(stepCache); return k; }, threads);
     RebuildResult res = engine.rebuild(doc);
 
     report["ok"] = res.ok();
@@ -130,6 +135,7 @@ int main(int argc, char** argv) {
         if (!p.in.empty()) j["in"] = p.in;
         if (!p.rev.empty()) j["rev"] = p.rev;
         if (p.modified) j["modified"] = true;
+        if (!p.instanceOf.empty()) j["instance_of"] = p.instanceOf;
         if (!p.error.empty()) j["error"] = p.error;
         parts.push_back(j);
       }

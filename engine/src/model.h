@@ -43,6 +43,9 @@ struct Part {
   std::string in;
   // Revision label ("C") and the part's geometry key when that revision was released.
   std::string rev, revKey;
+  // Instancing: the id of the part this one is a copy of. It has no features of its own; its
+  // solid is that part's, built once, with its own placement.
+  std::string instanceOf;
 };
 
 struct Document {

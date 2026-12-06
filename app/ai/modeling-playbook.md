@@ -144,6 +144,9 @@ Values may be numbers or expressions with parameters ("w/2 + 3", sin/cos in degr
   moves it). It is read only here and rebuilds when its source file changes; change it in its
   own file. Use it for parts reused across models; copy features only when the user wants a copy
   to change. Without parts in the source, leave out "source_part" (the whole solid).
+- Instances: the same part used several times (screws, standoffs, two identical buttons) is one
+  real part plus {"id": "screw_2", "name": "Screw 2", "instance_of": "screw_1", "at": [x, y, z]}
+  entries in "parts". Instances have no features; edit the part they copy.
 - feature "suppressed": true skips it; document "rollback": id stops the rebuild after it.
 - feature "folder": "Boss ears" (or "Bezel/Boss ears" to nest) groups it in a collapsible folder in the
   tree. Display only: it never changes the build order or geometry. Use folders for big parts

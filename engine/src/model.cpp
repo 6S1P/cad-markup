@@ -121,6 +121,7 @@ Document parseDocument(const std::string& text) {
       }
       part.rev = p.value("rev", std::string());
       part.revKey = p.value("rev_key", std::string());
+      part.instanceOf = p.value("instance_of", std::string());
       doc.parts.push_back(std::move(part));
     }
   }
@@ -138,6 +139,17 @@ Document parseDocument(const std::string& text) {
       at = next;
     }
   }
+  std::set<std::string> instances;
+  for (const Part& p : doc.parts) {
+    if (p.instanceOf.empty()) continue;
+    instances.insert(p.id);
+    if (!partIds.count(p.instanceOf)) throw ParseError("part \"" + p.id + "\" is an instance of \"" + p.instanceOf + "\", which is not in \"parts\"");
+    for (const Part& q : doc.parts)
+      if (q.id == p.instanceOf && !q.instanceOf.empty())
+        throw ParseError("part \"" + p.id + "\": make it an instance of \"" + q.instanceOf + "\" itself (instances of instances are not allowed)");
+  }
+  if (!doc.parts.empty() && instances.count(doc.parts[0].id))
+    throw ParseError("the first part can't be an instance (features without \"part\" belong to it)");
   const auto& types = knownFeatureTypes();
   std::set<std::string> seen;
   std::map<std::string, std::string> partOf;  // feature id -> its part
@@ -166,6 +178,8 @@ Document parseDocument(const std::string& text) {
       throw ParseError(where + ": part \"" + myPart + "\" is the skeleton, which holds sketches only" +
                        (feat.part.empty() ? "; give this feature \"part\": the part it builds" : "; build solids in a part"));
     }
+    if (instances.count(myPart))
+      throw ParseError(where + ": part \"" + myPart + "\" is an instance and has no features of its own; change the part it copies");
     for (const auto& ref : featureRefs(f)) {
       if (!seen.count(ref)) {
         throw ParseError(where + " refers to \"" + ref +

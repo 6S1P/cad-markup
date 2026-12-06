@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "units": "mm",
+  "parameters": {"w": 60, "d": 40, "inset": 6},
+  "parts": [
+    {"id": "plate", "name": "Plate"},
+    {"id": "standoff", "name": "Standoff 1", "at": ["w / 2 - inset", "d / 2 - inset", 3]},
+    {"id": "standoff_2", "name": "Standoff 2", "instance_of": "standoff", "at": ["-(w / 2 - inset)", "d / 2 - inset", 3]},
+    {"id": "standoff_3", "name": "Standoff 3", "instance_of": "standoff", "at": ["-(w / 2 - inset)", "-(d / 2 - inset)", 3]},
+    {"id": "standoff_4", "name": "Standoff 4", "instance_of": "standoff", "at": ["w / 2 - inset", "-(d / 2 - inset)", 3]}
+  ],
+  "features": [
+    {"id": "plate_sketch", "type": "sketch", "name": "Plate outline", "plane": "XY",
+     "entities": [{"type": "rectangle", "width": "w", "height": "d", "r": 3}]},
+    {"id": "plate_body", "type": "extrude", "name": "Plate", "sketch": "plate_sketch", "depth": 3},
+    {"id": "standoff_sketch", "type": "sketch", "name": "Standoff section", "part": "standoff", "plane": "XY",
+     "entities": [{"type": "circle", "r": 3}, {"type": "circle", "r": 1.25}]},
+    {"id": "standoff_body", "type": "extrude", "name": "Standoff", "part": "standoff", "sketch": "standoff_sketch", "depth": 8}
+  ]
+}

@@ -303,6 +303,10 @@ A document can hold several parts. List them in `"parts"` and give each feature 
   part is not a change). `releaseParts(parts, result)` gives every new or changed part the next
   letter (A, B, ... Z, AA); the app's Release parts uses it, and part exports are named
   `Bezel_revD.step`. Git stays the history; revisions are labels on top.
+- **Instances.** `{"id": "screw_2", "name": "Screw 2", "instance_of": "screw_1", "at": [...]}` is
+  a copy of another part: no features of its own, the same solid built once, its own placement
+  (and the same display mesh, since placing shares the geometry). Change it by changing the
+  part it copies. Not an instance of an instance, and not the first part.
 - Doc op: `{"op": "parts", "value": [...]}` sets the list (a part still used by features
   can't be removed). Move a feature with `{"op": "set", "id", "path": "part", "value": "lid"}`.
 
@@ -376,6 +380,13 @@ repeatable, sets the ranges instead), rebuilds each case and adds `"flex"` to th
 `{"ok", "nominal_failed", "nominal_overlaps", "cases": [{"parameter", "value", "ok", "failed"?,
 "overlaps"?: [{"a", "b", "volume"}]}]}`. A case lists only features that fail there but not at
 the nominal values, and part overlaps that are new or bigger (mm³ shared by two placed parts).
+### Parallel parts
+
+Parts don't depend on each other, so `Engine::setParallel(makeKernel, threads)` builds them at
+the same time, one kernel per thread (the CLI: `--threads n`, default up to 4; the app uses up
+to 4). Results are the same as one after the other. OpenCascade's fillets, chamfers and shells
+and its STEP reader/writer are not safe on several threads at once, so those run one at a time.
+Dive computer case, warm STEP cache: 10.2 s → 7.3 s.
 
 ## Code map
 

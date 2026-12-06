@@ -1,5 +1,9 @@
 #include "appmodel.h"
 
+#include <algorithm>
+
+#include <QThread>
+
 #include <QFutureWatcher>
 #include <QPromise>
 #include <QDebug>
@@ -44,6 +48,13 @@ AppModel::AppModel(QObject* parent) : QObject(parent) {
                                                                      : QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
   kernel_->setStepCache(QDir::fromNativeSeparators(cache + "/step").toStdString());
   engine_ = std::make_unique<cad::Engine>(*kernel_);
+  // Parts build in parallel, one kernel per thread (dive computer case: 10.2 s -> 7.3 s).
+  const std::string stepCache = QDir::fromNativeSeparators(cache + "/step").toStdString();
+  engine_->setParallel([stepCache] {
+    auto k = cad::makeOcctKernel();
+    k->setStepCache(stepCache);
+    return k;
+  }, std::clamp(QThread::idealThreadCount(), 1, 4));
 }
 
 AppModel::~AppModel() { pool_.waitForDone(); }

@@ -10,6 +10,14 @@
 #include <QWheelEvent>
 
 #include <AIS_Shape.hxx>
+#include <AIS_Triangulation.hxx>
+#include <BRepBndLib.hxx>
+#include <BRepLib_ToolTriangulatedShape.hxx>
+#include <BRepMesh_IncrementalMesh.hxx>
+#include <BRep_Tool.hxx>
+#include <Bnd_Box.hxx>
+#include <Poly_Triangulation.hxx>
+#include <TColStd_HArray1OfInteger.hxx>
 #include <Aspect_DisplayConnection.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRep_Builder.hxx>
@@ -32,6 +40,9 @@
 #include "sketcheditor.h"
 
 namespace {
+
+// Parts with at least this many faces, made only of imports, are drawn as one mesh.
+constexpr int kLightweightFaces = 2000;
 const Quantity_Color kBody(0.72, 0.73, 0.76, Quantity_TOC_sRGB);
 const Quantity_Color kHighlight(0.85, 0.47, 0.29, Quantity_TOC_sRGB);  // the app's accent
 const Quantity_Color kAdded(0.30, 0.69, 0.45, Quantity_TOC_sRGB);
@@ -354,6 +365,91 @@ bool Viewer::isBodyPresentation(const Handle(SelectMgr_SelectableObject)& object
   return false;
 }
 
+// A part that only imports (a KiCad board, a bought part) with many faces is shown as one mesh.
+bool Viewer::lightweight(const QString& part, int faceCount) const {
+  if (!result_ || faceCount < kLightweightFaces || qEnvironmentVariableIsSet("CAD_MARKUP_NO_LIGHTWEIGHT")) return false;
+  bool any = false;
+  for (const auto& f : result_->features) {
+    if (QString::fromStdString(f.part) != part || f.status == "skipped") continue;
+    if (f.type != "import" || f.status != "ok") return false;
+    any = true;
+  }
+  return any;
+}
+
+Handle(AIS_InteractiveObject) Viewer::buildLightMesh(const QVector<int>& faces) const {
+  BRep_Builder builder;
+  TopoDS_Compound compound;
+  builder.MakeCompound(compound);
+  for (int index : faces) builder.Add(compound, faceMap_(index + 1));
+  // The same fineness AIS uses for shaded shapes (0.0008 of the part's size, x4).
+  Bnd_Box box;
+  BRepBndLib::Add(compound, box);
+  double x0, y0, z0, x1, y1, z1;
+  box.Get(x0, y0, z0, x1, y1, z1);
+  const double size = std::max({x1 - x0, y1 - y0, z1 - z0, 1.0});
+  BRepMesh_IncrementalMesh(compound, size * 0.0008 * 4, false, 20.0 * M_PI / 180.0, true);
+  int nodes = 0, triangles = 0;
+  for (int index : faces) {
+    TopLoc_Location loc;
+    Handle(Poly_Triangulation) t = BRep_Tool::Triangulation(TopoDS::Face(faceMap_(index + 1)), loc);
+    if (t.IsNull()) continue;
+    nodes += t->NbNodes();
+    triangles += t->NbTriangles();
+  }
+  if (nodes == 0) return nullptr;
+  Handle(Poly_Triangulation) all = new Poly_Triangulation(nodes, triangles, false, true);
+  Handle(TColStd_HArray1OfInteger) colors = new TColStd_HArray1OfInteger(1, nodes);
+  int nodeAt = 0, triAt = 0;
+  for (int index : faces) {
+    const TopoDS_Face face = TopoDS::Face(faceMap_(index + 1));
+    TopLoc_Location loc;
+    Handle(Poly_Triangulation) t = BRep_Tool::Triangulation(face, loc);
+    if (t.IsNull()) continue;
+    if (!t->HasNormals()) BRepLib_ToolTriangulatedShape::ComputeNormals(face, t);
+    const gp_Trsf trsf = loc.Transformation();
+    const bool reversed = face.Orientation() == TopAbs_REVERSED;
+    const cad::FaceLook* look = size_t(index) < result_->faceLook.size() ? result_->faceLook[size_t(index)].get() : nullptr;
+    const Quantity_Color color = look && look->colored ? Quantity_Color(look->r, look->g, look->b, Quantity_TOC_RGB) : kBody;
+    double r, g, b;
+    color.Values(r, g, b, Quantity_TOC_sRGB);
+    const int packed = int(std::lround(r * 255)) | (int(std::lround(g * 255)) << 8) | (int(std::lround(b * 255)) << 16) | (255 << 24);
+    for (int i = 1; i <= t->NbNodes(); ++i) {
+      all->SetNode(nodeAt + i, t->Node(i).Transformed(trsf));
+      gp_Dir n = t->Normal(i).Transformed(trsf);
+      if (reversed) n.Reverse();
+      all->SetNormal(nodeAt + i, n);
+      colors->SetValue(nodeAt + i, packed);
+    }
+    for (int i = 1; i <= t->NbTriangles(); ++i) {
+      int a, b2, c;
+      t->Triangle(i).Get(a, b2, c);
+      if (reversed) std::swap(b2, c);
+      all->SetTriangle(triAt + i, Poly_Triangle(nodeAt + a, nodeAt + b2, nodeAt + c));
+    }
+    nodeAt += t->NbNodes();
+    triAt += t->NbTriangles();
+  }
+  Handle(AIS_Triangulation) mesh = new AIS_Triangulation(all);
+  mesh->SetColors(colors);
+  mesh->SetMaterial(Graphic3d_NameOfMaterial_Satin);
+  return mesh;
+}
+
+// Hidden (1) / see-through (2) / normal (0) for a lightweight part's mesh.
+void Viewer::applyLightState(const QString& part, int state) {
+  Handle(AIS_InteractiveObject) mesh = lightMeshes_.value(part);
+  if (mesh.IsNull()) return;
+  if (state == 1) {
+    ctx_->Erase(mesh, false);
+    return;
+  }
+  const double transparency = state == 2 ? 0.75 : xray_ ? 0.65 : 0.0;
+  if (std::abs(mesh->Transparency() - transparency) > 1e-6) mesh->SetTransparency(transparency);
+  if (!ctx_->IsDisplayed(mesh)) ctx_->Display(mesh, 0, -1, false);
+  else ctx_->Redisplay(mesh, false);
+}
+
 Handle(AIS_ColoredShape) Viewer::partPresentation(const QString& part) const {
   return partShapes_.isEmpty() ? shape_ : partShapes_.value(part);
 }
@@ -386,6 +482,8 @@ void Viewer::showResult(BuildPtr result) {
   // structures. The engine hands back the very same shape for a part whose features and
   // placement did not change, so after editing one part only that part is redisplayed.
   QHash<QString, Handle(AIS_ColoredShape)> previous = partShapes_;
+  QHash<QString, Handle(AIS_InteractiveObject)> previousMeshes = lightMeshes_;
+  lightMeshes_.clear();
   if (!shape_.IsNull()) ctx_->Remove(shape_, false);
   shape_.Nullify();
   partShapes_.clear();
@@ -400,9 +498,17 @@ void Viewer::showResult(BuildPtr result) {
     // Same indexing as the engine's faces()/edges(), so picks map to its face->feature list.
     TopExp::MapShapes(s, TopAbs_FACE, faceMap_);
     TopExp::MapShapesAndAncestors(s, TopAbs_EDGE, TopAbs_FACE, edgeMap_);
-    for (int i = 1; i <= faceMap_.Extent() && size_t(i - 1) < result->faceOwner.size(); ++i) {
-      const QString part = partMap_.value(QString::fromStdString(result->faceOwner[size_t(i - 1)]));
-      partFaces_[part].push_back(i - 1);
+    if (!result->parts.empty()) {
+      // By the engine's part face ranges: an instance's faces belong to it, though their
+      // features are the part it copies.
+      for (const auto& pr : result->parts)
+        for (int i = pr.faceStart; i < pr.faceStart + pr.faceCount && i < faceMap_.Extent(); ++i)
+          partFaces_[QString::fromStdString(pr.id)].push_back(i);
+    } else {
+      for (int i = 1; i <= faceMap_.Extent() && size_t(i - 1) < result->faceOwner.size(); ++i) {
+        const QString part = partMap_.value(QString::fromStdString(result->faceOwner[size_t(i - 1)]));
+        partFaces_[part].push_back(i - 1);
+      }
     }
     auto displayShape = [&](const Handle(AIS_ColoredShape)& shape) {
       shape->Attributes()->SetDeviationCoefficient(0.0008);
@@ -431,9 +537,28 @@ void Viewer::showResult(BuildPtr result) {
           if (same && n == indices.size()) {
             partShapes_.insert(it.key(), kept);
             reusedParts_.insert(it.key());
+            Handle(AIS_InteractiveObject) mesh = previousMeshes.take(it.key());
+            if (!mesh.IsNull()) lightMeshes_.insert(it.key(), mesh);
             continue;
           }
           ctx_->Remove(kept, false);
+        }
+        if (lightweight(it.key(), int(indices.size()))) {
+          Handle(AIS_InteractiveObject) mesh = buildLightMesh(indices);
+          if (!mesh.IsNull()) {
+            TopoDS_Compound compound;
+            builder.MakeCompound(compound);
+            for (int index : indices) builder.Add(compound, faceMap_(index + 1));
+            Handle(AIS_ColoredShape) shape = new AIS_ColoredShape(compound);
+            partShapes_.insert(it.key(), shape);
+            // Loaded for picking only (faces keep their indices); the mesh is what is drawn.
+            ctx_->Load(shape, -1);
+            if (pickMode_ != "face") ctx_->Activate(shape, AIS_Shape::SelectionMode(TopAbs_EDGE));
+            if (pickMode_ != "edge") ctx_->Activate(shape, AIS_Shape::SelectionMode(TopAbs_FACE));
+            ctx_->Display(mesh, 0, -1, false);
+            lightMeshes_.insert(it.key(), mesh);
+            continue;
+          }
         }
         TopoDS_Compound compound;
         builder.MakeCompound(compound);
@@ -444,6 +569,7 @@ void Viewer::showResult(BuildPtr result) {
       }
     }
     for (const auto& gone : previous) ctx_->Remove(gone, false);  // parts that no longer exist
+    for (const auto& gone : previousMeshes) ctx_->Remove(gone, false);
     previous.clear();
     restyle();
     reusedParts_.clear();  // later restyles (theme, edges) apply to every part again
@@ -501,6 +627,19 @@ void Viewer::restylePartStates(bool onlyChanged, const QSet<QString>& affectedPa
   for (const QString& part : parts) {
     Handle(AIS_ColoredShape) shape = partPresentation(part);
     if (shape.IsNull()) continue;
+    if (lightMeshes_.contains(part)) {
+      const int state = !partStates ? 0 : hiddenParts_.contains(part) ? 1 : transparentParts_.contains(part) ? 2 : 0;
+      for (int index : partFaces_.value(part)) {
+        ++considered;
+        const cad::FaceLook* look = size_t(index) < result_->faceLook.size() ? result_->faceLook[size_t(index)].get() : nullptr;
+        if (!onlyChanged && look && !look->component.empty()) hasComponents_ = true;
+        if (state == 1) hiddenFaces_.insert(index);
+        else hiddenFaces_.remove(index);
+        facePartStates_[index] = state;
+      }
+      applyLightState(part, state);
+      continue;
+    }
     // A part kept from the last display already has these aspects: only the index bookkeeping
     // (face numbers can shift when an earlier part changed) is redone, no restyle or redisplay.
     const bool kept = !onlyChanged && reusedParts_.contains(part);
@@ -814,6 +953,7 @@ void Viewer::flashChanges(const QStringList& added, const QStringList& modified,
   for (size_t i = 0; i < result_->faceOwner.size(); ++i) {
     QString owner = QString::fromStdString(result_->faceOwner[i]);
     if (!added.contains(owner) && !modified.contains(owner)) continue;
+    if (lightMeshes_.contains(partMap_.value(owner))) continue;  // boards are not edited
     Handle(AIS_ColoredShape) shape = partPresentation(partMap_.value(owner));
     if (shape.IsNull()) continue;
     shape->SetCustomColor(faceMap_(int(i) + 1), added.contains(owner) ? kAdded : kModified);
