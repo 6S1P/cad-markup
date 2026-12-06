@@ -226,6 +226,10 @@ onto an existing body (`op: add`) doesn't. Solids with voids (`BREP_WITH_VOIDS`)
 outer shell: OpenCascade 7.9 crashes on some of them. `source` is free for the app (the KiCad
 board a STEP came from); the engine ignores it.
 
+**Imported files** are part of the rebuild key: a `.cad.json` by its content, a STEP (or
+other) file by its size and modification time, so a new export of the same file rebuilds the
+import and everything after it.
+
 **Reference import**: `file` may be another `.cad.json`. The engine rebuilds that model and
 takes `source_part` (a part id; leave it out when the source has no parts): the part's own
 solid, before its placement there, with its colors. It is read only here: edit it at its

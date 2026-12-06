@@ -5,6 +5,7 @@
 #include <chrono>
 #include <future>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <set>
 #include <sstream>
@@ -40,16 +41,25 @@ void collectParams(const json& v, const Params& params, std::set<std::string>& o
 // Cache key: the previous step's key + this feature as written + the values of the
 // parameters it uses. Changing one parameter changes the key of the first feature using
 // it, and through the chain every feature after it.
-// A referenced model (an import of a .cad.json) is part of the key by its content, so editing
-// it at its source rebuilds the import here.
+// An imported file is part of the key, so changing it on disk rebuilds the import here: a
+// referenced model (.cad.json, small) by its content; a STEP or other file (often tens of MB)
+// by its size and modification time, which costs nothing to read.
 std::string sourceStamp(const json& data) {
   const std::string file = data.value("file", std::string());
-  if (file.size() < 9 || file.compare(file.size() - 9, 9, ".cad.json") != 0) return "";
-  std::ifstream in(file, std::ios::binary);
-  if (!in) return "missing";
-  std::stringstream ss;
-  ss << in.rdbuf();
-  return hashKey(ss.str());
+  if (file.empty()) return "";
+  if (file.size() >= 9 && file.compare(file.size() - 9, 9, ".cad.json") == 0) {
+    std::ifstream in(file, std::ios::binary);
+    if (!in) return "missing";
+    std::stringstream ss;
+    ss << in.rdbuf();
+    return hashKey(ss.str());
+  }
+  std::error_code ec;
+  const auto size = std::filesystem::file_size(file, ec);
+  if (ec) return "missing";
+  const auto time = std::filesystem::last_write_time(file, ec);
+  if (ec) return "missing";
+  return std::to_string(size) + " " + std::to_string(time.time_since_epoch().count());
 }
 
 std::string stepKey(const std::string& prev, const Feature& f, const Params& params) {

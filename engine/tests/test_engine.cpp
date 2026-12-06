@@ -524,6 +524,16 @@ TEST_CASE("import: a STEP file is the base body, and later features build on it"
   CHECK(status(r2, "base").status == "ok");
   CHECK(status(r2, "cut1").status == "ok");
   CHECK(kernel().volume(r2.body) == doctest::Approx(kernel().volume(r.body) - kPi * 16 * 10).epsilon(1e-3));
+  // The same file again: reused. The file changed on disk (a new export from KiCad): rebuilt.
+  const std::string importDoc = R"([{"id": "base", "type": "import", "file": ")" + file + R"("}])";
+  auto again = build(e2, doc(importDoc));
+  CHECK(again.rebuilt == 0);
+  auto big = build(e, doc(std::string("[") + kBox + "]", R"({"w": 80, "h": 40, "t": 10})"));
+  kernel().writeStep(big.body, path, "imported");
+  std::filesystem::last_write_time(path, std::filesystem::last_write_time(path) + std::chrono::seconds(5));
+  auto changed = build(e2, doc(importDoc));
+  CHECK(changed.rebuilt == 1);
+  CHECK(kernel().volume(changed.body) == doctest::Approx(kernel().volume(big.body)).epsilon(1e-6));
   auto r3 = build(e2, doc(R"([{"id": "m", "type": "import", "file": "C:/nope/part.stl"}])"), false);
   CHECK(status(r3, "m").status == "error");
   CHECK(status(r3, "m").suggestion.find("reference mesh") != std::string::npos);
