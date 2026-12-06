@@ -119,6 +119,8 @@ Document parseDocument(const std::string& text) {
         if (!p["parameters"].is_object()) throw ParseError("part \"" + part.id + "\": \"parameters\" must be an object");
         part.parameters = p["parameters"];
       }
+      part.rev = p.value("rev", std::string());
+      part.revKey = p.value("rev_key", std::string());
       doc.parts.push_back(std::move(part));
     }
   }

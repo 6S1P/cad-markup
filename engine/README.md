@@ -73,7 +73,7 @@ packages are listed. Works with OCCT 7.6 (Ubuntu) and 7.9 (MSYS2).
 ## CLI
 
 ```sh
-cadengine model.cad.json [--step out.step] [--stl out.stl] [--mesh out.json]
+cadengine model.cad.json [--step out.step] [--stl out.stl] [--mesh out.json] [--step-cache dir]
 ```
 
 Prints a JSON report on stdout:
@@ -111,6 +111,10 @@ make it a parameter or a skeleton sketch).
 `--mesh` writes `{"positions": [...], "normals": [...], "indices": [...], "faces":
 [{"start", "count", "feature"}]}`: triangle index ranges per B-rep face plus the feature
 that owns each face, so a viewer maps a click to a face and then to the feature to edit.
+
+`--step-cache dir` keeps a binary copy of every STEP file it imports in `dir` (keyed by the
+file's path, size and date), so the next import of the same file loads 4-5x faster. The app
+uses `<cache folder>/step`; it keeps the 30 most recently used files and is safe to delete.
 
 ## The `.cad.json` format
 
@@ -287,6 +291,11 @@ A document can hold several parts. List them in `"parts"` and give each feature 
   the document's shared parameters (which they may use); a name can't be both. Doc op:
   `{"op": "param", "part": "bezel", "name": "wall_t", "value": 2}`. `parameterUsers(doc)` tells
   which parts each shared parameter affects.
+- **Revisions.** A part may carry `"rev": "C"` and `"rev_key"` (its geometry key when rev C
+  was released). The report marks `"modified": true` when the geometry changed since (moving a
+  part is not a change). `releaseParts(parts, result)` gives every new or changed part the next
+  letter (A, B, ... Z, AA); the app's Release parts uses it, and part exports are named
+  `Bezel_revD.step`. Git stays the history; revisions are labels on top.
 - Doc op: `{"op": "parts", "value": [...]}` sets the list (a part still used by features
   can't be removed). Move a feature with `{"op": "set", "id", "path": "part", "value": "lid"}`.
 

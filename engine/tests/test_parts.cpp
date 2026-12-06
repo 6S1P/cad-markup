@@ -51,6 +51,10 @@ TEST_CASE("two parts: each builds on its own, the lid is moved and turned") {
   auto b = kernel().bounds(r.body);
   CHECK(b[1].z == doctest::Approx(32).epsilon(1e-6));
   CHECK(b[0].y == doctest::Approx(-20).epsilon(1e-6));
+  // Each part reports its own placed box (the app adds them up instead of measuring the whole).
+  CHECK(r.parts[1].bounds[0].z == doctest::Approx(30).epsilon(1e-6));
+  CHECK(r.parts[1].bounds[1].y == doctest::Approx(20).epsilon(1e-6));
+  CHECK(r.parts[0].bounds[1].z == doctest::Approx(10).epsilon(1e-6));
 }
 
 TEST_CASE("parts: a document without parts is unchanged; features default to the first part") {
@@ -209,4 +213,66 @@ TEST_CASE("sub-assemblies: a part sits in another and moves with it") {
                        doctest::Contains("inside itself"), ParseError);
   CHECK_THROWS_WITH_AS(parseDocument(R"({"version": 1, "parts": [{"id": "a", "in": "zz"}], "features": []})"),
                        doctest::Contains("not in \"parts\""), ParseError);
+}
+
+TEST_CASE("parts: a part's key changes exactly when its placed shape does") {
+  Engine e(kernel());
+  auto first = e.rebuild(parseDocument(kTwoParts));
+  REQUIRE(first.parts.size() == 2);
+  CHECK(!first.parts[0].key.empty());
+  CHECK(first.parts[0].key != first.parts[1].key);
+
+  // Nothing changed: both parts come back with the same keys (a viewer keeps both).
+  auto same = e.rebuild(parseDocument(kTwoParts));
+  CHECK(same.parts[0].key == first.parts[0].key);
+  CHECK(same.parts[1].key == first.parts[1].key);
+
+  // Moving the lid changes only the lid.
+  std::string moved = kTwoParts;
+  moved.replace(moved.find("\"gap\": 30"), 9, "\"gap\": 50");
+  auto afterMove = e.rebuild(parseDocument(moved));
+  CHECK(afterMove.parts[0].key == first.parts[0].key);
+  CHECK(afterMove.parts[1].key != first.parts[1].key);
+
+  // Editing a base feature changes only the base.
+  std::string edited = moved;
+  edited.replace(edited.find("\"depth\": 10"), 11, "\"depth\": 12");
+  auto afterEdit = e.rebuild(parseDocument(edited));
+  REQUIRE(afterEdit.ok());
+  CHECK(afterEdit.parts[0].key != afterMove.parts[0].key);
+  CHECK(afterEdit.parts[1].key == afterMove.parts[1].key);
+  CHECK(afterEdit.parts[0].volume > afterMove.parts[0].volume);
+  CHECK(afterEdit.parts[1].volume == doctest::Approx(afterMove.parts[1].volume));
+}
+
+TEST_CASE("revisions: release bumps only parts whose geometry changed") {
+  CHECK(nextRevision("") == "A");
+  CHECK(nextRevision("C") == "D");
+  CHECK(nextRevision("Z") == "AA");
+  CHECK(nextRevision("AZ") == "BA");
+  json doc = json::parse(kTwoParts);
+  Engine e(kernel());
+  auto r = e.rebuild(parseDocument(doc.dump()));
+  std::vector<std::string> changes;
+  doc["parts"] = releaseParts(doc["parts"], r, &changes);
+  CHECK(doc["parts"][0]["rev"] == "A");
+  CHECK(doc["parts"][1]["rev"] == "A");
+  CHECK(changes.size() == 2);
+  r = e.rebuild(parseDocument(doc.dump()));
+  CHECK(r.parts[0].rev == "A");
+  CHECK(!r.parts[0].modified);
+  // Moving the lid is not a new revision; changing the base is.
+  doc["parts"][1]["at"] = json::array({0, 0, 99});
+  doc["features"][1]["depth"] = 12;
+  r = e.rebuild(parseDocument(doc.dump()));
+  CHECK(r.parts[0].modified);
+  CHECK(!r.parts[1].modified);
+  changes.clear();
+  doc["parts"] = releaseParts(doc["parts"], r, &changes);
+  CHECK(doc["parts"][0]["rev"] == "B");
+  CHECK(doc["parts"][1]["rev"] == "A");
+  REQUIRE(changes.size() == 1);
+  CHECK(changes[0] == "Base: A → B");
+  r = e.rebuild(parseDocument(doc.dump()));
+  CHECK(!r.parts[0].modified);
 }

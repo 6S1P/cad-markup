@@ -490,6 +490,31 @@ int main(int argc, char** argv) {
           "model click: the clicked face selects its owning feature in the tree");
     check(visible == selected, "model click: the selected feature is revealed inside its initially collapsed part");
   }
+  // Editing one part redisplays only that part (docs/ARCHITECTURE_TODO.md #1): the box keeps its
+  // presentation, and clicking the model afterwards still maps to the right feature.
+  {
+    QString base = tmp.filePath("kept-parts");
+    QProcess p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-kept-parts"));
+    env.insert("CAD_MARKUP_DEMO_OPS", R"([{"op": "set", "id": "lip", "path": "depth", "value": 4}])");
+    env.insert("CAD_MARKUP_DEMO_MODEL_CLICK", "1");
+    env.remove("CAD_MARKUP_DEMO_SEND");
+    p.setProcessEnvironment(env);
+    p.start(exe, {examples.filePath("box_and_lid.cad.json"), "--shot", base + ".png", "--light"});
+    bool done = p.waitForFinished(90000);
+    if (!done) p.kill();
+    check(done && p.exitCode() == 0, "kept parts: app ran and quit");
+    QFile rf(base + "-report.json");
+    QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+    check(rep["historySize"].toInt() == 1 && rep["displays"].toInt() >= 2,
+          "kept parts: the lid edit was applied and displayed");
+    check(rep["keptPartsLast"].toInt() == 1, QString("kept parts: the unchanged box was kept, only the lid redisplayed (kept %1)")
+                                                  .arg(rep["keptPartsLast"].toInt()));
+    QJsonArray selected = rep["selected"].toArray(), picks = rep["picks"].toArray();
+    check(selected.size() == 1 && !picks.isEmpty() && picks[0].toObject()["feature"].toString() == selected[0].toString(),
+          "kept parts: a click after the partial redisplay still selects the owning feature");
+  }
   // Alt+double-click retains the assembly whole-body selection while plain double-click edits.
   {
     QString base = tmp.filePath("body-double-click");
@@ -531,6 +556,25 @@ int main(int argc, char** argv) {
           "message context: the selected part's features come as full JSON");
     check(context.contains("Part box: 3 feature(s)") && !context.contains("\"thickness\""),
           "message context: the other part is one line, without its feature details");
+  }
+  // Release parts: every part gets rev A once; releasing again with nothing changed does nothing.
+  {
+    QString base = tmp.filePath("release-parts");
+    QProcess p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-release-parts"));
+    env.insert("CAD_MARKUP_DEMO_RELEASE", "1");
+    env.remove("CAD_MARKUP_DEMO_SEND");
+    p.setProcessEnvironment(env);
+    p.start(exe, {examples.filePath("box_and_lid.cad.json"), "--shot", base + ".png", "--light"});
+    bool done = p.waitForFinished(90000);
+    if (!done) p.kill();
+    check(done && p.exitCode() == 0, "release parts: app ran and quit");
+    QFile rf(base + "-report.json");
+    QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+    QJsonObject revs = rep["partRevs"].toObject();
+    check(revs["box"].toString() == "A" && revs["lid"].toString() == "A", "release parts: both parts are at rev A");
+    check(rep["historySize"].toInt() == 1, "release parts: one undoable step; a second release with no change adds none");
   }
   // Folder labels select every feature below them, including nested folders, for model highlighting.
   {

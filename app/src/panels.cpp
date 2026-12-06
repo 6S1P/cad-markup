@@ -5,6 +5,7 @@
 #include "model.h"
 
 #include <QContextMenuEvent>
+#include <QRegularExpression>
 #include <QDropEvent>
 #include <QHeaderView>
 #include <QInputDialog>
@@ -296,6 +297,7 @@ FeatureTree::FeatureTree(QWidget* parent) : QTreeWidget(parent) {
     if (id.isEmpty()) return;
     QString name = it->text(0).trimmed();
     if (name.startsWith("↳ ")) name = name.mid(2).trimmed();
+    name.remove(QRegularExpression(" · rev [A-Z]+\\*?$"));
     if (name.isEmpty()) return;
     // Only a real rename: other row data changing must not become an edit.
     const QString kind = it->data(0, KindRole).toString();
@@ -408,6 +410,11 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
         for (const auto& pr : build->parts)
           if (pr.id == pid.toStdString()) {
             tip += QString("\n%1 mm³").arg(pr.volume, 0, 'f', 1);
+            if (!pr.rev.empty()) {
+              // Shown after the name; the rename check below strips it again.
+              it->setText(0, it->text(0) + " · rev " + QString::fromStdString(pr.rev) + (pr.modified ? "*" : ""));
+              tip += "\nrev " + QString::fromStdString(pr.rev) + (pr.modified ? " · modified since its release (Release parts bumps it)" : " · released");
+            }
             if (!pr.error.empty()) { tip += "\n" + QString::fromStdString(pr.error); it->setData(0, StatusRole, "error"); }
           }
       it->setToolTip(0, tip + "\nRight-click to move it.");
@@ -683,6 +690,8 @@ void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
     m.addSeparator();
     if (partHasBoard(id)) m.addAction("Refresh from KiCad", [this, id]() { emit partAction(id, "kicad"); });
     m.addAction("Move or turn…", [this, id]() { emit partAction(id, "move"); });
+    m.addAction("Export this part as STEP…", [this, id]() { emit partAction(id, "export"); });
+    m.addAction("Release parts (bump changed revisions)", [this]() { emit partAction({}, "release"); });
     m.addAction("Rename", [this, it]() { editItem(it, 0); });
     m.addAction("New part", [this]() { emit partAction({}, "new"); });
     m.addSeparator();

@@ -2,6 +2,7 @@
 #pragma once
 
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -30,9 +31,26 @@ struct PartResult {
   double volume = 0;
   bool skeleton = false;  // the skeleton part: sketches only, no solid
   std::string in;     // the part it sits in ("" = top level)
+  std::array<Vec3, 2> bounds{};  // of the placed part
   std::string error;  // bad placement
-  Shape shape;  // the placed part (null for a part without a solid)
+  // Changes exactly when the placed part's shape changes (its features or its placement). A
+  // part whose key is unchanged comes out as the very same shape, so a viewer can keep it.
+  std::string key;
+  // Changes exactly when the part's geometry changes (not when it is only moved): what a
+  // released revision remembers.
+  std::string geometryKey;
+  std::string rev;        // its revision label ("" = never released)
+  bool modified = false;  // its geometry changed since that revision was released
+  Shape shape;            // the placed part
 };
+
+struct RebuildResult;
+
+// Release: every part whose geometry is new or changed since its revision gets the next
+// revision (A, B, ... Z, AA) and remembers its geometry key; the others keep theirs. Returns the
+// new "parts" list; `changes` gets one line per bumped part ("Bezel: C → D").
+json releaseParts(const json& parts, const RebuildResult& result, std::vector<std::string>* changes = nullptr);
+std::string nextRevision(const std::string& rev);
 
 struct RebuildResult {
   Shape body;                          // null if no feature made a solid
@@ -62,7 +80,12 @@ public:
   // reused. Throws ParseError for bad parameters; feature failures are reported per
   // feature instead.
   RebuildResult rebuild(const Document& doc);
-  void clearCache() { cache_.clear(); }
+  void clearCache() {
+    cache_.clear();
+    placed_.clear();
+    checked_.clear();
+    checkEach_.clear();
+  }
   Kernel& kernel() { return kernel_; }
 
 private:
@@ -70,8 +93,17 @@ private:
     State state;  // state after this feature
     FeatureStatus status;
   };
+  struct Placed {
+    std::string key;  // the part's last step key + its evaluated placement
+    Shape shape;
+    double volume = 0;
+    std::array<Vec3, 2> bounds{};
+  };
   Kernel& kernel_;
   std::map<std::string, Step> cache_;  // key = hash of everything this step depends on
+  std::map<std::string, Placed> placed_;  // part id -> its placed shape from the last rebuild
+  std::set<std::string> checked_;    // last-step keys of part bodies that passed the geometry check
+  std::set<std::string> checkEach_;  // parts whose final check failed: every step is checked
 };
 
 }  // namespace cad

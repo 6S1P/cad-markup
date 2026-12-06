@@ -243,6 +243,12 @@ void requireValid(Kernel& k, const Shape& s, const std::string& what) {
   if (!k.isValid(s)) throw FeatureError(what + " produced an invalid solid");
 }
 
+// After an add / cut: checks now (checkEach) or leaves it to the engine's final check.
+void checkLater(Kernel& k, State& st, const Shape& s, const std::string& what) {
+  if (st.checkEach) requireValid(k, s, what);
+  else st.unchecked = true;
+}
+
 void adopt(State& st, const OpResult& r, const std::string& id) {
   std::vector<std::string> owner(r.faceSource.size());
   std::vector<FaceLookPtr> look(r.faceSource.size());
@@ -264,7 +270,9 @@ std::string applyOp(Kernel& k, State& st, const Shape& tool, const std::string& 
     if (st.body) {
       throw FeatureError("the model already has a body", "use \"op\": \"add\" to join it, or \"cut\" to remove material");
     }
-    requireValid(k, tool, "this feature");
+    // A first solid from a sketch is valid by construction, and checking a big import is slow;
+    // only a rebuild after a failed final check (checkEach) looks at it.
+    if (st.checkEach) requireValid(k, tool, "this feature");
     st.body = tool;
     st.faceOwner.assign(k.faces(tool).size(), id);
     st.faceLook = toolLooks;
@@ -275,7 +283,7 @@ std::string applyOp(Kernel& k, State& st, const Shape& tool, const std::string& 
   if (op == "add") {
     int before = k.solidCount(st.body);
     OpResult r = k.boolean(st.body, tool, Kernel::Bool::Fuse);
-    requireValid(k, r.shape, "the add");
+    checkLater(k, st, r.shape, "the add");
     adopt(st, r, id);
     int after = k.solidCount(st.body);
     return after > before ? "the added material does not touch the body, so it is a separate body" : "";
@@ -285,7 +293,7 @@ std::string applyOp(Kernel& k, State& st, const Shape& tool, const std::string& 
     double before = k.volume(st.body);
     OpResult r = k.boolean(st.body, tool, Kernel::Bool::Cut);
     if (k.solidCount(r.shape) == 0) throw FeatureError("the cut removes the whole body");
-    requireValid(k, r.shape, "the cut");
+    checkLater(k, st, r.shape, "the cut");
     double after = k.volume(r.shape);
     adopt(st, r, id);
     if (std::fabs(before - after) <= 1e-9 * std::max(1.0, before)) {

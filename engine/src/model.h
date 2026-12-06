@@ -41,6 +41,8 @@ struct Part {
   // its parent's coordinates, so moving the parent moves everything in it. A parent may have no
   // features of its own (a pure group, like "Display module").
   std::string in;
+  // Revision label ("C") and the part's geometry key when that revision was released.
+  std::string rev, revKey;
 };
 
 struct Document {

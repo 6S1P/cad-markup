@@ -1503,6 +1503,23 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
     else
       then();
   };
+  // CAD_MARKUP_DEMO_OPS='[{"op": ...}]': once the model is shown, apply these document ops (one
+  // undoable edit), let it rebuild and redisplay, then carry on (the report says what was kept).
+  if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_OPS") && !demoOpsDone_) {
+    QTimer::singleShot(start, this, [this, whenLoaded, path, demoMarks]() {
+      (*whenLoaded)([this, path, demoMarks]() {
+        demoOpsDone_ = true;
+        try {
+          const json ops = json::parse(qEnvironmentVariable("CAD_MARKUP_DEMO_OPS").toStdString());
+          model_->apply(ops.get<std::vector<json>>(), "Demo edit");
+        } catch (const std::exception& e) {
+          qWarning().noquote() << "CAD_MARKUP_DEMO_OPS:" << e.what();
+        }
+        QTimer::singleShot(100, this, [this, path, demoMarks]() { runShot(path, demoMarks); });
+      });
+    });
+    return;
+  }
   if (qEnvironmentVariable("CAD_MARKUP_DEMO_EDIT_PERF") == "session" && editPerfReport_.is_null()) {
     QTimer::singleShot(start, this, [this, whenLoaded, path]() {
       (*whenLoaded)([this, path]() { runEditPerfCheck(path); });
@@ -1825,12 +1842,25 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
         report["planeChoices"] = plane->count();
       }
       report["suppressedFeatures"] = suppressedFeatures;
+      if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_RELEASE")) {
+        partAction({}, "release");
+        for (QElapsedTimer t; !t.isValid() || (model_->busy() && t.elapsed() < 30000);) {
+          if (!t.isValid()) t.start();
+          QApplication::processEvents(QEventLoop::AllEvents, 50);
+        }
+        partAction({}, "release");  // nothing changed since: no second history step
+        json revs = json::object();
+        for (const auto& p : model_->doc().value("parts", json::array())) revs[p.value("id", "")] = p.value("rev", "");
+        report["partRevs"] = revs;
+      }
       report["historySize"] = model_->history().size();
       if (qEnvironmentVariable("CAD_MARKUP_DEMO_CONTEXT") == "lid") {
         tree_->selectIds({"lid_plate"});
         QApplication::processEvents();
         report["messageContext"] = relay_->messageContext().toStdString();
       }
+      report["displays"] = viewer_->displayCount();
+      report["keptPartsLast"] = viewer_->keptPartsLast();
       report["editFeature"] = editId_.toStdString();
       report["editMode"] = editMode_.toStdString();
       report["editRollback"] = model_->doc().value("rollback", "");
@@ -2589,6 +2619,43 @@ void MainWindow::partAction(const QString& id, const QString& action) {
     return p.empty() && !parts.empty() ? parts[0].value("id", "") : p;
   };
   auto report = [this](const QString& err) { if (!err.isEmpty()) QMessageBox::warning(this, "Parts", err); };
+  if (action == "release") {
+    BuildPtr b = model_->last();
+    if (!b || model_->busy()) { report("Wait for the rebuild to finish, then release."); return; }
+    std::vector<std::string> changes;
+    cad::RebuildResult view;
+    view.parts = b->parts;
+    json next = cad::releaseParts(parts, view, &changes);
+    if (changes.empty()) { status_->setText("Release: no part changed since its revision"); return; }
+    QStringList lines;
+    for (const auto& c : changes) lines << QString::fromStdString(c);
+    report(edit({{{"op", "parts"}, {"value", next}}}, "Release: " + lines.join(", ")));
+    status_->setText("Released " + lines.join(", "));
+    return;
+  }
+  if (action == "export") {
+    BuildPtr b = model_->last();
+    const cad::PartResult* part = nullptr;
+    if (b)
+      for (const auto& pr : b->parts)
+        if (pr.id == id.toStdString()) part = &pr;
+    if (!part || !part->shape) { report("This part has no solid to export yet."); return; }
+    // Exports carry the revision: Bezel_revD.step (a modified part says so: Bezel_revD-modified).
+    QString base = QString::fromStdString(part->name.empty() ? part->id : part->name);
+    base.replace(QRegularExpression("[^A-Za-z0-9_-]+"), "_");
+    if (!part->rev.empty()) base += "_rev" + QString::fromStdString(part->rev) + (part->modified ? "-modified" : "");
+    QString path = QFileDialog::getSaveFileName(this, "Export part as STEP", startDir() + "/" + base + ".step", "STEP (*.step *.stp)");
+    if (path.isEmpty()) return;
+    cad::Shape shape = part->shape;
+    model_->onKernel<QString>([path, base, shape](cad::Kernel& k, BuildPtr) -> QString {
+      try { k.writeStep(shape, path.toStdString(), base.toStdString()); return {}; }
+      catch (const std::exception& e) { return e.what(); }
+    }).then(this, [this, path](const QString& err) {
+      if (err.isEmpty()) status_->setText("Exported " + QFileInfo(path).fileName());
+      else QMessageBox::warning(this, "Export STEP", err);
+    });
+    return;
+  }
   // View only (not saved): hide a part, or make it see-through.
   if (action == "hide" || action == "show" || action == "transparent" || action == "opaque" || action == "showall") {
     if (action == "showall") viewer_->showAllParts();

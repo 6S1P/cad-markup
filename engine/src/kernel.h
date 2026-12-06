@@ -124,6 +124,9 @@ public:
   virtual Shape region(const Profile& profile) = 0;
   virtual Shape translate(const Shape& s, Vec3 by) = 0;
   virtual Shape rotate(const Shape& s, Vec3 origin, Vec3 axis, double angleDeg) = 0;
+  // Places a whole part: rotate about the origin (angle 0 = none), then move. Unlike
+  // translate/rotate it shares the geometry (and its display mesh) with `s` instead of copying it.
+  virtual Shape place(const Shape& s, Vec3 axis, double angleDeg, Vec3 by) = 0;
   // Mirror image across the plane through `point` with normal `normal`.
   virtual Shape mirror(const Shape& s, Vec3 point, Vec3 normal) = 0;
   virtual Shape prism(const Shape& region, Vec3 vec) = 0;
@@ -155,6 +158,9 @@ public:
   // Reads every solid of a STEP file. With `looks`, also fills one entry per face of the
   // result (null = no color and no component).
   virtual Shape readStep(const std::string& path, std::vector<FaceLookPtr>* looks = nullptr) = 0;
+  // A folder where readStep keeps what it read (a binary copy, much faster to load than the
+  // STEP), keyed by the file's path, size and date. Empty (the default): no cache.
+  virtual void setStepCache(const std::string& dir) { (void)dir; }
 };
 
 std::unique_ptr<Kernel> makeOcctKernel();

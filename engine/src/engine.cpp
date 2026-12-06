@@ -85,7 +85,10 @@ RebuildResult Engine::rebuild(const Document& doc) {
     const std::string partId = f.part.empty() ? firstPart : f.part;
     State& st = states[partId];
     std::string& key = keys[partId];
-    if (key.empty()) key = hashKey("cadengine v1 part " + partId);
+    if (key.empty()) {
+      st.checkEach = checkEach_.count(partId) > 0;
+      key = hashKey("cadengine v1 part " + partId + (st.checkEach ? " check each step" : ""));
+    }
     partOf[f.id] = partId;
     // A skeleton sketch used here joins this part's state; its part key goes into this step's
     // key, so a skeleton change rebuilds the parts that use it.
@@ -168,14 +171,39 @@ RebuildResult Engine::rebuild(const Document& doc) {
   }
 
   cache_ = std::move(next);  // keep only what the latest rebuild used
+
+  // One geometry check per part whose body changed since it last passed (adds and cuts leave
+  // it to here). If it fails, that part is built again checking every step, so the feature
+  // that broke it gets the error, as if each step had been checked.
+  std::set<std::string> checkedNow;
+  bool again = false;
+  for (const auto& [partId, st] : states) {
+    const std::string& key = keys[partId];
+    if (st.checkEach) {
+      if (st.failed.empty()) checkEach_.erase(partId);  // fixed: back to one check per part
+      continue;
+    }
+    if (!st.body || !st.unchecked) continue;
+    if (checked_.count(key) || kernel_.isValid(st.body)) {
+      checkedNow.insert(key);
+    } else {
+      checkEach_.insert(partId);
+      again = true;
+    }
+  }
+  checked_ = std::move(checkedNow);
+  if (again) return rebuild(doc);
   if (doc.parts.empty()) {
     res.body = states[""].body;
     res.faceOwner = states[""].faceOwner;
     res.faceLook = states[""].faceLook;
     res.faceLook.resize(res.faceOwner.size());
   } else {
-    // Place each part (rotate about its own origin, then move) and put them side by side.
+    // Place each part (rotate about its own origin, then move) and put them side by side. A
+    // part whose features and placement are unchanged reuses last rebuild's placed shape, so
+    // it is the very same shape (a viewer keeps its display) and nothing is recomputed.
     std::vector<Shape> bodies;
+    std::map<std::string, Placed> placedNow;
     for (const Part& p : doc.parts) {
       PartResult pr;
       pr.id = p.id;
@@ -185,34 +213,37 @@ RebuildResult Engine::rebuild(const Document& doc) {
       pr.in = p.in;
       const State& st = states[p.id];
       if (st.body) {
-        Shape s = st.body;
+        // The part's own placement, then each parent's, up to the top level.
+        struct Step {
+          Vec3 axis{0, 0, 1};
+          double angle = 0;
+          Vec3 at{0, 0, 0};
+        };
+        std::vector<Step> steps;
         try {
-          // The part's own placement, then each parent's, up to the top level.
           for (const Part* level = &p; level;) {
             const Params& pp = res.paramsFor(level->id);
+            Step step;
             if (level->placement.contains("rotate")) {
               const json& r = level->placement["rotate"];
               if (!r.is_object()) throw FeatureError("\"rotate\" must be {\"axis\": \"z\", \"angle\": degrees}");
-              Vec3 axis{0, 0, 1};
               if (r.contains("axis")) {
                 const json& a = r["axis"];
-                if (a == "x") axis = {1, 0, 0};
-                else if (a == "y") axis = {0, 1, 0};
-                else if (a == "z") axis = {0, 0, 1};
+                if (a == "x") step.axis = {1, 0, 0};
+                else if (a == "y") step.axis = {0, 1, 0};
+                else if (a == "z") step.axis = {0, 0, 1};
                 else if (a.is_array() && a.size() == 3)
-                  axis = {evalValue(a[0], pp, "axis"), evalValue(a[1], pp, "axis"), evalValue(a[2], pp, "axis")};
+                  step.axis = {evalValue(a[0], pp, "axis"), evalValue(a[1], pp, "axis"), evalValue(a[2], pp, "axis")};
                 else throw FeatureError("rotate \"axis\" must be \"x\", \"y\", \"z\" or [x, y, z]");
               }
-              double angle = r.contains("angle") ? evalValue(r["angle"], pp, "rotate angle") : 0;
-              if (angle != 0) s = kernel_.rotate(s, {0, 0, 0}, axis, angle);
+              step.angle = r.contains("angle") ? evalValue(r["angle"], pp, "rotate angle") : 0;
             }
             if (level->placement.contains("at")) {
               const json& a = level->placement["at"];
               if (!a.is_array() || a.size() != 3) throw FeatureError("\"at\" must be [x, y, z]");
-              Vec3 at{evalValue(a[0], pp, "at"), evalValue(a[1], pp, "at"), evalValue(a[2], pp, "at")};
-              if (dot(at, at) > 0) s = kernel_.translate(s, at);
+              step.at = {evalValue(a[0], pp, "at"), evalValue(a[1], pp, "at"), evalValue(a[2], pp, "at")};
             }
-
+            if (step.angle != 0 || dot(step.at, step.at) > 0) steps.push_back(step);
             const Part* parent = nullptr;
             for (const Part& q : doc.parts)
               if (q.id == level->in) parent = &q;
@@ -220,22 +251,81 @@ RebuildResult Engine::rebuild(const Document& doc) {
           }
         } catch (const std::exception& e) {
           pr.error = std::string("part ") + p.id + ": " + e.what();
+          steps.clear();  // a bad placement leaves the part where it was built
         }
-        bodies.push_back(s);
+        std::string placement;
+        for (const Step& s : steps) {
+          char buf[200];
+          std::snprintf(buf, sizeof buf, "\nplace %.17g %.17g %.17g %.17g %.17g %.17g %.17g", s.axis.x, s.axis.y, s.axis.z,
+                        s.angle, s.at.x, s.at.y, s.at.z);
+          placement += buf;
+        }
+        const std::string key = hashKey(keys[p.id] + placement);
+        Placed placed;
+        auto old = placed_.find(p.id);
+        if (old != placed_.end() && old->second.key == key) {
+          placed = old->second;
+        } else {
+          placed.key = key;
+          placed.shape = st.body;
+          for (const Step& s : steps) placed.shape = kernel_.place(placed.shape, s.axis, s.angle, s.at);
+          placed.volume = kernel_.volume(placed.shape);
+          placed.bounds = kernel_.bounds(placed.shape);
+        }
+        placedNow[p.id] = placed;
+        bodies.push_back(placed.shape);
         res.faceOwner.insert(res.faceOwner.end(), st.faceOwner.begin(), st.faceOwner.end());
         res.faceLook.insert(res.faceLook.end(), st.faceLook.begin(), st.faceLook.end());
         res.faceLook.resize(res.faceOwner.size());
-        pr.volume = kernel_.volume(s);
-        pr.shape = s;
+        pr.volume = placed.volume;
+        pr.bounds = placed.bounds;
+        pr.key = key;
+        pr.shape = placed.shape;
+      }
+      if (st.body) {
+        pr.geometryKey = keys[p.id];
+        pr.rev = p.rev;
+        pr.modified = !p.rev.empty() && p.revKey != pr.geometryKey;
       }
       pr.faceCount = int(res.faceOwner.size()) - pr.faceStart;
       res.parts.push_back(pr);
     }
+    placed_ = std::move(placedNow);
     if (bodies.size() == 1) res.body = bodies[0];
     else if (!bodies.empty()) res.body = kernel_.compound(bodies);
   }
   res.ms = msSince(t0);
   return res;
+}
+
+std::string nextRevision(const std::string& rev) {
+  if (rev.empty()) return "A";
+  std::string next = rev;
+  for (int i = int(next.size()) - 1; i >= 0; --i) {
+    if (next[size_t(i)] < 'Z') {
+      ++next[size_t(i)];
+      return next;
+    }
+    next[size_t(i)] = 'A';
+  }
+  return "A" + next;  // Z -> AA, ZZ -> AAA
+}
+
+json releaseParts(const json& parts, const RebuildResult& result, std::vector<std::string>* changes) {
+  json out = parts.is_array() ? parts : json::array();
+  for (auto& p : out) {
+    const std::string id = p.value("id", "");
+    for (const PartResult& pr : result.parts) {
+      if (pr.id != id || pr.geometryKey.empty()) continue;
+      const std::string rev = p.value("rev", std::string());
+      if (!rev.empty() && p.value("rev_key", std::string()) == pr.geometryKey) continue;  // unchanged
+      const std::string next = nextRevision(rev);
+      p["rev"] = next;
+      p["rev_key"] = pr.geometryKey;
+      if (changes) changes->push_back(p.value("name", id) + ": " + (rev.empty() ? "new" : rev) + " → " + next);
+    }
+  }
+  return out;
 }
 
 }  // namespace cad

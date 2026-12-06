@@ -1,5 +1,5 @@
 // cadengine CLI: rebuild a .cad.json model, print a JSON report, optionally export.
-//   cadengine model.cad.json [--step out.step] [--stl out.stl] [--mesh out.json]
+//   cadengine model.cad.json [--step out.step] [--stl out.stl] [--mesh out.json] [--step-cache dir]
 // Exit code: 0 = all features ok, 1 = some feature failed, 2 = the file could not be used.
 #include <chrono>
 #include <cmath>
@@ -19,7 +19,7 @@ using namespace cad;
 namespace {
 
 int usage() {
-  std::cerr << "usage: cadengine model.cad.json [--step out.step] [--stl out.stl] [--mesh out.json] [--flex] [--flex-range name=low:high]...\n";
+  std::cerr << "usage: cadengine model.cad.json [--step out.step] [--stl out.stl] [--mesh out.json] [--step-cache dir] [--flex] [--flex-range name=low:high]...\n";
   return 2;
 }
 
@@ -62,7 +62,7 @@ json meshJson(const Mesh& m, const std::vector<std::string>& owner, const std::v
 }  // namespace
 
 int main(int argc, char** argv) {
-  std::string input, stepOut, stlOut, meshOut;
+  std::string input, stepOut, stlOut, meshOut, stepCache;
   bool flex = false;
   std::map<std::string, std::pair<double, double>> flexRanges;
   for (int i = 1; i < argc; ++i) {
@@ -88,6 +88,7 @@ int main(int argc, char** argv) {
       }
       flex = true;
     }
+    else if (a == "--step-cache") { if (!value(stepCache)) return usage(); }
     else if (a == "-h" || a == "--help") { usage(); return 0; }
     else if (!a.empty() && a[0] == '-') return usage();
     else if (input.empty()) input = a;
@@ -101,6 +102,7 @@ int main(int argc, char** argv) {
     Document doc = loadDocument(input);
     double parseMs = msSince(t0);
     auto kernel = makeOcctKernel();
+    kernel->setStepCache(stepCache);
     Engine engine(*kernel);
     RebuildResult res = engine.rebuild(doc);
 
@@ -126,6 +128,8 @@ int main(int argc, char** argv) {
         json j = {{"id", p.id}, {"name", p.name}, {"volume", round3(p.volume)}, {"faces", p.faceCount}};
         if (p.skeleton) j["skeleton"] = true;
         if (!p.in.empty()) j["in"] = p.in;
+        if (!p.rev.empty()) j["rev"] = p.rev;
+        if (p.modified) j["modified"] = true;
         if (!p.error.empty()) j["error"] = p.error;
         parts.push_back(j);
       }

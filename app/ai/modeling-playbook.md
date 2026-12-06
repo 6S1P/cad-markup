@@ -136,6 +136,9 @@ Values may be numbers or expressions with parameters ("w/2 + 3", sin/cos in degr
   value}); its features and placement see them by plain name. Only values that are really
   shared (overall size, gasket, PCB size) stay in the document's "parameters"; the summary shows
   which parts each shared one affects. A name can't be both shared and a part's own.
+- Revisions: parts may carry "rev" ("C") and "rev_key" (set by the app's Release parts, which
+  bumps only parts whose geometry changed). Don't write or change them yourself; a part shown
+  "modified since released" just means its next release gets a new letter.
 - feature "suppressed": true skips it; document "rollback": id stops the rebuild after it.
 - feature "folder": "Boss ears" (or "Bezel/Boss ears" to nest) groups it in a collapsible folder in the
   tree. Display only: it never changes the build order or geometry. Use folders for big parts
