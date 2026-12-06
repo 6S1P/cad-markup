@@ -1707,6 +1707,15 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
           partAction(item.section('=', 1), item.section('=', 0, 0));
         }
       }
+      if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_MODEL_CLICK")) {
+        QPointF s = snap(QPointF(0.5, 0.5));
+        QPointF at(viewer_->width() * s.x(), viewer_->height() * s.y());
+        for (QEvent::Type type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+          QMouseEvent e(type, at, viewer_->mapToGlobal(at), Qt::LeftButton,
+                        type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+          QApplication::sendEvent(viewer_, &e);
+        }
+      }
       if (qEnvironmentVariable("CAD_MARKUP_DEMO_DOUBLE_CLICK") == "body") {
         QPointF s = snap(QPointF(0.5, 0.5));
         QPointF at(viewer_->width() * s.x(), viewer_->height() * s.y());
@@ -1787,6 +1796,13 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       json selected = json::array();
       for (const QString& id : tree_->selectedIds()) selected.push_back(id.toStdString());
       report["selected"] = selected;
+      json visibleSelected = json::array();
+      for (int i = 0; i < tree_->topLevelItemCount(); ++i) {
+        const QTreeWidgetItem* it = tree_->topLevelItem(i);
+        if (it->isSelected() && !it->isHidden() && it->data(0, Qt::UserRole).toString() != "")
+          visibleSelected.push_back(it->data(0, Qt::UserRole).toString().toStdString());
+      }
+      report["visibleSelected"] = visibleSelected;
       json collapsedParts = json::array(), suppressedFeatures = json::array();
       for (const QString& id : initiallyCollapsed) collapsedParts.push_back(id.toStdString());
       for (const auto& f : model_->doc().value("features", json::array()))

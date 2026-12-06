@@ -590,10 +590,20 @@ QString FeatureTree::idOfNumber(int n) const {
 
 void FeatureTree::selectIds(const QStringList& ids) {
   refreshing_ = true;
+  for (int i = 0; i < topLevelItemCount(); ++i) {
+    auto* it = topLevelItem(i);
+    if (it->data(0, KindRole).toString() != "feature" || !ids.contains(it->data(0, IdRole).toString())) continue;
+    for (const QString& ancestor : it->data(0, AncestorsRole).toStringList()) collapsed_.remove(ancestor);
+  }
+  applyCollapse();
   clearSelection();
   for (int i = 0; i < topLevelItemCount(); ++i) {
     auto* it = topLevelItem(i);
-    if (ids.contains(it->data(0, Qt::UserRole).toString())) { it->setSelected(true); scrollToItem(it); }
+    if (ids.contains(it->data(0, Qt::UserRole).toString())) {
+      it->setSelected(true);
+      setCurrentItem(it, 0, QItemSelectionModel::NoUpdate);
+      scrollToItem(it);
+    }
   }
   refreshing_ = false;
 }

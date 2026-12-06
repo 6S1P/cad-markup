@@ -125,7 +125,8 @@ as a skill and in the MCP server later).
   *Sign in* card. It runs `claude auth login`, which opens the browser; paste the code into
   the card if the page shows one. The message is sent again once you're in. No terminal.
 - Mouse (like SolidWorks): the left button only selects, it never turns the view. Click
-  picks an edge when close to one, else the face (its feature is selected in the tree);
+  picks an edge when close to one, else the face (its feature is selected and revealed in the tree,
+  expanding collapsed parts/folders as needed);
   Ctrl/Shift+click adds or removes; double-click a face to edit the feature that owns it;
   Alt+double-click selects the whole part/body for moving, hiding or transparency.
   Middle-drag rotates about the point under the cursor, Ctrl+middle or right-drag pans,

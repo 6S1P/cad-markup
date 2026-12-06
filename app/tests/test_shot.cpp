@@ -410,6 +410,26 @@ int main(int argc, char** argv) {
               rep["sketchOrthographic"].toBool(),
           "edit modes: Edit Sketch returns to the same sketch in a locked orthographic view");
   }
+  // A model click selects and reveals the owning feature even when its part starts collapsed.
+  {
+    QString base = tmp.filePath("model-click");
+    QProcess p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-model-click"));
+    env.insert("CAD_MARKUP_DEMO_MODEL_CLICK", "1");
+    env.remove("CAD_MARKUP_DEMO_SEND");
+    p.setProcessEnvironment(env);
+    p.start(exe, {examples.filePath("box_and_lid.cad.json"), "--shot", base + ".png", "--light"});
+    bool done = p.waitForFinished(90000);
+    if (!done) p.kill();
+    check(done && p.exitCode() == 0, "model click: app ran and quit");
+    QFile rf(base + "-report.json");
+    QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+    QJsonArray selected = rep["selected"].toArray(), visible = rep["visibleSelected"].toArray(), picks = rep["picks"].toArray();
+    check(selected.size() == 1 && !picks.isEmpty() && picks[0].toObject()["feature"].toString() == selected[0].toString(),
+          "model click: the clicked face selects its owning feature in the tree");
+    check(visible == selected, "model click: the selected feature is revealed inside its initially collapsed part");
+  }
   // Alt+double-click retains the assembly whole-body selection while plain double-click edits.
   {
     QString base = tmp.filePath("body-double-click");
