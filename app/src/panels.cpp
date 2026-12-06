@@ -323,11 +323,36 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
   // (what Claude's summary uses), so they can skip inside a part.
   std::vector<std::pair<int, int>> rows;  // (part index or -1, feature index or -1 for the header)
   const bool hasParts = doc.contains("parts") && doc["parts"].is_array() && !doc["parts"].empty();
+  // Sub-assemblies: a part sits under the part it is "in", indented, and folds with it.
+  std::map<int, int> partLevel;              // part index -> nesting depth (0 = top level)
+  std::map<int, QStringList> partAncestors;  // part index -> header keys of the parts it sits in
+  std::vector<int> partOrder;                // parents first, each followed by what sits in it
+  if (hasParts) {
+    const json& parts = doc["parts"];
+    std::map<std::string, int> index;
+    for (size_t p = 0; p < parts.size(); ++p) index[parts[p].value("id", "")] = int(p);
+    std::function<void(int, int, QStringList)> visit = [&](int p, int level, QStringList keys) {
+      if (partLevel.count(p) || level > 16) return;  // a broken "in" cycle shows flat
+      partLevel[p] = level;
+      partAncestors[p] = keys;
+      partOrder.push_back(p);
+      keys << "part:" + QString::fromStdString(parts[size_t(p)].value("id", ""));
+      for (size_t q = 0; q < parts.size(); ++q)
+        if (parts[q].value("in", "") == parts[size_t(p)].value("id", "") && !parts[q].value("in", "").empty()) visit(int(q), level + 1, keys);
+    };
+    for (size_t p = 0; p < parts.size(); ++p) {
+      const std::string in = parts[p].value("in", "");
+      if (in.empty() || !index.count(in)) visit(int(p), 0, {});
+    }
+    for (size_t p = 0; p < parts.size(); ++p)
+      if (!partLevel.count(int(p))) visit(int(p), 0, {});
+  }
   if (!hasParts) {
     for (size_t i = 0; i < features.size(); ++i) rows.push_back({-1, int(i)});
   } else {
     const json& parts = doc["parts"];
-    for (size_t p = 0; p < parts.size(); ++p) {
+    for (int pi : partOrder) {
+      const size_t p = size_t(pi);
       rows.push_back({int(p), -1});
       for (size_t i = 0; i < features.size(); ++i) {
         std::string part = features[i].value("part", std::string());
@@ -378,7 +403,7 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
     }
     return n;
   };
-  int number = 0, partNo = 0;
+  int number = 0, curLevel = 0;
   for (auto [pIndex, fIndex] : rows) {
     if (fIndex < 0) {
       const json& p = doc["parts"][pIndex];
@@ -386,11 +411,17 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
       curPart = pid;
       curFolder.clear();
       const QString key = "part:" + pid;
-      ancestors = {key};
+      curLevel = partLevel[pIndex];
+      ancestors = partAncestors[pIndex];
+      const QStringList above = ancestors;
+      ancestors << key;
+      const int partNo = pIndex + 1;  // document order, as Claude's summary numbers parts
       auto* it = new QTreeWidgetItem(this);
       it->setText(0, QString::fromStdString(p.value("name", p.value("id", ""))));
       it->setData(0, IdRole, pid);
-      it->setData(0, NumRole, ++partNo);
+      it->setData(0, NumRole, partNo);
+      it->setData(0, DepthRole, curLevel);
+      it->setData(0, AncestorsRole, above);
       it->setData(0, TypeRole, hiddenParts_.contains(pid) ? "hidden" : transparentParts_.contains(pid) ? "see-through" : "part");
       if (hiddenParts_.contains(pid)) it->setForeground(0, palette().color(QPalette::Disabled, QPalette::Text));
       it->setData(0, KindRole, "part");
@@ -402,7 +433,6 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
         for (const auto& q : doc["parts"])
           if (q.value("id", "") == p.value("in", "")) parent = QString::fromStdString(q.value("name", q.value("id", "")));
         tip += "\nin " + parent + " (placed in its coordinates, moves with it)";
-        it->setText(0, "↳ " + it->text(0));
       }
       if (p.contains("at")) tip += "\nat " + QString::fromStdString(p["at"].dump());
       if (p.contains("rotate")) tip += "\nrotate " + QString::fromStdString(p["rotate"].dump());
@@ -424,7 +454,7 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
     const json& f = features[fIndex];
     number = fIndex + 1;
     // Folder rows this feature needs that are not open yet.
-    const int base = hasParts ? 1 : 0;
+    const int base = hasParts ? 1 + curLevel : 0;
     QStringList segs = QString::fromStdString(f.value("folder", std::string())).split('/', Qt::SkipEmptyParts);
     for (QString& s : segs) s = s.trimmed();
     int same = 0;
