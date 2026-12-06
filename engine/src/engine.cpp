@@ -1,6 +1,9 @@
 #include "engine.h"
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <future>
 #include <cstdio>
 #include <set>
 
@@ -68,85 +71,149 @@ RebuildResult Engine::rebuild(const Document& doc) {
   RebuildResult res;
   res.parameters = resolveParameters(doc.parameters);
 
-  // Each part builds its own solid from its own features, with its own cache chain.
+  // Each part builds its own solid from its own features, with its own cache chain. Parts don't
+  // depend on each other, so with setParallel they build at the same time, one kernel each.
   const std::string firstPart = doc.parts.empty() ? "" : doc.parts[0].id;
   std::map<std::string, State> states;
   std::map<std::string, std::string> keys;
-  std::map<std::string, Step> next;
+  std::vector<std::string> partOrder;                // parts in the order they first appear
+  std::map<std::string, std::vector<size_t>> byPart;  // part -> its feature indices, in order
+  std::vector<bool> afterRollback(doc.features.size(), false);
   bool pastRollback = false;
-
-  for (const Feature& f : doc.features) {
+  for (size_t i = 0; i < doc.features.size(); ++i) {
+    const Feature& f = doc.features[i];
     const std::string partId = f.part.empty() ? firstPart : f.part;
-    State& st = states[partId];
-    std::string& key = keys[partId];
-    if (key.empty()) {
-      st.checkEach = checkEach_.count(partId) > 0;
-      key = hashKey("cadengine v1 part " + partId + (st.checkEach ? " check each step" : ""));
-    }
-    if (f.type == "fillet" || f.type == "chamfer" || f.type == "shell") res.before.emplace(f.id, st);
-    FeatureStatus fs;
-    fs.id = f.id;
-    fs.type = f.type;
-    fs.name = f.name;
-    fs.part = partId;
-    if (pastRollback || f.suppressed) {
-      fs.status = "skipped";
-      fs.message = pastRollback ? "after the rollback point" : "suppressed";
-      st.suppressed.insert(f.id);
-      key = hashKey(key + "\nskip " + f.id);
-      res.features.push_back(fs);
-      if (f.id == doc.rollback) pastRollback = true;
-      continue;
-    }
-
-    key = stepKey(key, f, res.parameters);
-    auto hit = cache_.find(key);
-    if (hit != cache_.end()) {
-      st = hit->second.state;
-      fs = hit->second.status;
-      fs.name = f.name;  // the name is not part of the key
-      fs.cached = true;
-      fs.part = partId;
-      fs.ms = 0;
-      ++res.reused;
-      next[key] = hit->second;
-    } else {
-      auto t1 = std::chrono::steady_clock::now();
-      State work = st;  // a failed feature must leave the previous body untouched
-      try {
-        for (const auto& ref : featureRefs(f.data)) {
-          if (st.failed.count(ref)) throw FeatureError("depends on " + ref + ", which failed", "fix " + ref + " first");
-          if (st.suppressed.count(ref)) {
-            throw FeatureError("depends on " + ref + ", which is suppressed", "unsuppress " + ref + " or remove this feature");
-          }
-        }
-        fs.warning = runFeature(kernel_, f, res.parameters, work);
-        fs.status = "ok";
-        st = std::move(work);
-      } catch (const FeatureError& e) {
-        fs.status = "error";
-        fs.message = e.what();
-        fs.suggestion = e.suggestion;
-        fs.fix = e.fix;
-      } catch (const KernelError& e) {
-        fs.status = "error";
-        fs.message = e.what();
-      } catch (const std::exception& e) {
-        fs.status = "error";
-        fs.message = std::string("unexpected error: ") + e.what();
-      }
-      if (fs.status == "error") st.failed.insert(f.id);
-      fs.ms = msSince(t1);
-      ++res.rebuilt;
-      next[key] = Step{st, fs};
-    }
-    res.features.push_back(fs);
-    if (f.type == "sketch") {
-      auto sketch = st.sketches.find(f.id);
-      if (sketch != st.sketches.end()) res.sketchFrames[f.id] = sketch->second->profile.frame;
-    }
+    if (!byPart.count(partId)) partOrder.push_back(partId);
+    byPart[partId].push_back(i);
+    afterRollback[i] = pastRollback;
     if (f.id == doc.rollback) pastRollback = true;
   }
+  for (const auto& id : partOrder) {  // every entry exists before any thread starts
+    states[id];
+    keys[id];
+  }
+  std::vector<FeatureStatus> statuses(doc.features.size());
+
+  struct PartOut {
+    std::map<std::string, Step> next;
+    std::map<std::string, State> before;
+    std::map<std::string, Frame> frames;
+    int rebuilt = 0, reused = 0;
+  };
+  std::map<std::string, PartOut> outs;
+  for (const auto& id : partOrder) outs[id];
+
+  auto buildPart = [&](const std::string& partId, Kernel& kernel) {
+    State& st = states.at(partId);
+    std::string& key = keys.at(partId);
+    PartOut& out = outs.at(partId);
+    st.checkEach = checkEach_.count(partId) > 0;
+    key = hashKey("cadengine v1 part " + partId + (st.checkEach ? " check each step" : ""));
+    for (size_t i : byPart.at(partId)) {
+      const Feature& f = doc.features[i];
+      if (f.type == "fillet" || f.type == "chamfer" || f.type == "shell") out.before.emplace(f.id, st);
+      FeatureStatus& fs = statuses[i];
+      fs.id = f.id;
+      fs.type = f.type;
+      fs.name = f.name;
+      fs.part = partId;
+      if (afterRollback[i] || f.suppressed) {
+        fs.status = "skipped";
+        fs.message = afterRollback[i] ? "after the rollback point" : "suppressed";
+        st.suppressed.insert(f.id);
+        key = hashKey(key + "\nskip " + f.id);
+        continue;
+      }
+      key = stepKey(key, f, res.parameters);
+      auto hit = cache_.find(key);  // read only while parts build
+      if (hit != cache_.end()) {
+        st = hit->second.state;
+        fs = hit->second.status;
+        fs.name = f.name;  // the name is not part of the key
+        fs.cached = true;
+        fs.part = partId;
+        fs.ms = 0;
+        ++out.reused;
+        out.next[key] = hit->second;
+      } else {
+        auto t1 = std::chrono::steady_clock::now();
+        State work = st;  // a failed feature must leave the previous body untouched
+        try {
+          for (const auto& ref : featureRefs(f.data)) {
+            if (st.failed.count(ref)) throw FeatureError("depends on " + ref + ", which failed", "fix " + ref + " first");
+            if (st.suppressed.count(ref)) {
+              throw FeatureError("depends on " + ref + ", which is suppressed", "unsuppress " + ref + " or remove this feature");
+            }
+          }
+          fs.warning = runFeature(kernel, f, res.parameters, work);
+          fs.status = "ok";
+          st = std::move(work);
+        } catch (const FeatureError& e) {
+          fs.status = "error";
+          fs.message = e.what();
+          fs.suggestion = e.suggestion;
+          fs.fix = e.fix;
+        } catch (const KernelError& e) {
+          fs.status = "error";
+          fs.message = e.what();
+        } catch (const std::exception& e) {
+          fs.status = "error";
+          fs.message = std::string("unexpected error: ") + e.what();
+        }
+        if (fs.status == "error") st.failed.insert(f.id);
+        fs.ms = msSince(t1);
+        ++out.rebuilt;
+        out.next[key] = Step{st, fs};
+      }
+      if (f.type == "sketch") {
+        auto sketch = st.sketches.find(f.id);
+        if (sketch != st.sketches.end()) out.frames[f.id] = sketch->second->profile.frame;
+      }
+    }
+  };
+
+  // Parts are handed out to the threads one at a time, biggest first (by feature count, a
+  // fair guess at the time it takes); the calling thread works too, on the engine's own kernel.
+  const int threads = std::min<int>(threads_, int(partOrder.size()));
+  if (threads <= 1 || !makeKernel_) {
+    for (const auto& id : partOrder) buildPart(id, kernel_);
+  } else {
+    std::vector<std::string> queue = partOrder;
+    std::stable_sort(queue.begin(), queue.end(),
+                     [&](const std::string& x, const std::string& y) { return byPart.at(x).size() > byPart.at(y).size(); });
+    while (int(pool_.size()) < threads - 1) pool_.push_back(makeKernel_());
+    std::atomic<size_t> nextPart{0};
+    auto worker = [&](Kernel& kernel) {
+      if (&kernel != &kernel_) kernel.prepareThread();
+      for (size_t i; (i = nextPart++) < queue.size();) buildPart(queue[i], kernel);
+    };
+    std::vector<std::future<void>> running;
+    for (int t = 0; t + 1 < threads; ++t) running.push_back(std::async(std::launch::async, worker, std::ref(*pool_[size_t(t)])));
+    std::exception_ptr failure;
+    try {
+      worker(kernel_);
+    } catch (...) {
+      failure = std::current_exception();
+    }
+    for (auto& r : running) {
+      try {
+        r.get();
+      } catch (...) {
+        if (!failure) failure = std::current_exception();
+      }
+    }
+    if (failure) std::rethrow_exception(failure);
+  }
+
+  std::map<std::string, Step> next;
+  for (auto& [id, out] : outs) {
+    next.insert(out.next.begin(), out.next.end());
+    res.before.insert(out.before.begin(), out.before.end());
+    res.sketchFrames.insert(out.frames.begin(), out.frames.end());
+    res.rebuilt += out.rebuilt;
+    res.reused += out.reused;
+  }
+  res.features = std::move(statuses);
 
   cache_ = std::move(next);  // keep only what the latest rebuild used
 

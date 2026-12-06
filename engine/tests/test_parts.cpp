@@ -127,3 +127,24 @@ TEST_CASE("parts: a part's key changes exactly when its placed shape does") {
   CHECK(afterEdit.parts[0].volume > afterMove.parts[0].volume);
   CHECK(afterEdit.parts[1].volume == doctest::Approx(afterMove.parts[1].volume));
 }
+
+TEST_CASE("parallel parts: the same result as one after the other") {
+  Engine serial(kernel());
+  auto a = serial.rebuild(parseDocument(kTwoParts));
+  auto other = makeOcctKernel();
+  Engine parallel(*other);
+  parallel.setParallel([] { return makeOcctKernel(); }, 4);
+  auto b = parallel.rebuild(parseDocument(kTwoParts));
+  REQUIRE(b.ok());
+  REQUIRE(a.features.size() == b.features.size());
+  for (size_t i = 0; i < a.features.size(); ++i) {
+    CHECK(a.features[i].id == b.features[i].id);  // statuses stay in document order
+    CHECK(a.features[i].status == b.features[i].status);
+  }
+  REQUIRE(b.parts.size() == 2);
+  for (size_t i = 0; i < 2; ++i) CHECK(a.parts[i].volume == doctest::Approx(b.parts[i].volume).epsilon(1e-9));
+  CHECK(a.faceOwner == b.faceOwner);
+  CHECK(b.rebuilt == int(b.features.size()));
+  auto c = parallel.rebuild(parseDocument(kTwoParts));
+  CHECK(c.reused == int(c.features.size()));
+}

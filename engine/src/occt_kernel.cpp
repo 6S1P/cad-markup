@@ -5,6 +5,7 @@
 #define OCC_CONVERT_SIGNALS
 #include "kernel.h"
 
+#include <mutex>
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -503,6 +504,15 @@ public:
 
   std::string name() const override { return "OpenCascade"; }
 
+  void prepareThread() override { OSD::SetThreadLocalSignal(OSD_SignalMode_Set, false); }
+
+  // Fillets, chamfers and shells are not safe to run on several threads at once in OCCT 7.9
+  // (parallel part builds gave different, failing fillets): one at a time.
+  static std::mutex& blendMutex() {
+    static std::mutex m;
+    return m;
+  }
+
   Shape region(const Profile& profile) override {
     return guarded("sketch region", [&] {
       const Frame& fr = profile.frame;
@@ -654,6 +664,7 @@ public:
   }
 
   OpResult fillet(const Shape& body, const std::vector<int>& edges, double radius) override {
+    std::lock_guard<std::mutex> lock(blendMutex());
     return guarded("fillet", [&] {
       const ShapeData& in = data(body);
       in.index();
@@ -666,6 +677,7 @@ public:
   }
 
   OpResult chamfer(const Shape& body, const std::vector<int>& edges, double distance) override {
+    std::lock_guard<std::mutex> lock(blendMutex());
     return guarded("chamfer", [&] {
       const ShapeData& in = data(body);
       in.index();
@@ -678,6 +690,7 @@ public:
   }
 
   OpResult shell(const Shape& body, const std::vector<int>& openFaces, double thickness) override {
+    std::lock_guard<std::mutex> lock(blendMutex());
     return guarded("shell", [&] {
       const ShapeData& in = data(body);
       in.index();
@@ -835,6 +848,7 @@ public:
   }
 
   void writeStep(const Shape& s, const std::string& path, const std::string& name) override {
+    std::lock_guard<std::mutex> lock(stepMutex());
     guarded("STEP export", [&] {
       Interface_Static::SetCVal("write.step.unit", "MM");
       Interface_Static::SetCVal("write.step.schema", "AP214IS");
@@ -1003,7 +1017,15 @@ private:
   }
 
 public:
+  // STEP reading and writing use OpenCascade's global settings and XCAF application: one at a
+  // time, also when several kernels build parts in parallel.
+  static std::mutex& stepMutex() {
+    static std::mutex m;
+    return m;
+  }
+
   Shape readStepFile(const std::string& path, std::vector<FaceLookPtr>* looks) {
+    std::lock_guard<std::mutex> lock(stepMutex());
     return guarded("STEP import", [&] {
       // Read as an XCAF document so the file's colors and names come along.
       Handle(XCAFApp_Application) app = XCAFApp_Application::GetApplication();

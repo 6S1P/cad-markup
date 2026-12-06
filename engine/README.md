@@ -330,6 +330,14 @@ exclusions visible instead of silently changing which edges are rounded.
    that made them; that is the face→feature map.
 5. Warnings: an `add` that leaves a separate body, a cut that removes nothing.
 
+### Parallel parts
+
+Parts don't depend on each other, so `Engine::setParallel(makeKernel, threads)` builds them at
+the same time, one kernel per thread (the CLI: `--threads n`, default up to 4; the app uses up
+to 4). Results are the same as one after the other. OpenCascade's fillets, chamfers and shells
+and its STEP reader/writer are not safe on several threads at once, so those run one at a time.
+Dive computer case, warm STEP cache: 10.2 s → 7.3 s.
+
 ## Code map
 
 | file | what |
