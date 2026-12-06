@@ -57,3 +57,4 @@ App tests: windows are invisible in `--shot` runs (PR #65); never run them on sc
 - M4 reference geometry -> m4-refgeometry (base m3-features): plane and axis features, shown in the view, usable as sketch / mirror planes and pattern axes. Not yet: Hole Wizard counterbore, edit dimensions in the 3D view, rollback bar drag.
 - M4 Hole Wizard counterbore -> m4-counterbore (base m4-refgeometry).
 - M4 rollback bar drag -> m4-rollback-bar (base m4-counterbore).
+- M3 yellow preview -> m3-preview (base m4-rollback-bar).

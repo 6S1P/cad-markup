@@ -634,10 +634,12 @@ int main(int argc, char** argv) {
     check(open["statuses"].toObject()["extrude1"].toString() == "ok", "command extrude: the new extrude builds");
     check(open["cornerVisible"].toBool() && !open["treeVisible"].toBool(),
           "command extrude: options replace the tree, OK / Cancel over the view");
+    check(open["previewFaces"].toInt() > 0, "command extrude: the feature being edited is drawn yellow");
     QJsonObject kept = commandRun("extrude-ok", folders, "select=lid_sketch;extrude;set=depth:4;accept");
     check(kept["editing"].toString().isEmpty() && hasFeature(kept, "Boss-Extrude1") && kept["treeVisible"].toBool() &&
               !kept["cornerVisible"].toBool(),
           "command extrude: OK keeps the feature and brings the tree back");
+    check(kept["previewFaces"].toInt() == 0, "command extrude: after OK the yellow preview is gone");
     QJsonObject dropped = commandRun("extrude-cancel", folders, "select=lid_sketch;extrude-cut;cancel");
     check(dropped["editing"].toString().isEmpty() && !hasFeature(dropped, "Cut-Extrude1"),
           "command extruded cut: Cancel removes the new feature");

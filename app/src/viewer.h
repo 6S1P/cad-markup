@@ -63,7 +63,10 @@ public:
   void setPicks(const QList<Pick>& picks) { picks_ = picks; }
   // Reference geometry shown with the model: planes as see-through squares, axes as lines.
   void setRefGeometry(const std::vector<cad::Frame>& planes, const std::vector<std::pair<cad::Vec3, cad::Vec3>>& axes);
-  int refGeometryCount() const { return int(refObjs_.size()); }  // scripted selection (test runs)
+  int refGeometryCount() const { return int(refObjs_.size()); }
+  // While a feature is edited its faces are drawn yellow, as SolidWorks previews a feature.
+  void setPreviewFeature(const QString& id);
+  int previewFaceCount() const { return previewFaces_; }  // scripted selection (test runs)
   // The whole body (an assembly part, "" for a single-part model) as the selection.
   void selectBody(const QString& partId, const QStringList& featureIds);
   // Highlight every face owned by these features (tree selection, AI change cards).
@@ -208,6 +211,9 @@ private:
   QString tool_ = "select";
   std::vector<Handle(AIS_InteractiveObject)> markObjs_;
   std::vector<Handle(AIS_InteractiveObject)> refObjs_;  // reference planes and axes
+  QString previewId_;
+  int previewFaces_ = 0;
+  void applyPreview();
   Mark draft_;           // the mark being drawn (empty type = none)
   bool drafting_ = false;
   QPointF pressPos_;

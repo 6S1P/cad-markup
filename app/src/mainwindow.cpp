@@ -1446,6 +1446,7 @@ void MainWindow::showEditTarget(const json& feature, bool sketch, int pick) {
     sketchEditor_->clear();
     viewer_->endSketch();
   }
+  viewer_->setPreviewFeature(sketch ? QString() : editId_);
   editPanel_->showFeature(feature, model_->doc(), model_->last());
   editPanel_->setStatus(model_->last() ? model_->last()->status(editId_.toStdString()) : nullptr);
   propertyStack_->setCurrentWidget(editPanel_);
@@ -1581,6 +1582,7 @@ void MainWindow::finishEditUi() {
   editSelectionBusy_ = false;
   sketchEditor_->clear();
   viewer_->endSketch();
+  viewer_->setPreviewFeature({});
   viewer_->setPickMode({});
   edgesAct_->setChecked(editEdgesBefore_);
   propertyStack_->setCurrentWidget(props_);
@@ -2397,6 +2399,7 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       report["lastCommand"] = lastCommand_.toStdString();
       report["refGeometry"] = viewer_->refGeometryCount();
       report["rollback"] = model_->doc().value("rollback", json());
+      report["previewFaces"] = viewer_->previewFaceCount();
       report["sketchEntities"] = sketchEditor_->isVisible() ? sketchEditor_->entities() : json::array();
       report["sketchStatus"] = sketchEditor_->definitionStatus().toStdString();
       json docFeatures = json::array();
@@ -2519,6 +2522,8 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       }
       QFile rf(screenPath + "-report.json");
       if (rf.open(QIODevice::WriteOnly)) rf.write(QByteArray::fromStdString(report.dump(2)));
+      rf.close();
+      if (!editId_.isEmpty()) cancelEdit();  // else closing would cancel it and mark the model unsaved again
       model_->markSaved();  // a screenshot run never asks to save
       close();
     });

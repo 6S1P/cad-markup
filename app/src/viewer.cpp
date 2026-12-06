@@ -53,6 +53,7 @@ const Quantity_Color kHighlight(0.85, 0.47, 0.29, Quantity_TOC_sRGB);  // the ap
 const Quantity_Color kAdded(0.30, 0.69, 0.45, Quantity_TOC_sRGB);
 const Quantity_Color kModified(0.25, 0.52, 0.95, Quantity_TOC_sRGB);
 const Quantity_Color kRemoved(0.88, 0.25, 0.22, Quantity_TOC_sRGB);
+const Quantity_Color kPreview(0.98, 0.82, 0.25, Quantity_TOC_sRGB);  // the feature being edited
 
 // Faces of hidden parts can't be hovered, clicked or picked (they are only not drawn, so
 // without this they would still catch the mouse). An edge counts as hidden when all its
@@ -593,8 +594,42 @@ void Viewer::showResult(BuildPtr result) {
                            .arg(faces).arg(partShapes_.size()).arg(keptPartsLast_).arg(timing.elapsed());
 }
 
+void Viewer::setPreviewFeature(const QString& id) {
+  if (previewId_ == id) return;
+  const bool had = !previewId_.isEmpty();
+  previewId_ = id;
+  if (had) restyle();  // back to the normal colors (and the new preview, if any)
+  else applyPreview();
+}
+
+void Viewer::applyPreview() {
+  previewFaces_ = 0;
+  if (previewId_.isEmpty() || ctx_.IsNull() || !hasBodyPresentation() || !result_) return;
+  QList<Handle(AIS_ColoredShape)> changed;
+  const std::string id = previewId_.toStdString();
+  for (size_t i = 0; i < result_->faceOwner.size(); ++i) {
+    if (result_->faceOwner[i] != id) continue;
+    const QString part = partMap_.value(previewId_);
+    if (lightMeshes_.contains(part)) continue;
+    Handle(AIS_ColoredShape) shape = partPresentation(part);
+    if (shape.IsNull()) continue;
+    shape->SetCustomColor(faceMap_(int(i) + 1), kPreview);
+    ++previewFaces_;
+    if (!changed.contains(shape)) changed.push_back(shape);
+  }
+  for (const auto& shape : changed) ctx_->Redisplay(shape, false);
+  if (!changed.isEmpty()) {
+    view_->Invalidate();
+    update();
+  }
+}
+
 void Viewer::restyle() {
   if (!hasBodyPresentation()) return;
+  struct AfterRestyle {
+    Viewer* v;
+    ~AfterRestyle() { v->applyPreview(); }
+  } after{this};
   keptPartsLast_ = reusedParts_.size();
   keptPartsTotal_ += reusedParts_.size();
   for (auto it = partShapes_.cbegin(); it != partShapes_.cend(); ++it) {
