@@ -371,7 +371,7 @@ std::string sketch(Kernel& k, const Feature& f, const Params& p, State& st) {
   sk->profile.frame = resolvePlane(k, need(f.data, "plane", "sketch"), f.data, p, st);
   json ents = need(f.data, "entities", "sketch");
   if (!ents.is_array() || ents.empty()) throw FeatureError("sketch \"entities\" must be a non-empty array");
-  applySketchRelations(ents, f.data.value("relations", json()), p);
+  const std::string warning = applySketchRelations(ents, f.data.value("relations", json()), p);
   for (size_t i = 0; i < ents.size(); ++i) {
     const json& e = ents[i];
     std::string type = str(e, "type", "");
@@ -386,7 +386,7 @@ std::string sketch(Kernel& k, const Feature& f, const Params& p, State& st) {
   }
   sk->region = k.region(sk->profile);
   st.sketches[f.id] = sk;
-  return "";
+  return warning;
 }
 
 std::string extrude(Kernel& k, const Feature& f, const Params& p, State& st) {

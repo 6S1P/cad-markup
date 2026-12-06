@@ -3,6 +3,7 @@
 #include <Eigen/Dense>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <functional>
 #include <optional>
@@ -25,6 +26,9 @@ Point unit(Point a) {
   return n > 1e-9 ? a * (1 / n) : Point{};
 }
 Point normal(Point a) { return {-a.y, a.x}; }
+// The angle from direction a to direction b, in (-pi, pi].
+double angleBetween(Point a, Point b) { return std::atan2(cross(a, b), dot(a, b)); }
+double wrapAngle(double angle) { return std::remainder(angle, 2 * M_PI); }
 
 struct PathSegment {
   int start = -1, through = -1, end = -1;
@@ -51,6 +55,12 @@ struct Variable {
   enum class Kind { X, Y, Width, Height, Radius } kind = Kind::X;
   int entity = -1, point = -1;
   double value = 0;
+  // Where it is in the entity's JSON, to write a solved value back: the field ("a",
+  // "points.2", "segments.0.arc.to", "width", "d"), the point component (0 = x, 1 = y, -1 =
+  // a size) and the factor from the stored number to the value (0.5 for a diameter).
+  std::string field;
+  int component = -1;
+  double scale = 1;
 };
 
 // A plain number is a dimension: it was typed on purpose (by the user or Claude), so it stays
@@ -75,7 +85,9 @@ struct Relation {
   std::string type;
   Ref a, b, guide;
   int touchA = 0, touchB = 0;
-  double directionScale = 1;
+  // parallel / perpendicular / collinear: the angle from a to b to aim for (the nearest one
+  // allowed, from the sketch as drawn), so the solver turns b the short way.
+  double targetAngle = 0;
 };
 
 struct ConstraintGroup {
@@ -100,8 +112,8 @@ struct Model {
     const int index = int(geometry[size_t(entity)].points.size());
     geometry[size_t(entity)].points.push_back(p);
     if (isFree(source, field)) {
-      if (value[0].is_number()) variables.push_back({Variable::Kind::X, entity, index, p.x});
-      if (value[1].is_number()) variables.push_back({Variable::Kind::Y, entity, index, p.y});
+      if (value[0].is_number()) variables.push_back({Variable::Kind::X, entity, index, p.x, field, 0, 1});
+      if (value[1].is_number()) variables.push_back({Variable::Kind::Y, entity, index, p.y, field, 1, 1});
     }
     return index;
   }
@@ -115,7 +127,7 @@ struct Model {
   double addSize(int entity, const json& source, const std::string& field, Variable::Kind kind, double scale, const Params& params) {
     const json& value = source.at(field);
     const double size = number(value, params) * scale;
-    if (value.is_number() && isFree(source, field)) variables.push_back({kind, entity, -1, size});
+    if (value.is_number() && isFree(source, field)) variables.push_back({kind, entity, -1, size, field, -1, scale});
     return size;
   }
 
@@ -245,8 +257,12 @@ std::vector<Relation> prepareRelations(const json& source, const json& entities,
     relation.b = ref(item.at("b"), entities);
     if (relation.type == "symmetric") relation.guide = ref(item.at("guide"), entities);
     const auto a = line(geometry, relation.a), b = line(geometry, relation.b);
-    if (a && b && (relation.type == "parallel" || relation.type == "perpendicular" || relation.type == "collinear"))
-      relation.directionScale = std::max(1e-9, length(a->b - a->a) * length(b->b - b->a));
+    if (a && b && (relation.type == "parallel" || relation.type == "perpendicular" || relation.type == "collinear")) {
+      const double angle = angleBetween(a->b - a->a, b->b - b->a);
+      const double offset = relation.type == "perpendicular" ? M_PI / 2 : 0;
+      const double k = (angle - offset) / M_PI;  // a tie (exactly between) keeps b's direction
+      relation.targetAngle = offset + M_PI * (k > 0 ? std::ceil(k - 0.5) : std::floor(k + 0.5));
+    }
     if ((relation.type == "touch" || relation.type == "tangent")) {
       if (a && b) {
         double best = 1e300;
@@ -280,14 +296,14 @@ std::vector<double> relationRows(const Relation& relation, const Geometry& geome
   const std::string& type = relation.type;
   if (type == "parallel" || type == "perpendicular") {
     if (!a || !b) throw FeatureError(type + " needs two lines");
-    const Point da = a->b - a->a, db = b->b - b->a;
-    rows.push_back((type == "parallel" ? cross(da, db) : dot(da, db)) / relation.directionScale);
+    // An angle (not a cross product): turning a line always changes it, shrinking never does.
+    rows.push_back(wrapAngle(angleBetween(a->b - a->a, b->b - b->a) - relation.targetAngle));
     return rows;
   }
   if (type == "collinear") {
     if (!a || !b) throw FeatureError("collinear needs two lines");
     const Point direction = unit(a->b - a->a);
-    append(rows, {cross(a->b - a->a, b->b - b->a) / relation.directionScale, cross(direction, b->a - a->a)});
+    append(rows, {wrapAngle(angleBetween(a->b - a->a, b->b - b->a) - relation.targetAngle), cross(direction, b->a - a->a)});
     return rows;
   }
   if (type == "equal") {
@@ -358,7 +374,8 @@ std::vector<double> relationRows(const Relation& relation, const Geometry& geome
   throw FeatureError("unknown sketch relation \"" + type + "\"");
 }
 
-Eigen::VectorXd residuals(const Eigen::VectorXd& values, const Model& model, std::vector<ConstraintGroup>* groups = nullptr) {
+// The geometry with the variables set to `values`.
+Geometry withValues(const Eigen::VectorXd& values, const Model& model) {
   Geometry geometry = model.geometry;
   for (size_t i = 0; i < model.variables.size(); ++i) {
     const Variable& variable = model.variables[i];
@@ -372,6 +389,11 @@ Eigen::VectorXd residuals(const Eigen::VectorXd& values, const Model& model, std
       case Variable::Kind::Radius: entity.radius = value; break;
     }
   }
+  return geometry;
+}
+
+Eigen::VectorXd residuals(const Eigen::VectorXd& values, const Model& model, std::vector<ConstraintGroup>* groups = nullptr) {
+  const Geometry geometry = withValues(values, model);
   std::vector<double> rows;
   for (const Relation& relation : model.relations) {
     const int first = int(rows.size());
@@ -468,6 +490,194 @@ SketchDefinition analyzeSketchDefinition(const json& entities, const json& relat
       definition.segments.assign(4, definition.underdefined);
     }
   }
+  return out;
+}
+
+namespace {
+
+// Numerical Jacobian of f at x (central differences).
+template <class F>
+Eigen::MatrixXd jacobianOf(const F& f, const Eigen::VectorXd& x, Eigen::Index rows) {
+  Eigen::MatrixXd j(rows, x.size());
+  for (Eigen::Index c = 0; c < x.size(); ++c) {
+    const double step = 1e-6 * std::max(1.0, std::abs(x[c]));
+    Eigen::VectorXd plus = x, minus = x;
+    plus[c] += step;
+    minus[c] -= step;
+    j.col(c) = (f(plus) - f(minus)) / (2 * step);
+  }
+  return j;
+}
+
+// Gauss-Newton with a halving line search: least-squares steps (minimum norm where the rows
+// leave freedom). Returns the best x found.
+template <class F>
+Eigen::VectorXd gaussNewton(const F& f, Eigen::VectorXd x, int iterations, double tolerance) {
+  Eigen::VectorXd fx = f(x);
+  for (int it = 0; it < iterations && fx.norm() > tolerance; ++it) {
+    const Eigen::MatrixXd j = jacobianOf(f, x, fx.size());
+    const Eigen::VectorXd dx = j.jacobiSvd(Eigen::ComputeThinU | Eigen::ComputeThinV).solve(-fx);
+    double t = 1;
+    bool better = false;
+    while (t > 1e-6) {
+      const Eigen::VectorXd next = x + t * dx;
+      const Eigen::VectorXd fn = f(next);
+      if (fn.norm() < fx.norm()) {
+        x = next;
+        fx = fn;
+        better = true;
+        break;
+      }
+      t /= 2;
+    }
+    if (!better || t * dx.norm() < 1e-13) break;
+  }
+  return x;
+}
+
+// The JSON value a variable lives in ("points.2" -> entity["points"][2]).
+json& locate(json& entity, const std::string& field) {
+  json* at = &entity;
+  size_t start = 0;
+  while (start <= field.size()) {
+    const size_t dot = field.find('.', start);
+    const std::string part = field.substr(start, dot == std::string::npos ? std::string::npos : dot - start);
+    if (!part.empty() && std::isdigit(static_cast<unsigned char>(part[0]))) at = &(*at)[size_t(std::stoul(part))];
+    else at = &(*at)[part];
+    if (dot == std::string::npos) break;
+    start = dot + 1;
+  }
+  return *at;
+}
+
+double tidy(double v) {
+  const double r = std::round(v * 1e9) / 1e9;  // 4.999999999999 -> 5
+  return r == 0 ? 0.0 : r;
+}
+
+}  // namespace
+
+SketchSolve solveSketch(json& entities, const json& relations, const Params& params, const SketchDrag* drag) {
+  Model model;
+  model.load(entities, params);
+  model.relations = prepareRelations(relations, entities, model.geometry);
+  SketchSolve out;
+  const int n = int(model.variables.size());
+  Eigen::VectorXd x0(n);
+  for (int i = 0; i < n; ++i) x0[i] = model.variables[size_t(i)].value;
+
+  // The dragged point's variables (a point with no free coordinate does not move).
+  int dragX = -1, dragY = -1;
+  if (drag) {
+    for (int i = 0; i < n; ++i) {
+      const Variable& v = model.variables[size_t(i)];
+      if (v.entity != drag->entity || v.field != drag->field) continue;
+      if (v.component == 0) dragX = i;
+      if (v.component == 1) dragY = i;
+    }
+    if (dragX < 0 && dragY < 0) {
+      out.message = "this point is fixed by its numbers; change its dimension instead";
+      return out;
+    }
+  }
+  if (model.relations.empty() && !drag) return out;
+
+  // Free straight edges keep their length where they can: without this, the closest solution
+  // can shrink a line to a point to make it parallel.
+  struct Edge {
+    int entity, a, b;
+    double length;
+  };
+  std::vector<Edge> edges;
+  std::vector<std::vector<bool>> moves(model.geometry.size());
+  for (size_t e = 0; e < model.geometry.size(); ++e) moves[e].assign(model.geometry[e].points.size(), false);
+  for (const Variable& v : model.variables)
+    if (v.point >= 0) moves[size_t(v.entity)][size_t(v.point)] = true;
+  for (int e = 0; e < int(model.geometry.size()); ++e) {
+    const Entity& entity = model.geometry[size_t(e)];
+    auto add = [&](int a, int b) {
+      if (moves[size_t(e)][size_t(a)] || moves[size_t(e)][size_t(b)])
+        edges.push_back({e, a, b, length(entity.points[size_t(b)] - entity.points[size_t(a)])});
+    };
+    if (entity.type == "line") add(0, 1);
+    else if (entity.type == "polygon")
+      for (int k = 0; k < int(entity.points.size()); ++k) add(k, (k + 1) % int(entity.points.size()));
+    else if (entity.type == "path")
+      for (const PathSegment& s : entity.segments)
+        if (!s.arc) add(s.start, s.end);
+  }
+
+  // 1. Relations (strong), the drag (medium), lengths and staying put (weak).
+  auto weighted = [&](const Eigen::VectorXd& x) {
+    const Eigen::VectorXd r = residuals(x, model);
+    const Geometry g = withValues(x, model);
+    Eigen::VectorXd f(r.size() + Eigen::Index(edges.size()) + n + 2);
+    f.head(r.size()) = 100 * r;
+    Eigen::Index row = r.size();
+    for (const Edge& edge : edges) {
+      const Entity& entity = g[size_t(edge.entity)];
+      f[row++] = length(entity.points[size_t(edge.b)] - entity.points[size_t(edge.a)]) - edge.length;
+    }
+    for (int i = 0; i < n; ++i) f[row++] = (i == dragX || i == dragY) ? 0 : 0.1 * (x[i] - x0[i]);
+    f[row++] = dragX >= 0 ? 10 * (x[dragX] - drag->x) : 0;
+    f[row++] = dragY >= 0 ? 10 * (x[dragY] - drag->y) : 0;
+    return f;
+  };
+  Eigen::VectorXd x = n > 0 ? gaussNewton(weighted, x0, 100, 1e-12) : x0;
+  // 2. The relations and the drag exactly where they can both hold, moving as little as
+  //    possible from there; 3. then the relations alone, exactly.
+  //    Without a drag, free lengths are kept exactly where the relations allow.
+  if (n > 0) {
+    auto second = [&](const Eigen::VectorXd& v) {
+      const Eigen::VectorXd r = residuals(v, model);
+      const Geometry g = withValues(v, model);
+      const Eigen::Index extra = drag ? 2 : Eigen::Index(edges.size());
+      Eigen::VectorXd f(r.size() + extra);
+      f.head(r.size()) = 1e6 * r;
+      if (drag) {
+        f[r.size()] = dragX >= 0 ? v[dragX] - drag->x : 0;
+        f[r.size() + 1] = dragY >= 0 ? v[dragY] - drag->y : 0;
+      } else {
+        for (size_t k = 0; k < edges.size(); ++k) {
+          const Entity& entity = g[size_t(edges[k].entity)];
+          f[r.size() + Eigen::Index(k)] = length(entity.points[size_t(edges[k].b)] - entity.points[size_t(edges[k].a)]) - edges[k].length;
+        }
+      }
+      return f;
+    };
+    x = gaussNewton(second, x, 50, 1e-11);
+  }
+  auto exact = [&](const Eigen::VectorXd& v) { return residuals(v, model); };
+  if (n > 0 && model.relations.size()) x = gaussNewton(exact, x, 50, 1e-11);
+
+  std::vector<ConstraintGroup> groups;
+  const Eigen::VectorXd r = residuals(x, model, &groups);
+  for (const ConstraintGroup& group : groups) {
+    bool broken = false;
+    for (int i = 0; i < group.count; ++i) broken = broken || std::abs(r[group.first + i]) > 1e-6;
+    if (!broken) continue;
+    const Relation& relation = model.relations[size_t(&group - groups.data())];
+    auto name = [&](int e) {
+      const std::string id = entities[size_t(e)].value("id", "");
+      return id.empty() ? "entity " + std::to_string(e + 1) : id;
+    };
+    out.message += (out.message.empty() ? "" : ", ") + relation.type + " (" + name(relation.a.entity) + ", " +
+                   name(relation.b.entity) + ")";
+  }
+  if (!out.message.empty()) {
+    out.message = "these sketch relations do not hold and the numbers they would move are dimensions: " + out.message +
+                  ". Mark values free, change a dimension, or remove a relation.";
+    out.solved = false;
+    return out;  // nothing moves: the numbers as written
+  }
+  for (int i = 0; i < n; ++i) {
+    const Variable& v = model.variables[size_t(i)];
+    json& value = locate(entities[size_t(v.entity)], v.field);
+    if (v.component >= 0) value[size_t(v.component)] = tidy(x[i]);
+    else value = tidy(x[i] / v.scale);
+  }
+  out.solved = true;
+  out.moved = n > 0;
   return out;
 }
 
