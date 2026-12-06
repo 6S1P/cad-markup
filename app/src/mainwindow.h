@@ -105,6 +105,13 @@ private:
   void showShortcutBox();
   void showViewMenu();
   void placeCorner();
+  // Section View panel over the view: reference plane / face, offset, rotation, flip.
+  void applySection();
+  QFrame* sectionPanel_ = nullptr;
+  class QComboBox* secRef_ = nullptr;
+  class QDoubleSpinBox *secOffset_ = nullptr, *secRotX_ = nullptr, *secRotY_ = nullptr;
+  class QCheckBox* secFlip_ = nullptr;
+  int secFace_ = -1;
   void showLint();
   void runFlexTest();
   QWidget* buildLeftPanel();

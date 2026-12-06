@@ -484,6 +484,57 @@ std::optional<json> extend(const json& entities, int index, QPointF at, const Ev
   return fromChain(c, e);
 }
 
+std::optional<json> tangentArc(QPointF p0, QPointF t, QPointF p1) {
+  const QPointF nrm(-t.y(), t.x()), d = p1 - p0;
+  const double side = dot(d, nrm);
+  if (std::abs(side) < 1e-9 * std::max(1.0, length(d))) return std::nullopt;
+  const double s = dot(d, d) / (2 * side);
+  const QPointF c = p0 + nrm * s;
+  const double a0 = std::atan2((p0 - c).y(), (p0 - c).x()), a1 = std::atan2((p1 - c).y(), (p1 - c).x());
+  const QPointF r0 = p0 - c;
+  const bool ccw = r0.x() * t.y() - r0.y() * t.x() > 0;  // which way the tangent turns about the center
+  double sweep = a1 - a0;
+  if (ccw) { while (sweep <= 0) sweep += 2 * M_PI; } else { while (sweep >= 0) sweep -= 2 * M_PI; }
+  const double r = std::abs(s), am = a0 + sweep / 2;
+  const QPointF mid = c + QPointF(std::cos(am), std::sin(am)) * r;
+  return json{{"type", "path"}, {"open", true}, {"start", {p0.x(), p0.y()}},
+              {"segments", json::array({{{"arc", {{"through", {mid.x(), mid.y()}}, {"to", {p1.x(), p1.y()}}}}}})}};
+}
+
+std::optional<json> chamfer(const json& e, const std::string& field, double d, const Eval& eval, QString* why) {
+  if (d <= 0) { if (why) *why = "The chamfer distance must be > 0"; return std::nullopt; }
+  std::optional<Chain> chain;
+  try {
+    chain = chainOf(e, eval);
+  } catch (const std::exception&) {
+  }
+  if (!chain) { if (why) *why = "Sketch Chamfer cuts a corner of a polygon or contour"; return std::nullopt; }
+  Chain c = *chain;
+  const int node = nodeOf(e, c, field);
+  const int count = int(c.nodes.size());
+  if (node < 0 || (!c.closed && (node == 0 || node == count - 1))) {
+    if (why) *why = "Pick a corner between two segments";
+    return std::nullopt;
+  }
+  const int prev = (node - 1 + count) % count, next = (node + 1) % count;
+  if (c.nodes[size_t(node)].arc || c.nodes[size_t(next)].arc) { if (why) *why = "Both sides of the corner must be straight"; return std::nullopt; }
+  const QPointF V = c.nodes[size_t(node)].p, P = c.nodes[size_t(prev)].p, N = c.nodes[size_t(next)].p;
+  if (d > length(P - V) + 1e-9 || d > length(N - V) + 1e-9) {
+    if (why) *why = QString("Distance too big for this corner (largest %1 mm)").arg(std::min(length(P - V), length(N - V)), 0, 'g', 4);
+    return std::nullopt;
+  }
+  std::vector<Node> nodes;
+  for (int i = 0; i < count; ++i) {
+    if (i != node) { nodes.push_back(c.nodes[size_t(i)]); continue; }
+    nodes.push_back({V + unit(P - V) * d, false, {}});
+    nodes.push_back({V + unit(N - V) * d, false, {}});
+  }
+  c.nodes = nodes;
+  json like = e;
+  if (e.value("type", "") == "polygon") like["type"] = "path";
+  return fromChain(c, like);
+}
+
 std::optional<json> fillet(const json& e, const std::string& field, double r, const Eval& eval, QString* why) {
   if (r <= 0) { if (why) *why = "The fillet radius must be > 0"; return std::nullopt; }
   std::optional<Chain> chain;

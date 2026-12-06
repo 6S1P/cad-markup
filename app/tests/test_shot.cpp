@@ -652,6 +652,57 @@ int main(int argc, char** argv) {
     auto partOfNew = [](const QJsonObject& rep) { const QJsonArray a = rep["docFeatures"].toArray(); return a.isEmpty() ? QString() : a.last().toObject()["part"].toString(); };
     check(partOfNew(commandRun("part-row", folders, "partclick=box;chamfer")) == "box", "assembly: a chamfer with the Box part row selected goes in Box (not the last part)");
     check(partOfNew(commandRun("part-face", folders, "pick=face:0;shell")) == "box", "assembly: a shell on a picked Box face goes in Box");
+    QJsonObject typed = commandRun("enter-once", examples.filePath("bracket.cad.json"), "fillet;pick=edge:0;type=r:2;enter");
+    check(typed["editing"].toString() == "fillet1", "Enter in a box finishes the value, the feature stays open");
+    QJsonObject twice = commandRun("enter-twice", examples.filePath("bracket.cad.json"), "fillet;pick=edge:0;type=r:2;enter;enter");
+    check(twice["editing"].toString().isEmpty() && std::abs(twice["volume"].toDouble() - typed["volume"].toDouble()) < 1e-6,
+          "a second Enter is OK, with the typed radius");
+    QJsonObject lidFillet = commandRun("lid-fillet", folders, "partclick=lid;fillet;pick=edge:3");
+    check(lidFillet["previewOverlay"].toInt() > 0, "assembly: the fillet preview on the lifted lid is drawn (on the lid as built)");
+    {  // Measure: face-aware, as in SolidWorks
+      const QJsonArray m = commandRun("measure-faces", examples.filePath("bracket.cad.json"),
+                                      "measure=0,-12,5/0,17.5,40;measure=0,-12,5/0,15,25;measure=-20,-6.4,4/20,-6.4,4")["measures"].toArray();
+      check(m.size() == 3 && m[0].toObject()["kind"].toString() == "normal" && std::abs(m[0].toObject()["length"].toDouble() - 35) < 1e-6,
+            "measure: two parallel faces give the perpendicular distance (35 mm)");
+      check(m.size() == 3 && m[1].toObject()["kind"].toString() == "angle" && std::abs(m[1].toObject()["angle"].toDouble() - 90) < 1e-6,
+            "measure: two faces at an angle give the angle (90°)");
+      check(m.size() == 3 && m[2].toObject()["kind"].toString() == "center" && std::abs(m[2].toObject()["length"].toDouble() - 40) < 1e-6,
+            "measure: two holes give the center distance (40 mm)");
+    }
+    {  // Section View: reference, offset, rotation, a picked face
+      const QJsonArray a = commandRun("section-top", examples.filePath("bracket.cad.json"), "section=top:2:30:0")["section"].toArray();
+      check(a.size() == 6 && std::abs(a[4].toDouble() + 0.5) < 1e-6 && std::abs(a[5].toDouble() - std::sqrt(3.0) / 2) < 1e-6,
+            "section: Top turned 30° about X");
+      const QJsonArray f = commandRun("section-face", examples.filePath("bracket.cad.json"), "pick=face:0;section=face:1:0:0")["section"].toArray();
+      check(f.size() == 6 && std::abs(f[5].toDouble() + 1) < 1e-6 && std::abs(f[2].toDouble() - 4) < 1e-6,
+            "section: on a picked face, 1 mm into the part");
+    }
+    {  // Automatic sketch relations while drawing
+      const QJsonArray r = commandRun("auto-relations", examples.filePath("bracket.cad.json"),
+                                      "sketch=XY;tool=line;at=40,0;at=60,0;at=60,10;endchain;tool=line;at=60,10;at=45,25;endchain")["sketchRelationTypes"].toArray();
+      check(r == QJsonArray({"horizontal", "vertical", "coincident"}), "sketch: lines drawn level / plumb / on an end get Horizontal, Vertical, Coincident");
+    }
+    {  // Sketch tools: Convert Entities, Tangent Arc, Sketch Chamfer
+      const QString bracket = examples.filePath("bracket.cad.json");
+      const QJsonArray c = commandRun("convert", bracket, "sketch=XY;tool=convert;at=30,0")["sketchEntities"].toArray();
+      check(c.size() == 1 && c[0].toObject()["converted"].toBool(), "sketch: Convert Entities copies a model edge into the sketch");
+      const QJsonArray t = commandRun("tangent-arc", bracket, "sketch=XY;tool=line;at=0,0;at=10,0;endchain;tool=tangent-arc;at=10,0;at=20,10")["sketchEntities"].toArray();
+      const QJsonArray through = t.size() == 2 ? t[1].toObject()["segments"].toArray()[0].toObject()["arc"].toObject()["through"].toArray() : QJsonArray();
+      check(through.size() == 2 && std::abs(through[0].toDouble() - (10 + 10 * std::sqrt(0.5))) < 1e-6 && std::abs(through[1].toDouble() - (10 - 10 * std::sqrt(0.5))) < 1e-6,
+            "sketch: Tangent Arc leaves the line's end along the line");
+      const QJsonArray ch = commandRun("sketch-chamfer", bracket, "sketch=XY;tool=line;at=0,0;at=10,0;at=10,10;endchain;chamfer=0:segments.0:2")["sketchEntities"].toArray();
+      const QJsonArray seg = ch.size() == 1 ? ch[0].toObject()["segments"].toArray() : QJsonArray();
+      check(seg.size() == 3 && seg[0].toObject()["line"].toArray() == QJsonArray({8, 0}) && seg[1].toObject()["line"].toArray() == QJsonArray({10, 2}),
+            "sketch: Sketch Chamfer cuts the corner 2 mm each way (old relations dropped)");
+      const double plain = commandRun("extrude-plain", bracket, "select=base_sketch;extrude;accept")["volume"].toDouble();
+      const double drafted = commandRun("extrude-draft", bracket, "select=base_sketch;extrude;set=draft:3;accept")["volume"].toDouble();
+      check(drafted > 0 && drafted < plain, "extrude: a draft angle makes the boss smaller");
+      const QString sl = QDir(examples.filePath("../../app/tests")).absoluteFilePath("sweep_loft.cad.json");
+      QJsonObject sw = commandRun("sweep", sl, "select=profile,path;sweep;accept");
+      check(hasFeature(sw, "Sweep1") && std::abs(sw["volume"].toDouble() - 436.05) < 1, "command sweep: a circle along a line and an arc");
+      QJsonObject lf = commandRun("loft", sl, "select=base,top;loft;accept");
+      check(hasFeature(lf, "Loft1") && std::abs(lf["volume"].toDouble() - 840) < 1e-3, "command loft: a 12 mm square up to a 6 mm square (840 mm³)");
+    }
     QJsonObject dropped = commandRun("extrude-cancel", folders, "select=lid_sketch;extrude-cut;cancel");
     check(dropped["editing"].toString().isEmpty() && !hasFeature(dropped, "Cut-Extrude1"),
           "command extruded cut: Cancel removes the new feature");

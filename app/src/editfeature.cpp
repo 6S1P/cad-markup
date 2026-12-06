@@ -1,6 +1,8 @@
 #include "editfeature.h"
 
+#include <QComboBox>
 #include <QHBoxLayout>
+#include <QLineEdit>
 #include <QScrollArea>
 #include <QShortcut>
 #include <QVBoxLayout>
@@ -47,6 +49,7 @@ QString pretty(const QString& text) {
 
 EditFeaturePanel::EditFeaturePanel(QWidget* parent) : QWidget(parent) {
   auto* lay = new QVBoxLayout(this);
+  setFocusPolicy(Qt::ClickFocus);  // takes focus back from a box after Enter
   lay->setContentsMargins(10, 8, 10, 8);
   lay->setSpacing(6);
   auto* head = new QHBoxLayout;
@@ -87,8 +90,8 @@ EditFeaturePanel::EditFeaturePanel(QWidget* parent) : QWidget(parent) {
     auto* shortcut = new QShortcut(QKeySequence(key), this);
     shortcut->setContext(Qt::WidgetWithChildrenShortcut);
     connect(shortcut, &QShortcut::activated, this, [this, key]() {
-      if (key == Qt::Key_Escape) { discardPending(); emit cancelled(); }
-      else { flush(); emit accepted(); }
+      if (key == Qt::Key_Escape) { discardPending(); emit cancelled(); return; }
+      pressEnter();
     });
   }
 
@@ -139,6 +142,18 @@ QString EditFeaturePanel::pickKind() const {
   if (type_ == "fillet" || type_ == "chamfer") return "edge";
   if (type_ == "shell") return "face";
   return {};
+}
+
+// Enter in a box only finishes that value (SolidWorks); Enter again is OK.
+void EditFeaturePanel::pressEnter() {
+  QWidget* focus = focusWidget();
+  if (focus && focus != this && isAncestorOf(focus) && (qobject_cast<QLineEdit*>(focus) || qobject_cast<QComboBox*>(focus))) {
+    flush();
+    setFocus(Qt::OtherFocusReason);
+    return;
+  }
+  flush();
+  emit accepted();
 }
 
 void EditFeaturePanel::flush() {
@@ -224,7 +239,8 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
   addText("name", "Name");
   addCheck("suppressed", "Suppressed", feature_.value("suppressed", false));
   if (type_ == "extrude") {
-    consumed_ << "sketch" << "through_all" << "depth" << "direction" << "op";
+    consumed_ << "sketch" << "through_all" << "depth" << "direction" << "op" << "end" << "vertex" << "face" << "offset"
+              << "depth2" << "draft" << "thin";
     sketch();
     editSketch();
     // SolidWorks end conditions: Blind, Through All, Through All - Both, Mid-Plane, and Reverse
@@ -240,7 +256,13 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
     end->addItem("Through All", "through");
     end->addItem("Through All - Both", "through-both");
     end->addItem("Mid-Plane", "mid");
-    end->setCurrentIndex(end->findData(isThrough ? (direction == "both" ? "through-both" : "through") : direction == "both" ? "mid" : "blind"));
+    end->addItem("Up To Vertex", "up_to_vertex");
+    end->addItem("Up To Surface", "up_to_surface");
+    end->addItem("Offset From Surface", "offset_from_surface");
+    const std::string endKey = feature_.value("end", "blind");
+    end->setCurrentIndex(endKey != "blind" && end->findData(QString::fromStdString(endKey)) >= 0
+                             ? end->findData(QString::fromStdString(endKey))
+                             : end->findData(isThrough ? (direction == "both" ? "through-both" : "through") : direction == "both" ? "mid" : "blind"));
     rows_->addRow("End condition", end);
     containers_["through_all"] = end;
     auto* reverse = new QCheckBox("Reverse direction", form_);
@@ -252,12 +274,31 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
       edits_["depth"]->setText("10");
       originals_["depth"] = "10";
     }
+    addText("vertex", "Vertex [x, y, z]");
+    auto* face = new QPushButton(feature_.contains("face") ? "Face set · use the selected face instead" : "Use the face selected in the view", form_);
+    face->setToolTip("Select a flat face parallel to the sketch in the 3D view, then click here");
+    rows_->addRow("Surface", face);
+    containers_["face"] = face;
+    connect(face, &QPushButton::clicked, this, [this]() { emit faceSelectorRequested("face"); });
+    addText("offset", "Offset distance", true);
+    addText("depth2", "Direction 2 depth", true);
+    addText("draft", "Draft angle (°, in)", true);
+    addText("thin", "Thin feature wall", true);
     op();
     auto sync = [this, end, reverse]() {
       const QString mode = end->currentData().toString();
       const bool both = mode == "mid" || mode == "through-both";
-      reverse->setEnabled(!both);
-      if (containers_.contains("depth")) containers_["depth"]->setVisible(mode == "blind" || mode == "mid");
+      const bool upTo = mode.startsWith("up_to") || mode == "offset_from_surface";
+      reverse->setEnabled(!both && !upTo);
+      auto show = [this](const char* key, bool on) {
+        if (containers_.contains(key)) rows_->setRowVisible(containers_[key], on);
+      };
+      show("depth", mode == "blind" || mode == "mid");
+      show("vertex", mode == "up_to_vertex");
+      show("face", mode == "up_to_surface" || mode == "offset_from_surface");
+      show("offset", mode == "offset_from_surface");
+      show("depth2", mode == "blind");
+      show("draft", mode == "blind" && !both);
     };
     auto apply = [this, end, reverse, sync]() {
       sync();
@@ -266,6 +307,18 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
       const bool through = mode == "through" || mode == "through-both";
       const std::string dir = mode == "mid" || mode == "through-both" ? "both" : reverse->isChecked() ? "reverse" : "normal";
       std::vector<json> ops;
+      const bool upTo = mode.startsWith("up_to") || mode == "offset_from_surface";
+      const json endValue = upTo ? json(mode.toStdString()) : json();
+      if (valueAt(feature_, "end") != endValue && !(endValue.is_null() && !feature_.contains("end"))) {
+        if (upTo) setAt(feature_, "end", endValue);
+        else feature_.erase("end");
+        ops.push_back({{"op", "set"}, {"id", id_.toStdString()}, {"path", "end"}, {"value", endValue}});
+      }
+      if (mode == "up_to_vertex" && !feature_.contains("vertex")) {
+        setAt(feature_, "vertex", json::array({0, 0, 20}));
+        ops.push_back({{"op", "set"}, {"id", id_.toStdString()}, {"path", "vertex"}, {"value", json::array({0, 0, 20})}});
+      }
+      if ((mode == "up_to_surface" || mode == "offset_from_surface") && !feature_.contains("face")) emit faceSelectorRequested("face");
       if (valueAt(feature_, "through_all") != json(through)) {
         setAt(feature_, "through_all", through);
         ops.push_back({{"op", "set"}, {"id", id_.toStdString()}, {"path", "through_all"}, {"value", through}});
@@ -324,6 +377,14 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
       originals_[key] = "1";
     }
     addSelectionFields("edges", "Edges (click the model to add or remove)");
+  } else if (type_ == "sweep") {
+    consumed_ << "sketch" << "path" << "op";
+    addSketchFields("sketch", "Profile");
+    addSketchFields("path", "Path");
+    op();
+  } else if (type_ == "loft") {
+    consumed_ << "op";
+    op();
   } else if (type_ == "shell") {
     consumed_ << "thickness" << "faces";
     addText("thickness", "Thickness", true);
@@ -640,7 +701,7 @@ void EditFeaturePanel::addGenericRows(const json& node, const QString& path, int
   addText(path, label, node.is_number() || evaluatedNumber(node, build_, evaluated));
 }
 
-void EditFeaturePanel::addSketchFields(const QString& path) {
+void EditFeaturePanel::addSketchFields(const QString& path, const QString& label) {
   QStringList ids;
   for (const auto& f : doc_.value("features", json::array())) {
     const QString id = QString::fromStdString(f.value("id", ""));
@@ -649,7 +710,7 @@ void EditFeaturePanel::addSketchFields(const QString& path) {
   }
   const json currentValue = valueAt(feature_, path);
   const QString current = currentValue.is_string() ? QString::fromStdString(currentValue.get<std::string>()) : QString();
-  auto* combo = addCombo(path, "Sketch", ids, current);
+  auto* combo = addCombo(path, label, ids, current);
   for (int i = 0; i < combo->count(); ++i) {
     const QString id = combo->itemData(i).toString();
     for (const auto& f : doc_.value("features", json::array()))

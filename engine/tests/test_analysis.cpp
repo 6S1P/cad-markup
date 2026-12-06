@@ -136,3 +136,21 @@ TEST_CASE("sketch definition: inconsistent driving dimensions are conflicts") {
   CHECK(result.entities[1].conflicting);
   CHECK(!result.fullyDefined());
 }
+
+TEST_CASE("sketch relations: horizontal, vertical and coincident (automatic relations)") {
+  json a = line("h"), b = {{"type", "line"}, {"id", "v"}, {"a", {10, 0}}, {"b", {10, 8}}, {"free", true}};
+  json relations = json::array({{{"type", "horizontal"}, {"a", {{"entity", "h"}}}},
+                                {{"type", "vertical"}, {"a", {{"entity", "v"}}}},
+                                {{"type", "coincident"}, {"a", {{"entity", "v"}, {"point", "a"}}}, {"b", {{"entity", "h"}, {"point", "b"}}}}});
+  const SketchDefinition result = analyzeSketchDefinition(json::array({a, b}), relations, {});
+  CHECK(!result.conflicting);
+  CHECK(result.degreesOfFreedom == 8 - 1 - 1 - 2);
+  // Dragging keeps them: move the shared corner, the horizontal stays level.
+  json entities = json::array({a, b});
+  SketchDrag drag{1, "a", 12, 3};
+  const SketchSolve s = solveSketch(entities, relations, {}, &drag);
+  CHECK(s.solved);
+  CHECK(entities[0]["a"][1].get<double>() == doctest::Approx(entities[0]["b"][1].get<double>()));
+  CHECK(entities[1]["a"][0].get<double>() == doctest::Approx(entities[1]["b"][0].get<double>()));
+  CHECK(entities[1]["a"][0].get<double>() == doctest::Approx(entities[0]["b"][0].get<double>()));
+}

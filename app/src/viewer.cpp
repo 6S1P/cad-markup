@@ -721,15 +721,29 @@ void Viewer::setPreviewOverlay(BuildPtr r, const QString& id) {
   overlay_.Nullify();
   overlayFaces_ = 0;
   if (r && r->body && !id.isEmpty()) {
+    // The body edges are picked on is the part as built, not where the assembly places it: take
+    // the faces from that part's own (unplaced) solid, which keeps the same face order.
+    const std::string owner = id.toStdString();
+    TopoDS_Shape source = cad::occtShape(r->body);
+    int start = 0, count = int(r->faceOwner.size());
+    for (const auto& pr : r->parts) {
+      bool here = false;
+      for (int i = pr.faceStart; i < pr.faceStart + pr.faceCount && size_t(i) < r->faceOwner.size(); ++i) here |= r->faceOwner[size_t(i)] == owner;
+      if (here && pr.body) {
+        source = cad::occtShape(pr.body);
+        start = pr.faceStart;
+        count = pr.faceCount;
+        break;
+      }
+    }
     TopTools_IndexedMapOfShape faces;
-    TopExp::MapShapes(cad::occtShape(r->body), TopAbs_FACE, faces);
+    TopExp::MapShapes(source, TopAbs_FACE, faces);
     BRep_Builder builder;
     TopoDS_Compound mine;
     builder.MakeCompound(mine);
-    const std::string owner = id.toStdString();
-    for (size_t i = 0; i < r->faceOwner.size() && int(i) < faces.Extent(); ++i)
-      if (r->faceOwner[i] == owner) {
-        builder.Add(mine, faces(int(i) + 1));
+    for (int i = 0; i < count && i < faces.Extent() && size_t(start + i) < r->faceOwner.size(); ++i)
+      if (r->faceOwner[size_t(start + i)] == owner) {
+        builder.Add(mine, faces(i + 1));
         ++overlayFaces_;
       }
     if (overlayFaces_ > 0) {
@@ -1101,10 +1115,29 @@ void Viewer::setSection(bool on) {
   if (view_.IsNull()) return;
   if (!clip_.IsNull()) { view_->RemoveClipPlane(clip_); clip_.Nullify(); }
   if (on && result_ && result_->body) {
-    // Cut through the middle, keep the back half (looking from the front).
+    // The reference plane through the middle (or the face), then offset and turned about it.
     const auto& b = result_->bbox;
     gp_Pnt c((b[0].x + b[1].x) / 2, (b[0].y + b[1].y) / 2, (b[0].z + b[1].z) / 2);
-    clip_ = new Graphic3d_ClipPlane(gp_Pln(c, gp_Dir(0, 1, 0)));
+    const SectionSpec& s = sectionSpec_;
+    gp_Pnt o = c;
+    gp_Dir n(0, 1, 0), x(1, 0, 0);  // front: keep the back half, looking from the front
+    if (s.reference == "top") { n = gp_Dir(0, 0, 1); x = gp_Dir(1, 0, 0); }
+    else if (s.reference == "right") { n = gp_Dir(1, 0, 0); x = gp_Dir(0, 1, 0); }
+    else if (s.reference == "face") {
+      gp_Pnt fo;
+      if (planarFace(s.face, fo, n, x)) {
+        n.Reverse();  // into the part: a positive offset cuts deeper
+        o = c.Translated(gp_Vec(n) * gp_Vec(c, fo).Dot(gp_Vec(n)));  // the face's plane, across from the middle
+      }
+    }
+    const gp_Dir y = n.Crossed(x);
+    gp_Trsf turnX, turnY;
+    turnX.SetRotation(gp_Ax1(o, x), s.rotX * M_PI / 180);
+    turnY.SetRotation(gp_Ax1(o, y), s.rotY * M_PI / 180);
+    gp_Dir cut = n.Transformed(turnY * turnX);
+    o.Translate(gp_Vec(cut) * s.offset);
+    if (s.flip) cut.Reverse();
+    clip_ = new Graphic3d_ClipPlane(gp_Pln(o, cut));
     clip_->SetCapping(true);
     clip_->SetCappingColor(kHighlight);
     clip_->SetUseObjectMaterial(false);
@@ -1112,6 +1145,43 @@ void Viewer::setSection(bool on) {
   }
   view_->Invalidate();
   update();
+}
+
+bool Viewer::setSectionPlane(const QString& reference, int face, double offset, double rotX, double rotY, bool flip) {
+  gp_Pnt o;
+  gp_Dir n, x;
+  if (reference == "face" && !planarFace(face, o, n, x)) return false;
+  sectionSpec_ = {reference, face, offset, rotX, rotY, flip};
+  if (section_) setSection(true);
+  return true;
+}
+
+std::array<double, 6> Viewer::sectionPlane() const {
+  if (clip_.IsNull()) return {};
+  const gp_Pln p = clip_->ToPlane();
+  const gp_Pnt o = p.Location();
+  const gp_Dir n = p.Axis().Direction();
+  return {o.X(), o.Y(), o.Z(), n.X(), n.Y(), n.Z()};
+}
+
+bool Viewer::planarFace(int face, gp_Pnt& origin, gp_Dir& normal, gp_Dir& xdir) const {
+  if (face < 0 || face >= faceMap_.Extent()) return false;
+  try {
+    BRepAdaptor_Surface ad(TopoDS::Face(faceMap_(face + 1)));
+    if (ad.GetType() != GeomAbs_Plane) return false;
+    gp_Trsf t;
+    const QString owner = result_ && size_t(face) < result_->faceOwner.size() ? QString::fromStdString(result_->faceOwner[size_t(face)]) : QString();
+    Handle(AIS_ColoredShape) s = partShapes_.isEmpty() ? shape_ : partPresentation(partMap_.value(owner));
+    if (!s.IsNull()) t = s->LocalTransformation();
+    const gp_Ax3 ax = ad.Plane().Position();
+    origin = ax.Location().Transformed(t);
+    normal = ax.Direction().Transformed(t);
+    xdir = ax.XDirection().Transformed(t);
+    if (faceMap_(face + 1).Orientation() == TopAbs_REVERSED) normal.Reverse();  // outward
+    return true;
+  } catch (const Standard_Failure&) {
+    return false;
+  }
 }
 
 void Viewer::clearPicks() {

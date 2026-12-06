@@ -41,5 +41,9 @@ std::optional<json> extend(const json& entities, int index, QPointF at, const Ev
 // Rounds the corner `field` ("a", "points.2", "start", "segments.1.line", ...) of a polygon or
 // path with radius `r`: the corner becomes a tangent arc.
 std::optional<json> fillet(const json& entity, const std::string& field, double r, const Eval& eval, QString* why = nullptr);
+// Tangent Arc: an open path arc from p0 leaving along unit tangent t, ending at p1 (none if straight).
+std::optional<json> tangentArc(QPointF p0, QPointF t, QPointF p1);
+// Sketch Chamfer: the corner cut straight, d along each side.
+std::optional<json> chamfer(const json& entity, const std::string& field, double d, const Eval& eval, QString* why = nullptr);
 
 }  // namespace sketchtools

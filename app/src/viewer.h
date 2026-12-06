@@ -55,6 +55,11 @@ public:
   bool hitsModel(const QPointF& p) { Hit h; return surfaceAt(p, h); }  // is the model (or a mesh) under this point?
   void setXray(bool on);
   void setSection(bool on);
+  // Section View (SolidWorks): a reference plane ("front" / "top" / "right" through the model's
+  // middle, or a flat face), then an offset along it and turns about its own X and Y; flip keeps
+  // the other side. Returns false when "face" has no flat face to use.
+  bool setSectionPlane(const QString& reference, int face, double offset, double rotX, double rotY, bool flip);
+  std::array<double, 6> sectionPlane() const;  // origin, normal of the cut (tests)
   void setEdges(bool on);
   // "edge" / "face" restricts picking for Edit Feature; empty restores normal picking.
   void setPickMode(const QString& kind);
@@ -117,6 +122,12 @@ public:
   void hideRecalled();
   int recalledCount() const { return int(recalled_.size()); }
   QPointF toScreenPublic(const P3& p) const { return toScreen(p); }
+  // Test hook: the Measure tool clicked at the screen points of a and b.
+  bool measureBetween(const P3& a, const P3& b);
+  // Convert Entities (SolidWorks): the model edge, or every loop of the face, under viewer point
+  // p, projected onto the sketch plane as sketch entities (lines, arcs, circles; other curves
+  // as short lines). "what" says what was hit ("edge" / "face" / "").
+  std::vector<cad::json> convertAt(const QPointF& p, const cad::Frame& frame, QString* what = nullptr);
   QPointF sketchPoint(const QPointF& p, const cad::Frame& frame) const;
   bool cancelDrafting();              // drops a mark being drawn; false if there was none
   QString hint() const;
@@ -163,6 +174,9 @@ private:
     QString owner;
     int face = -1;
   };
+  Hit measureFirst_;
+  // Turns a point-to-point measure into a face measure when the two faces allow it.
+  void smartMeasure(Mark& m, const Hit& a, const Hit& b) const;
   void init();
   void restyle();
   void restylePartStates(bool onlyChanged, const QSet<QString>& affectedParts = {});
@@ -208,6 +222,13 @@ private:
   QHash<QString, QString> displayedPartMap_;
   Handle(AIS_Shape) ghost_;
   Handle(Graphic3d_ClipPlane) clip_;
+  struct SectionSpec {
+    QString reference = "front";
+    int face = -1;
+    double offset = 0, rotX = 0, rotY = 0;
+    bool flip = false;
+  } sectionSpec_;
+  bool planarFace(int face, gp_Pnt& origin, gp_Dir& normal, gp_Dir& xdir) const;  // as placed in the view
   BuildPtr result_;
   quint64 displayCount_ = 0, skippedDisplayCount_ = 0;
   TopTools_IndexedMapOfShape faceMap_;

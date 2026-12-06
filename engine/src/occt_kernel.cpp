@@ -39,6 +39,14 @@
 #include <BRepOffsetAPI_MakeThickSolid.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
+#include <BRepOffsetAPI_DraftAngle.hxx>
+#include <BRepOffsetAPI_MakePipe.hxx>
+#include <BRepOffsetAPI_ThruSections.hxx>
+#include <BRepTools.hxx>
+#include <BRepOffsetAPI_MakeOffset.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepAlgoAPI_Cut.hxx>
+#include <BRepLProp_SLProps.hxx>
 #include <BRepPrimAPI_MakeRevol.hxx>
 #include <BRepTools.hxx>
 #include <BRepTools_History.hxx>
@@ -592,6 +600,98 @@ public:
       BRepPrimAPI_MakePrism mk(occ(region), V(vec));
       if (!mk.IsDone()) throw KernelError("extrude failed");
       return wrap(mk.Shape());
+    });
+  }
+
+  Shape draftPrism(const Shape& region, Vec3 vec, double angleDeg) override {
+    return guarded("extrude with draft", [&] {
+      BRepPrimAPI_MakePrism mk(occ(region), V(vec));
+      if (!mk.IsDone()) throw KernelError("extrude failed");
+      const TopoDS_Shape prism = mk.Shape();
+      if (std::abs(angleDeg) < 1e-9) return wrap(prism);
+      const gp_Dir pull(V(vec));
+      // The neutral plane is the sketch's: the profile keeps its size there.
+      Bnd_Box box;
+      BRepBndLib::Add(occ(region), box);
+      double x0, y0, z0, x1, y1, z1;
+      box.Get(x0, y0, z0, x1, y1, z1);
+      const gp_Pln neutral(gp_Pnt((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2), pull);
+      BRepOffsetAPI_DraftAngle draft(prism);
+      for (TopExp_Explorer x(prism, TopAbs_FACE); x.More(); x.Next()) {
+        const TopoDS_Face face = TopoDS::Face(x.Current());
+        BRepAdaptor_Surface s(face);
+        const double u = (s.FirstUParameter() + s.LastUParameter()) / 2, v = (s.FirstVParameter() + s.LastVParameter()) / 2;
+        BRepLProp_SLProps props(s, u, v, 1, 1e-6);
+        if (!props.IsNormalDefined() || std::abs(props.Normal().Dot(pull)) > 1e-6) continue;  // caps
+        draft.Add(face, pull, angleDeg * M_PI / 180, neutral);
+        if (!draft.AddDone()) throw KernelError("draft: a side face cannot lean that far");
+      }
+      draft.Build();
+      if (!draft.IsDone()) throw KernelError("extrude with draft failed");
+      return wrap(draft.Shape());
+    });
+  }
+
+  Shape spine(const Loop& open, const Frame& fr) override {
+    return guarded("sweep path", [&] {
+      BRepBuilderAPI_MakeWire mw;
+      for (const Segment& s : open.segments) {
+        const gp_Pnt a = P(fr.toWorld(s.a)), b = P(fr.toWorld(s.b));
+        if (a.Distance(b) < 1e-9) continue;
+        if (s.kind == Segment::Kind::Line) mw.Add(BRepBuilderAPI_MakeEdge(a, b).Edge());
+        else {
+          GC_MakeArcOfCircle arc(a, P(fr.toWorld(s.mid)), b);
+          if (!arc.IsDone()) throw KernelError("sweep path: an arc's three points are in a line");
+          mw.Add(BRepBuilderAPI_MakeEdge(arc.Value()).Edge());
+        }
+      }
+      if (!mw.IsDone()) throw KernelError("sweep path: the pieces do not join up");
+      return wrap(mw.Wire());
+    });
+  }
+
+  Shape sweep(const Shape& region, const Shape& path) override {
+    return guarded("sweep", [&] {
+      BRepOffsetAPI_MakePipe pipe(TopoDS::Wire(occ(path)), occ(region));
+      pipe.Build();
+      if (!pipe.IsDone()) throw KernelError("sweep failed: check the path's bends are wider than the profile");
+      return wrap(pipe.Shape());
+    });
+  }
+
+  Shape loft(const std::vector<Shape>& regions) override {
+    return guarded("loft", [&] {
+      BRepOffsetAPI_ThruSections thru(Standard_True, Standard_False);
+      for (const Shape& r : regions) {
+        TopExp_Explorer x(occ(r), TopAbs_FACE);
+        if (!x.More()) throw KernelError("loft: a profile has no closed region");
+        thru.AddWire(BRepTools::OuterWire(TopoDS::Face(x.Current())));
+      }
+      thru.CheckCompatibility(Standard_True);
+      thru.Build();
+      if (!thru.IsDone()) throw KernelError("loft failed: the profiles do not connect");
+      return wrap(thru.Shape());
+    });
+  }
+
+  Shape thinRegion(const Shape& region, double t) override {
+    return guarded("thin feature", [&] {
+      TopoDS_Shape result = occ(region);
+      for (TopExp_Explorer x(occ(region), TopAbs_FACE); x.More(); x.Next()) {
+        const TopoDS_Face face = TopoDS::Face(x.Current());
+        BRepOffsetAPI_MakeOffset inner(face, GeomAbs_Arc);
+        inner.Perform(-t);
+        if (!inner.IsDone()) throw KernelError("thin feature: the wall is too thick for this profile");
+        BRepAdaptor_Surface s(face);
+        if (s.GetType() != GeomAbs_Plane) continue;
+        for (TopExp_Explorer w(inner.Shape(), TopAbs_WIRE); w.More(); w.Next()) {
+          BRepBuilderAPI_MakeFace hole(s.Plane(), TopoDS::Wire(w.Current()));
+          if (!hole.IsDone()) continue;
+          BRepAlgoAPI_Cut cut(result, hole.Face());
+          if (cut.IsDone()) result = cut.Shape();
+        }
+      }
+      return wrap(result);
     });
   }
 

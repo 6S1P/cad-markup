@@ -674,7 +674,7 @@ void ChatPanel::rebuildMarks() {
     badge->setStyleSheet("QToolButton { padding: 0; }");
     int uid = m.uid;
     connect(badge, &QToolButton::clicked, this, [this, uid]() { emit markup_->focusRequested(uid); });
-    auto* kind = new QLabel(markTypeLabel(m.type) + (m.type == "measure" ? QString(" %1 mm").arg(m.length(), 0, 'f', 1) : QString()), row);
+    auto* kind = new QLabel(markTypeLabel(m.type) + (m.type == "measure" ? " " + m.measureText() : QString()), row);
     kind->setObjectName("panelHint");
     auto* note = new QLineEdit(m.note, row);
     note->setPlaceholderText(m.type == "measure" ? "Note (optional)" : m.intent == "remove" ? "What should go?" : m.intent == "add" ? "What should be added?" : "What should change here?");

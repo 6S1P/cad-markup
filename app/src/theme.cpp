@@ -33,6 +33,8 @@ const QHash<QString, QString>& svgs() {
     {"extrude", R"(<path d="M4 16.5 12 20l8-3.5-8-3.5z"/><path d="M4 16.5V12M20 16.5V12" opacity=".45"/><path d="M12 13V3.5M8.8 6.7 12 3.5l3.2 3.2"/>)"},
     {"extrudeCut", R"(<path d="M3 9.5 12 5l9 4.5-9 4.5z"/><path d="M3 9.5v5.5l9 4.5 9-4.5V9.5"/><ellipse cx="12" cy="9.5" rx="3.4" ry="1.6"/><path d="M8.6 9.5v4M15.4 9.5v4" opacity=".55"/>)"},
     {"revolve", R"(<path d="M12 2.5v19" stroke-dasharray="2 2"/><path d="M12 6.5c4.5 0 7 2.4 7 5.5s-2.5 5.5-7 5.5"/><path d="M12 6.5C7.5 6.5 5 8.9 5 12s2.5 5.5 7 5.5" opacity=".45"/><path d="m16.2 15.6 2.8 1.9-2.4 2.1"/>)"},
+    {"sweep", R"(<path d="M4 18c3 0 4-3 6-7s4-6 10-6" stroke-dasharray="2 2"/><ellipse cx="5" cy="17" rx="2" ry="3"/><ellipse cx="19" cy="6" rx="2" ry="3"/><path d="M5 14c3 0 4-3 6-7 1-2 4-4 8-4M5 20c4 0 5-3 7-7 1-2 3-4 7-4" opacity=".55"/>)"},
+    {"loft", R"(<path d="M3 18.5 9 16l6 2.5-6 2.5z"/><path d="M8 5.5 12 4l4 1.5L12 7z"/><path d="M3 18.5 8 5.5M15 18.5l1-13M9 21l3-14" opacity=".55"/>)"},
     {"revolveCut", R"(<path d="M12 2.5v19" stroke-dasharray="2 2"/><path d="M4 9h16v8H4z"/><path d="M9 9c0 2.5 1.3 4 3 4s3-1.5 3-4"/>)"},
     {"fillet", R"(<path d="M4 20V11a7 7 0 0 1 7-7h9"/><path d="M4 20h16V4" opacity=".4"/>)"},
     {"chamfer", R"(<path d="M4 20V10l6-6h10"/><path d="M4 20h16V4" opacity=".4"/>)"},

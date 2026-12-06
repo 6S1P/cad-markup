@@ -21,6 +21,17 @@
 #include <StdSelect_BRepOwner.hxx>
 #include <StdSelect_ViewerSelector3d.hxx>
 #include <TopoDS_Face.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <ElCLib.hxx>
+#include <BRepAdaptor_Curve.hxx>
+#include <BRepTools_WireExplorer.hxx>
+#include <BRep_Tool.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopoDS_Wire.hxx>
+#include <TopoDS.hxx>
+#include <gp_Cylinder.hxx>
+#include <gp_Lin.hxx>
+#include <gp_Pln.hxx>
 
 #include "theme.h"
 #include "viewer.h"
@@ -225,6 +236,161 @@ void Viewer::hideRecalled() {
   drawMarks();
 }
 
+void Viewer::smartMeasure(Mark& m, const Hit& a, const Hit& b) const {
+  m.measure.clear();
+  if (a.face < 0 || b.face < 0 || a.face >= faceMap_.Extent() || b.face >= faceMap_.Extent() || a.face == b.face) return;
+  // A face's surface where it is shown (its part may be placed by the assembly).
+  auto placed = [this](const Hit& h) {
+    gp_Trsf t;
+    Handle(AIS_ColoredShape) s = partShapes_.isEmpty() ? shape_ : partPresentation(partMap_.value(h.owner));
+    if (!s.IsNull()) t = s->LocalTransformation();
+    return t;
+  };
+  struct Surf {
+    int kind = 0;  // 1 plane, 2 cylinder
+    gp_Dir n;      // plane normal / cylinder axis
+    gp_Pnt o;      // a point on the plane / the axis
+  };
+  auto surf = [&](const Hit& h) {
+    Surf s;
+    try {
+      BRepAdaptor_Surface ad(TopoDS::Face(faceMap_(h.face + 1)));
+      const gp_Trsf t = placed(h);
+      if (ad.GetType() == GeomAbs_Plane) {
+        s.kind = 1;
+        s.n = ad.Plane().Axis().Direction().Transformed(t);
+        s.o = ad.Plane().Location().Transformed(t);
+      } else if (ad.GetType() == GeomAbs_Cylinder) {
+        s.kind = 2;
+        s.n = ad.Cylinder().Axis().Direction().Transformed(t);
+        s.o = ad.Cylinder().Location().Transformed(t);
+      }
+    } catch (const Standard_Failure&) {
+    }
+    return s;
+  };
+  const Surf sa = surf(a), sb = surf(b);
+  if (!sa.kind || !sb.kind) return;
+  const double cosParallel = std::cos(0.25 * M_PI / 180);
+  const double c = std::abs(sa.n.Dot(sb.n));
+  auto onAxis = [](const Surf& s, const gp_Pnt& p) { return gp_Lin(s.o, s.n).Distance(p) < 1e-12 ? p : ElCLib::Value(ElCLib::Parameter(gp_Lin(s.o, s.n), p), gp_Lin(s.o, s.n)); };
+  auto toPlane = [](const Surf& s, const gp_Pnt& p) { const gp_Vec n(s.n); return p.Translated(-n * gp_Vec(s.o, p).Dot(n)); };
+  if (sa.kind == 1 && sb.kind == 1) {
+    if (c > cosParallel) {  // parallel faces: straight across, from the first click
+      m.measure = "normal";
+      m.points[1] = p3(toPlane(sb, a.point));
+    } else {
+      m.measure = "angle";
+      m.angle = std::acos(std::min(1.0, c)) * 180 / M_PI;
+    }
+  } else if (sa.kind == 2 && sb.kind == 2 && c > cosParallel) {  // parallel axes: center to center
+    const gp_Pnt p = onAxis(sa, a.point);
+    m.measure = "center";
+    m.points = {p3(p), p3(onAxis(sb, p))};
+  } else if (sa.kind + sb.kind == 3) {  // an axis and a face along it
+    const Surf& cyl = sa.kind == 2 ? sa : sb;
+    const Surf& pl = sa.kind == 1 ? sa : sb;
+    if (std::abs(cyl.n.Dot(pl.n)) > 1e-4) return;
+    const gp_Pnt p = onAxis(cyl, sa.kind == 2 ? a.point : b.point);
+    m.measure = "center";
+    m.points = sa.kind == 2 ? QVector<P3>{p3(p), p3(toPlane(pl, p))} : QVector<P3>{p3(toPlane(pl, p)), p3(p)};
+  }
+}
+
+std::vector<cad::json> Viewer::convertAt(const QPointF& p, const cad::Frame& fr, QString* what) {
+  using cad::json;
+  std::vector<json> out;
+  if (what) what->clear();
+  if (ctx_.IsNull()) return out;
+  const Graphic3d_Vec2i px = pos(p);
+  const Handle(StdSelect_ViewerSelector3d)& sel = ctx_->MainSelector();
+  sel->Pick(px.x(), px.y(), view_);
+  TopoDS_Shape shape;
+  gp_Trsf placed;
+  for (int i = 1; i <= sel->NbPicked() && shape.IsNull(); ++i) {
+    Handle(StdSelect_BRepOwner) bo = Handle(StdSelect_BRepOwner)::DownCast(sel->Picked(i));
+    if (bo.IsNull() || !bo->HasShape() || !isBodyPresentation(bo->Selectable())) continue;
+    shape = bo->Shape();
+    placed = bo->Selectable()->LocalTransformation();
+  }
+  if (shape.IsNull()) return out;
+  const gp_Dir n(fr.normal.x, fr.normal.y, fr.normal.z);
+  auto local = [&](const gp_Pnt& q) {
+    const gp_Pnt w = q.Transformed(placed);
+    const cad::Vec2 v = fr.toLocal(cad::Vec3{w.X(), w.Y(), w.Z()});
+    return json::array({std::round(v.x * 1e6) / 1e6, std::round(v.y * 1e6) / 1e6});
+  };
+  // One edge from its start to its end (in the wire's direction) as path segments.
+  auto segments = [&](const TopoDS_Edge& e, json& segs) {
+    if (BRep_Tool::Degenerated(e)) return;
+    BRepAdaptor_Curve c(e);
+    double f = c.FirstParameter(), l = c.LastParameter();
+    const bool reversed = e.Orientation() == TopAbs_REVERSED;
+    const double from = reversed ? l : f, to = reversed ? f : l;
+    if (c.GetType() == GeomAbs_Line) {
+      segs.push_back({{"line", local(c.Value(to))}});
+    } else if (c.GetType() == GeomAbs_Circle && std::abs(c.Circle().Axis().Direction().Transformed(placed).Dot(n)) > 1 - 1e-6) {
+      segs.push_back({{"arc", {{"through", local(c.Value((from + to) / 2))}, {"to", local(c.Value(to))}}}});
+    } else {
+      const int steps = 16;
+      for (int k = 1; k <= steps; ++k) segs.push_back({{"line", local(c.Value(from + (to - from) * k / steps))}});
+    }
+  };
+  auto edgeStart = [&](const TopoDS_Edge& e) {
+    BRepAdaptor_Curve c(e);
+    return c.Value(e.Orientation() == TopAbs_REVERSED ? c.LastParameter() : c.FirstParameter());
+  };
+  // A full circle in the plane is a circle entity.
+  auto fullCircle = [&](const TopoDS_Edge& e) -> std::optional<json> {
+    BRepAdaptor_Curve c(e);
+    if (c.GetType() != GeomAbs_Circle || !BRep_Tool::IsClosed(e) && std::abs(c.LastParameter() - c.FirstParameter() - 2 * M_PI) > 1e-6) return std::nullopt;
+    if (std::abs(c.Circle().Axis().Direction().Transformed(placed).Dot(n)) < 1 - 1e-6) return std::nullopt;
+    return json{{"type", "circle"}, {"center", local(c.Circle().Location())}, {"r", c.Circle().Radius()}};
+  };
+  try {
+    if (shape.ShapeType() == TopAbs_EDGE) {
+      const TopoDS_Edge e = TopoDS::Edge(shape);
+      if (auto circle = fullCircle(e)) out.push_back(*circle);
+      else {
+        json path = {{"type", "path"}, {"open", true}, {"start", local(edgeStart(TopoDS::Edge(e.Oriented(TopAbs_FORWARD))))}, {"segments", json::array()}};
+        segments(TopoDS::Edge(e.Oriented(TopAbs_FORWARD)), path["segments"]);
+        if (!path["segments"].empty()) out.push_back(path);
+      }
+      if (what) *what = "edge";
+    } else if (shape.ShapeType() == TopAbs_FACE) {
+      for (TopExp_Explorer w(shape, TopAbs_WIRE); w.More(); w.Next()) {
+        std::vector<TopoDS_Edge> edges;
+        for (BRepTools_WireExplorer x(TopoDS::Wire(w.Current()), TopoDS::Face(shape)); x.More(); x.Next()) edges.push_back(x.Current());
+        if (edges.empty()) continue;
+        if (edges.size() == 1)
+          if (auto circle = fullCircle(edges[0])) { out.push_back(*circle); continue; }
+        json path = {{"type", "path"}, {"start", local(edgeStart(edges[0]))}, {"segments", json::array()}};
+        for (const TopoDS_Edge& e : edges) segments(e, path["segments"]);
+        if (!path["segments"].empty()) out.push_back(path);
+      }
+      if (what) *what = "face";
+    }
+  } catch (const Standard_Failure&) {
+    out.clear();
+  }
+  for (json& e : out) e["converted"] = true;  // from the model: fixed, like SolidWorks' On Edge
+  return out;
+}
+
+bool Viewer::measureBetween(const P3& a, const P3& b) {
+  Hit ha, hb;
+  if (!markup_ || !surfaceAt(toScreen(a), ha) || !surfaceAt(toScreen(b), hb)) return false;
+  Mark m;
+  m.type = "measure";
+  m.intent = markup_->intent();
+  m.points = {p3(ha.point), p3(hb.point)};
+  m.owner = ha.owner;
+  m.face = ha.face;
+  smartMeasure(m, ha, hb);
+  markup_->add(m);
+  return true;
+}
+
 void Viewer::dragMark(const QPointF& p, bool done) {
   int i = markup_ ? markup_->indexOf(dragUid_) : -1;
   if (i < 0) return;
@@ -234,6 +400,7 @@ void Viewer::dragMark(const QPointF& p, bool done) {
   if (m.type == "measure" && dragPoint_ >= 0 && dragPoint_ < 2) {  // one end: it stays on the surface
     if (!hit) return;
     m.points[dragPoint_] = p3(h.point);
+    m.measure.clear();  // a dragged end measures point to point
   } else {
     P3 a = anchorOf(m);
     gp_Pnt target = hit ? h.point : onViewPlane(p, toPnt(a));
@@ -388,16 +555,18 @@ void Viewer::markupPress(QMouseEvent* e) {
     if (!hit) return;
     if (!drafting_) {
       start("measure");
+      measureFirst_ = h;
       draft_.points = {p3(h.point), p3(h.point)};
       drafting_ = true;
       emit hintChanged(hint());
     } else {
       draft_.points[1] = p3(h.point);
       Mark m = draft_;
+      smartMeasure(m, measureFirst_, h);
       drafting_ = false;
       draft_ = Mark();
       emit hintChanged(hint());
-      if (m.length() > 1e-6) markup_->add(m);
+      if (m.length() > 1e-6 || m.measure == "angle") markup_->add(m);
       else drawMarks();
       return;
     }
@@ -517,7 +686,7 @@ void Viewer::drawMark(const Mark& m, int number, bool draft, bool recalled) {
     show(imageMarker(pts[0], dot(qc, dpr)));
     show(imageMarker(pts[1], dot(qc, dpr)));
     gp_Pnt mid((pts[0].XYZ() + pts[1].XYZ()) / 2);
-    QString len = QString::number(m.length(), 'f', m.length() < 10 ? 2 : 1) + " mm";
+    QString len = m.measureText();
     show(imageMarker(mid, pill(draft ? len : QString("%1   %2").arg(number).arg(len), qc, dpr)));
   } else {  // pin
     show(imageMarker(pts.front(), badge));

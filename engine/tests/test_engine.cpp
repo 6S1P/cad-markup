@@ -841,3 +841,51 @@ TEST_CASE("toggleFace: preserve the shell face rule without ids") {
   CHECK(selectFaces(kernel(), st, restored, {}).size() == 1);
   CHECK(restored.dump().find("\"ids\"") == std::string::npos);
 }
+
+TEST_CASE("extrude end conditions: up to vertex / surface, offset, direction 2, draft, thin") {
+  Engine e(kernel());
+  const std::string boss = R"(,
+    {"id": "s2", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+    {"id": "b2", "type": "extrude", "sketch": "s2", )";
+  // A 40 x 30 x 10 box, then a 10 x 10 boss from z = 0 that must reach z = 25.
+  auto v = build(e, doc(std::string("[") + kBox + boss + R"("end": "up_to_vertex", "vertex": [0, 0, 25]}])", kBoxParams));
+  CHECK(kernel().bounds(v.body)[1].z == doctest::Approx(25));
+  // Up to the box's top face (z = 10), and 3 mm short of it.
+  auto s = build(e, doc(std::string("[") + kBox + R"(,
+    {"id": "s2", "type": "sketch", "plane": "XY", "offset": -20, "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+    {"id": "b2", "type": "extrude", "sketch": "s2", "end": "up_to_surface", "face": {"feature": "base", "normal": "-z"}}])", kBoxParams));
+  CHECK(kernel().bounds(s.body)[0].z == doctest::Approx(-20));
+  CHECK(kernel().volume(s.body) == doctest::Approx(12000 + 100 * 20));
+  auto o = build(e, doc(std::string("[") + kBox + R"(,
+    {"id": "s2", "type": "sketch", "plane": "XY", "offset": -20, "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+    {"id": "b2", "type": "extrude", "sketch": "s2", "end": "offset_from_surface", "face": {"feature": "base", "normal": "-z"}, "offset": 3}])", kBoxParams));
+  CHECK(kernel().volume(o.body) == doctest::Approx(12000 + 100 * 17));
+  // Direction 2: 10 up and 4 down from the sketch.
+  auto d2 = build(e, doc(R"([{"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+    {"id": "b", "type": "extrude", "sketch": "s1", "depth": 10, "depth2": 4}])"));
+  CHECK(kernel().volume(d2.body) == doctest::Approx(1400));
+  CHECK(kernel().bounds(d2.body)[0].z == doctest::Approx(-4));
+  // Draft: a 10 x 10 profile, 10 deep, sides leaning in 5 degrees: smaller than the plain prism.
+  auto dr = build(e, doc(R"([{"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+    {"id": "b", "type": "extrude", "sketch": "s1", "depth": 10, "draft": 5}])"));
+  const double top = 10 - 2 * 10 * std::tan(5 * kPi / 180);
+  CHECK(kernel().volume(dr.body) == doctest::Approx(10.0 / 3 * (100 + top * top + 10 * top)).epsilon(1e-3));
+  // Thin: a 1 mm wall around a 10 x 10 profile, 5 deep.
+  auto th = build(e, doc(R"([{"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+    {"id": "b", "type": "extrude", "sketch": "s1", "depth": 5, "thin": 1}])"));
+  CHECK(kernel().volume(th.body) == doctest::Approx((100 - 64) * 5).epsilon(1e-3));
+}
+
+TEST_CASE("sweep and loft") {
+  Engine e(kernel());
+  // A circle r = 1 swept along a 10 mm line straight up (a path sketch on XZ).
+  auto s = build(e, doc(R"([{"id": "p", "type": "sketch", "plane": "XY", "entities": [{"type": "circle", "center": [0, 0], "r": 1}]},
+    {"id": "path", "type": "sketch", "plane": "XZ", "entities": [{"type": "line", "a": [0, 0], "b": [0, 10]}]},
+    {"id": "sw", "type": "sweep", "sketch": "p", "path": "path"}])"));
+  CHECK(kernel().volume(s.body) == doctest::Approx(kPi * 10).epsilon(1e-3));
+  // Loft: a 10 x 10 square up to a 6 x 6 square 10 mm higher (a frustum).
+  auto l = build(e, doc(R"([{"id": "a", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+    {"id": "b", "type": "sketch", "plane": "XY", "offset": 10, "entities": [{"type": "rectangle", "width": 6, "height": 6}]},
+    {"id": "lf", "type": "loft", "sketches": ["a", "b"]}])"));
+  CHECK(kernel().volume(l.body) == doctest::Approx(10.0 / 3 * (100 + 36 + 60)).epsilon(1e-3));
+}

@@ -4,7 +4,9 @@
 #include "mainwindow.h"
 
 #include <QActionGroup>
+#include <QCheckBox>
 #include <QComboBox>
+#include <QLabel>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
@@ -232,6 +234,27 @@ void MainWindow::buildUi() {
     const double depth = QInputDialog::getDouble(this, "Depth", "Depth (mm):", viewer_->depthHandleDepth(), 0.01, 1e6, 3, &ok);
     if (ok) setEditDepth(depth);
   });
+  connect(editPanel_, &EditFeaturePanel::faceSelectorRequested, this, [this](const QString& path) {
+    int face = -1;
+    for (const Pick& p : viewer_->picks())
+      if (p.kind == "face" && p.index >= 0) { face = p.index; break; }
+    if (face < 0) { noteStatus("Select a flat face in the view, then click Use the face selected"); return; }
+    const QString id = editId_, group = editGroup_;
+    model_->onKernel<json>([face](cad::Kernel& k, BuildPtr b) -> json {
+      if (!b || !b->body) return {};
+      const auto& faces = k.faces(b->body);
+      if (face >= int(faces.size())) return {};
+      const cad::FaceInfo& info = faces[size_t(face)];
+      json sel = {{"near", json::array({json::array({info.centroid.x, info.centroid.y, info.centroid.z})})}};
+      if (face < int(b->faceOwner.size()) && !b->faceOwner[size_t(face)].empty()) sel["feature"] = b->faceOwner[size_t(face)];
+      return sel;
+    }).then(this, [this, id, group, path](const json& sel) {
+      if (sel.is_null() || editId_ != id) return;
+      edit({{{"op", "set"}, {"id", id.toStdString()}, {"path", path.toStdString()}, {"value", sel}}}, "Edit " + ownerLabel(id), group);
+      for (const auto& g : model_->doc().value("features", json::array()))
+        if (QString::fromStdString(g.value("id", "")) == id) editPanel_->showFeature(g, model_->doc(), model_->last());
+    });
+  });
   connect(editPanel_, &EditFeaturePanel::accepted, this, &MainWindow::acceptEdit);
   connect(editPanel_, &EditFeaturePanel::cancelled, this, &MainWindow::cancelEdit);
   connect(editPanel_, &EditFeaturePanel::repairRequested, this, &MainWindow::askAiToRepair);
@@ -358,6 +381,8 @@ QWidget* MainWindow::buildCommandBar() {
   const QString F = "Features", S = "Sketch", E = "Evaluate", M = "Markup";
   commands_->addCommand(F, C{"extrude", "extrude", "Extruded\nBoss/Base", "Extrude a sketch into a solid (select the sketch first)"});
   commands_->addCommand(F, C{"revolve", "revolve", "Revolved\nBoss/Base", "Revolve a sketch around an axis"});
+  commands_->addCommand(F, C{"sweep", "sweep", "Swept\nBoss/Base", "Sweep a profile sketch along a path sketch (select both, profile first)"});
+  commands_->addCommand(F, C{"loft", "loft", "Lofted\nBoss/Base", "Loft through profile sketches (select them in order)"});
   commands_->addSeparator(F);
   commands_->addCommand(F, C{"extrude-cut", "extrudeCut", "Extruded\nCut", "Cut material with an extruded sketch"});
   commands_->addCommand(F, C{"revolve-cut", "revolveCut", "Revolved\nCut", "Cut material by revolving a sketch"});
@@ -385,16 +410,21 @@ QWidget* MainWindow::buildCommandBar() {
                      {C{"sk-rectangle", "rectangle", "Corner Rectangle", "Two opposite corners"},
                       C{"sk-center-rectangle", "rectangle", "Center Rectangle", "Center, then a corner"}});
   commands_->addCommand(S, C{"sk-circle", "circle", "Circle", "Center and radius"});
-  commands_->addCommand(S, C{"sk-arc", "arc", "3 Point\nArc", "Start, end, then a point on the arc"});
+  commands_->addMenu(S, C{"sk-arcs", "arc", "Arc", "Arcs"},
+                     {C{"sk-arc", "arc", "3 Point Arc", "Start, end, then a point on the arc"},
+                      C{"sk-tangent-arc", "arc", "Tangent Arc", "From the end of a line, along it"}});
   commands_->addCommand(S, C{"sk-slot", "slot", "Slot", "Two arc centers, then the width"});
   commands_->addCommand(S, C{"sk-polygon", "polygon", "Polygon", "Center, then a corner (keys 3-9: sides)"});
   commands_->addCommand(S, C{"sk-point", "point", "Point", "A reference point"});
   commands_->addSeparator(S);
   commands_->addCommand(S, C{"sk-trim", "trim", "Trim\nEntities", "Click the piece to remove"});
   commands_->addCommand(S, C{"sk-extend", "extend", "Extend\nEntities", "Extend a line to the next crossing"});
-  commands_->addCommand(S, C{"sk-offset", "offset", "Offset\nEntities", "A copy at a distance"});
+  commands_->addCommand(S, C{"sk-convert", "offset", "Convert\nEntities", "Model edges onto the sketch: click a face (its loops) or an edge"});
+  commands_->addCommand(S, C{"sk-offset", "offset", "Offset\nEntities", "A copy at a distance: a sketch entity, or a model face / edge"});
   commands_->addCommand(S, C{"sk-mirror", "mirrorEntities", "Mirror\nEntities", "Mirror about a centerline"});
-  commands_->addCommand(S, C{"sk-sketch-fillet", "sketchFillet", "Sketch\nFillet", "Round a corner"});
+  commands_->addMenu(S, C{"sk-corners", "sketchFillet", "Sketch\nFillet", "Corners"},
+                     {C{"sk-sketch-fillet", "sketchFillet", "Sketch Fillet", "Round a corner"},
+                      C{"sk-sketch-chamfer", "sketchFillet", "Sketch Chamfer", "Cut a corner straight"}});
   commands_->addCommand(S, C{"sk-construction", "centerline", "For\nConstruction", "The selected entity becomes reference geometry, or back"});
   commands_->addSeparator(S);
   commands_->addMenu(S, C{"sk-relations", "relations", "Add\nRelation", "Constrain sketch geometry"},
@@ -425,7 +455,7 @@ QWidget* MainWindow::buildCommandBar() {
 
 void MainWindow::runCommand(const QString& id) {
   static const QSet<QString> featureCommands = {"extrude", "extrude-cut", "revolve", "revolve-cut", "hole", "fillet",
-                                                 "chamfer", "shell", "linear-pattern", "circular-pattern", "mirror",
+                                                 "sweep", "loft", "chamfer", "shell", "linear-pattern", "circular-pattern", "mirror",
                                                  "ref-plane", "ref-axis"};
   if (featureCommands.contains(id)) {
     lastCommand_ = id;
@@ -473,6 +503,7 @@ void MainWindow::insertFeature(const QString& command) {
   static const QMap<QString, Kind> kinds = {
     {"extrude", {"extrude", "", "Boss-Extrude"}}, {"extrude-cut", {"extrude", "cut", "Cut-Extrude"}},
     {"revolve", {"revolve", "", "Revolve"}}, {"revolve-cut", {"revolve", "cut", "Cut-Revolve"}},
+    {"sweep", {"sweep", "", "Sweep"}}, {"loft", {"loft", "", "Loft"}},
     {"hole", {"hole", "", "Hole"}}, {"fillet", {"fillet", "", "Fillet"}}, {"chamfer", {"chamfer", "", "Chamfer"}},
     {"shell", {"shell", "", "Shell"}}, {"linear-pattern", {"linear_pattern", "", "LPattern"}},
     {"circular-pattern", {"circular_pattern", "", "CirPattern"}}, {"mirror", {"mirror", "", "Mirror"}},
@@ -497,9 +528,12 @@ void MainWindow::insertFeature(const QString& command) {
       if (p.kind == pickKind && p.index >= 0) picks << p.index;
   const QStringList selected = tree_->selectedIds();
   QStringList solidSources;  // features a pattern or mirror repeats
+  QStringList selectedSketches;  // sweep (profile, path) and loft (profiles in order)
+  if (!sketchId.isEmpty()) selectedSketches << sketchId;
   for (const QString& id : selected) {
     const json f = featureOf(id);
     if (f.is_null()) continue;
+    if (f.value("type", "") == "sketch" && !selectedSketches.contains(id)) selectedSketches << id;
     if (sketchId.isEmpty() && f.value("type", "") == "sketch") sketchId = id;
     if (f.value("type", "") != "sketch") solidSources << id;
   }
@@ -527,6 +561,21 @@ void MainWindow::insertFeature(const QString& command) {
       f["angle"] = 360;
     }
     if (std::string(kind.op) == "cut") f["op"] = "cut";
+  } else if (type == "sweep" || type == "loft") {
+    if (selectedSketches.size() < 2) {
+      noteStatus(type == "sweep" ? "Select the profile sketch, then Shift-select the path sketch, then click Sweep"
+                                 : "Select two or more profile sketches in order, then click Loft");
+      return;
+    }
+    part = featureOf(selectedSketches[0]).value("part", std::string());
+    if (type == "sweep") {
+      f["sketch"] = selectedSketches[0].toStdString();
+      f["path"] = selectedSketches[1].toStdString();
+    } else {
+      json ids = json::array();
+      for (const QString& id : selectedSketches) ids.push_back(id.toStdString());
+      f["sketches"] = ids;
+    }
   } else if (type == "fillet") {
     f["r"] = 1;
   } else if (type == "chamfer") {
@@ -720,7 +769,27 @@ void MainWindow::showViewMenu() {
   m.exec(QCursor::pos());
 }
 
+void MainWindow::applySection() {
+  if (!secRef_) return;
+  QString ref = secRef_->currentData().toString();
+  if (ref == "face") {
+    for (const Pick& p : viewer_->picks())  // a face selected now replaces the one in use
+      if (p.kind == "face" && p.index >= 0) { secFace_ = p.index; break; }
+  }
+  if (!viewer_->setSectionPlane(ref, secFace_, secOffset_->value(), secRotX_->value(), secRotY_->value(), secFlip_->isChecked())) {
+    noteStatus("Select a flat face for the section, then choose Selected face");
+    secRef_->setCurrentIndex(0);
+    viewer_->setSectionPlane("front", -1, secOffset_->value(), secRotX_->value(), secRotY_->value(), secFlip_->isChecked());
+  }
+}
+
 void MainWindow::placeCorner() {
+  if (sectionPanel_ && sectionPanel_->isVisible()) {
+    sectionPanel_->adjustSize();
+    const QRect v = viewer_->geometry();
+    sectionPanel_->move(v.left() + 12, v.top() + 12);
+    sectionPanel_->raise();
+  }
   if (!corner_ || !corner_->isVisible()) return;
   corner_->adjustSize();
   const QRect r = viewer_->geometry();
@@ -969,7 +1038,22 @@ void MainWindow::buildMenu(QMenu* m) {
     return a;
   };
   xrayAct_ = toggle("X-ray", QKeySequence(Qt::Key_X), false, [this](bool b) { viewer_->setXray(b); });
-  sectionAct_ = toggle("Section", QKeySequence(), false, [this](bool b) { viewer_->setSection(b); });
+  sectionAct_ = toggle("Section", QKeySequence(), false, [this](bool b) {
+    if (b) {  // a flat face selected first is the section's reference (SolidWorks)
+      for (const Pick& p : viewer_->picks())
+        if (p.kind == "face" && p.index >= 0 && viewer_->setSectionPlane("face", p.index, 0, 0, 0, false)) {
+          secFace_ = p.index;
+          if (secRef_) secRef_->setCurrentIndex(secRef_->findData("face"));
+          if (secOffset_) { secOffset_->setValue(0); secRotX_->setValue(0); secRotY_->setValue(0); secFlip_->setChecked(false); }
+          break;
+        }
+    }
+    viewer_->setSection(b);
+    if (sectionPanel_) {
+      sectionPanel_->setVisible(b);
+      placeCorner();
+    }
+  });
   edgesAct_ = toggle("Edges", QKeySequence(), true, [this](bool b) { viewer_->setEdges(b); });
   view->addSeparator();
   detailsAct_ = toggle("Feature details", QKeySequence(), false, [this](bool b) { details_->setVisible(b); QSettings().setValue("details", b); });
@@ -1141,6 +1225,47 @@ QWidget* MainWindow::buildStage() {
   connect(cornerOk, &QToolButton::clicked, this, [this]() { acceptEdit(); });
   connect(cornerCancel, &QToolButton::clicked, this, [this]() { cancelEdit(); });
   corner_->hide();
+  // Section View panel (SolidWorks' Section View PropertyManager, kept small, over the view).
+  sectionPanel_ = new QFrame(viewArea_);
+  sectionPanel_->setObjectName("sectionPanel");
+  sectionPanel_->setAttribute(Qt::WA_NativeWindow);
+  sectionPanel_->setAttribute(Qt::WA_StyledBackground);
+  sectionPanel_->setStyleSheet(theme::css("#sectionPanel { background: {panel}; border: 1px solid {line}; border-radius: 6px; }"));
+  {
+    auto* form = new QFormLayout(sectionPanel_);
+    form->setContentsMargins(10, 8, 10, 8);
+    form->setSpacing(5);
+    auto* title = new QLabel("<b>Section View</b>", sectionPanel_);
+    form->addRow(title);
+    secRef_ = new QComboBox(sectionPanel_);
+    secRef_->setObjectName("section:reference");
+    secRef_->addItem("Front", "front");
+    secRef_->addItem("Top", "top");
+    secRef_->addItem("Right", "right");
+    secRef_->addItem("Selected face", "face");
+    secRef_->setToolTip("The plane to cut on: a global plane through the middle, or a flat face (select it, then choose Selected face)");
+    form->addRow("Reference", secRef_);
+    auto spin = [this, form](const QString& name, const QString& label, double lo, double hi, double step, const QString& suffix) {
+      auto* s = new QDoubleSpinBox(sectionPanel_);
+      s->setObjectName("section:" + name);
+      s->setRange(lo, hi);
+      s->setSingleStep(step);
+      s->setDecimals(2);
+      s->setSuffix(suffix);
+      s->setKeyboardTracking(false);
+      form->addRow(label, s);
+      connect(s, &QDoubleSpinBox::valueChanged, this, [this]() { applySection(); });
+      return s;
+    };
+    secOffset_ = spin("offset", "Offset", -10000, 10000, 1, " mm");
+    secRotX_ = spin("rotx", "Rotate X", -180, 180, 5, "°");
+    secRotY_ = spin("roty", "Rotate Y", -180, 180, 5, "°");
+    secFlip_ = new QCheckBox("Flip side", sectionPanel_);
+    form->addRow(secFlip_);
+    connect(secRef_, &QComboBox::activated, this, [this]() { applySection(); });
+    connect(secFlip_, &QCheckBox::toggled, this, [this]() { applySection(); });
+  }
+  sectionPanel_->hide();
   viewer_->installEventFilter(this);
   // SolidWorks keys over the 3D view: S = shortcut box, Space = view orientation, Enter = OK
   // while editing or repeat the last command.
@@ -2366,6 +2491,8 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
           tree_->dropRollbackBarAt(item.mid(8) == "end" ? 100000 : tree_->rowCenterY(item.mid(8)) + 1);
         else if (item.startsWith("pickent=")) sketchEditor_->selectEntity(item.mid(8).toInt());
         else if (item.startsWith("offset=")) sketchEditor_->offsetSelected(item.mid(7).toDouble());
+        else if (item.startsWith("chamfer="))
+          sketchEditor_->filletCorner(item.mid(8).section(':', 0, 0).toInt(), item.mid(8).section(':', 1, 1), item.mid(8).section(':', 2).toDouble(), true);
         else if (item.startsWith("corner="))
           sketchEditor_->filletCorner(item.mid(7).section(':', 0, 0).toInt(), item.mid(7).section(':', 1, 1), item.mid(7).section(':', 2).toDouble());
         else if (item.startsWith("pick=")) {  // pick=edge:3,7
@@ -2378,7 +2505,33 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
           else viewer_->setPicks(picks);
         }
         else if (item == "accept") acceptEdit();
+        else if (item.startsWith("type=")) {  // type=r:2 types into a box (focus stays in it)
+          if (auto* box = editPanel_->findChild<QLineEdit*>("edit:" + item.mid(5).section(':', 0, 0))) {
+            box->setFocus();
+            box->setText(item.mid(5).section(':', 1));
+          }
+        } else if (item == "enter") editPanel_->pressEnter();
+        else if (item.startsWith("clickmodel=")) {  // clickmodel=x,y,z: the sketch tool clicks where that model point shows
+          const QStringList c = item.mid(11).split(',');
+          if (item.contains(":")) sketchEditor_->offsetDistance_ = item.section(':', 1).toDouble();
+          sketchEditor_->clickScreen(viewer_->toScreenPublic(P3{c.value(0).toDouble(), c.value(1).toDouble(), c.value(2).section(':', 0, 0).toDouble()}));
+        }
+        else if (item.startsWith("measure=")) {  // measure=x,y,z/x,y,z: Measure clicks at two model points
+          const QStringList ends = item.mid(8).split('/');
+          auto p = [](const QString& s) { const QStringList c = s.split(','); return P3{c.value(0).toDouble(), c.value(1).toDouble(), c.value(2).toDouble()}; };
+          if (ends.size() == 2) viewer_->measureBetween(p(ends[0]), p(ends[1]));
+        }
         else if (item == "cancel") cancelEdit();
+        else if (item.startsWith("section=")) {  // section=ref:offset:rotx:roty[:flip]; ref face uses the picked face
+          const QStringList v = item.mid(8).split(':');
+          if (!sectionAct_->isChecked()) sectionAct_->setChecked(true);
+          secRef_->setCurrentIndex(std::max(0, secRef_->findData(v.value(0))));
+          secOffset_->setValue(v.value(1).toDouble());
+          secRotX_->setValue(v.value(2).toDouble());
+          secRotY_->setValue(v.value(3).toDouble());
+          secFlip_->setChecked(v.value(4) == "flip");
+          applySection();
+        }
         else if (item.startsWith("partclick=")) {  // partclick=id or id:shift / id:ctrl
           const QString how = item.mid(10).section(':', 1);
           tree_->clickPart(item.mid(10).section(':', 0, 0), how == "shift" ? Qt::ShiftModifier : how == "ctrl" ? Qt::ControlModifier : Qt::NoModifier);
@@ -2525,10 +2678,27 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       report["refGeometry"] = viewer_->refGeometryCount();
       report["rollback"] = model_->doc().value("rollback", json());
       report["previewFaces"] = viewer_->previewFaceCount();
+      {
+        const auto sp = viewer_->sectionPlane();
+        report["section"] = {sp[0], sp[1], sp[2], sp[3], sp[4], sp[5]};
+        report["sectionPanel"] = sectionPanel_ && sectionPanel_->isVisible();
+      }
+      {
+        json measures = json::array();
+        for (const Mark& m : markup_->marks())
+          if (m.type == "measure") measures.push_back({{"kind", m.measure.toStdString()}, {"text", m.measureText().toStdString()}, {"length", m.length()}, {"angle", m.angle}});
+        report["measures"] = measures;
+      }
       report["previewOverlay"] = viewer_->previewOverlayFaces();
       report["depthHandle"] = viewer_->depthHandleShown() ? viewer_->depthHandleDepth() : 0.0;
       report["sketchEntities"] = sketchEditor_->isVisible() ? sketchEditor_->entities() : json::array();
       report["sketchStatus"] = sketchEditor_->definitionStatus().toStdString();
+      {
+        json types = json::array();
+        for (const auto& f : model_->doc().value("features", json::array()))
+          if (QString::fromStdString(f.value("id", "")) == editId_) for (const auto& r : f.value("relations", json::array())) types.push_back(r.value("type", ""));
+        report["sketchRelationTypes"] = types;
+      }
       json docFeatures = json::array();
       for (const auto& f : model_->doc().value("features", json::array()))
         docFeatures.push_back({{"id", f.value("id", "")}, {"name", f.value("name", "")}, {"type", f.value("type", "")}, {"part", f.value("part", "")}});

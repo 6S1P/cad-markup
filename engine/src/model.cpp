@@ -13,7 +13,8 @@ namespace cad {
 const std::vector<std::string>& knownFeatureTypes() {
   static const std::vector<std::string> types = {"sketch", "extrude", "revolve", "fillet",
                                                  "chamfer", "shell", "hole", "import",
-                                                 "linear_pattern", "circular_pattern", "mirror", "plane", "axis"};
+                                                 "linear_pattern", "circular_pattern", "mirror", "plane", "axis",
+                                                 "sweep", "loft"};
   return types;
 }
 
@@ -33,7 +34,11 @@ bool addRef(const std::string& key, const json& v, std::vector<std::string>& out
     if (!builtin.count(v.get<std::string>())) out.push_back(v.get<std::string>());
     return true;
   }
-  if (key == "features" && (v.is_string() || (v.is_array() && !v.empty() && v[0].is_string()))) {
+  if (key == "path" && v.is_string()) {  // a sweep's path sketch
+    out.push_back(v.get<std::string>());
+    return true;
+  }
+  if ((key == "features" || key == "sketches") && (v.is_string() || (v.is_array() && !v.empty() && v[0].is_string()))) {
     if (v.is_string()) out.push_back(v.get<std::string>());
     else
       for (const auto& e : v)

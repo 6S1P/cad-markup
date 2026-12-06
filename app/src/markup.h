@@ -22,6 +22,12 @@ struct Mark {
   QString owner;          // feature id or mesh id under the first point ("" = none)
   int face = -1;          // engine face index under the first point (-1 = none / mesh)
   double length() const;  // measure: distance between the two points
+  // Measure between two faces (SolidWorks): "" = point to point, "normal" = parallel faces (the
+  // points are one face's point and its foot on the other), "angle" = faces at an angle,
+  // "center" = between round faces' axes or an axis and a face.
+  QString measure;
+  double angle = 0;       // degrees, for "angle"
+  QString measureText() const;  // "15.4 mm", "15.4 mm ⊥", "45°", "12 mm center"
 };
 
 class Markup : public QObject {

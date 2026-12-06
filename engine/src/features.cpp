@@ -148,6 +148,7 @@ public:
     loop_.segments.push_back(s);
     cur_ = to;
   }
+  Loop open() const { return loop_; }  // an open contour, as drawn
   Loop close(const std::string& what) {
     double gap = std::hypot(cur_.x - start_.x, cur_.y - start_.y);
     if (gap > 1e-6) {
@@ -393,6 +394,18 @@ std::string sketch(Kernel& k, const Feature& f, const Params& p, State& st) {
     std::string where = "entity " + std::to_string(i + 1) + " (" + type + ")";
     // Reference geometry (centerlines, points, construction entities) and open contours shape
     // nothing; they guide relations and dimensions.
+    if (type == "path" && e.value("open", false) && !e.value("construction", false)) {  // a sweep path
+      LoopBuilder b(vec2(need(e, "start", where), p, where + " start"));
+      for (const json& s : need(e, "segments", where)) {
+        if (s.contains("line")) b.line(vec2(s["line"], p, where));
+        else if (s.contains("arc")) b.arc(vec2(need(s["arc"], "through", where), p, where), vec2(need(s["arc"], "to", where), p, where));
+      }
+      sk->paths.push_back(b.open());
+    } else if (type == "line" && !e.value("construction", false)) {  // a plain line can be a path too
+      LoopBuilder b(vec2(need(e, "a", where), p, where));
+      b.line(vec2(need(e, "b", where), p, where));
+      sk->paths.push_back(b.open());
+    }
     if (type == "line" || type == "point" || e.value("construction", false) || e.value("open", false)) continue;
     if (type == "rectangle") sk->profile.loops.push_back(rectangle(e, p, where));
     else if (type == "circle") sk->profile.loops.push_back(circle(e, p, where));
@@ -411,19 +424,85 @@ std::string extrude(Kernel& k, const Feature& f, const Params& p, State& st) {
   std::string op = str(f.data, "op", st.body ? "add" : "new");
   bool through = f.data.value("through_all", false);
   std::string dir = str(f.data, "direction", op == "cut" ? (through ? "both" : "reverse") : "normal");
-  double depth = through ? throughLength(k, st, sk.region) : num(f.data, "depth", p, "extrude");
-  if (depth <= 0) throw FeatureError("extrude depth must be > 0 (got " + fmt(depth) + ")");
   Vec3 n = sk.profile.frame.normal;
+  // End conditions (SolidWorks): blind (depth), up_to_vertex ("vertex": [x, y, z]),
+  // up_to_surface / offset_from_surface ("face": a face selector parallel to the sketch, "offset").
+  const std::string end = str(f.data, "end", "blind");
+  double depth = 0;
+  if (!through && (end == "up_to_vertex" || end == "up_to_surface" || end == "offset_from_surface")) {
+    double s = 0;  // signed distance from the sketch plane along its normal
+    if (end == "up_to_vertex") {
+      const json& v = need(f.data, "vertex", "extrude up to vertex");
+      if (!v.is_array() || v.size() != 3) throw FeatureError("\"vertex\" must be [x, y, z]");
+      const Vec3 at{evalValue(v[0], p, "vertex"), evalValue(v[1], p, "vertex"), evalValue(v[2], p, "vertex")};
+      s = dot(at - sk.profile.frame.origin, n);
+    } else {
+      if (!st.body) throw FeatureError("up to surface needs a body to reach");
+      std::vector<std::string> warnings;
+      const std::vector<int> faces = selectFaces(k, st, need(f.data, "face", "extrude up to surface"), p, &warnings);
+      if (faces.empty()) throw FeatureError("up to surface: the face was not found");
+      const FaceInfo& fi = k.faces(st.body)[size_t(faces.front())];
+      if (fi.kind != SurfaceKind::Plane || std::abs(std::abs(dot(fi.normal, n)) - 1) > 1e-6)
+        throw FeatureError("up to surface: the face must be flat and parallel to the sketch");
+      s = dot(fi.centroid - sk.profile.frame.origin, n);
+      const double offset = end == "offset_from_surface" ? numOr(f.data, "offset", 0, p, "extrude offset") : 0;
+      s += s >= 0 ? -offset : offset;  // stop short of the face by the offset
+    }
+    if (std::abs(s) < 1e-9) throw FeatureError("the end is on the sketch plane: nothing to extrude");
+    dir = s > 0 ? "normal" : "reverse";
+    depth = std::abs(s);
+  } else {
+    depth = through ? throughLength(k, st, sk.region) : num(f.data, "depth", p, "extrude");
+  }
+  if (depth <= 0) throw FeatureError("extrude depth must be > 0 (got " + fmt(depth) + ")");
+  Shape region = sk.region;
+  if (f.data.contains("thin")) {  // thin feature: a wall this thick around the profile
+    const double t = num(f.data, "thin", p, "extrude thin");
+    if (t <= 0) throw FeatureError("thin thickness must be > 0");
+    region = k.thinRegion(region, t);
+  }
+  const double draft = numOr(f.data, "draft", 0, p, "extrude draft");
+  const double depth2 = f.data.contains("depth2") ? num(f.data, "depth2", p, "extrude direction 2") : 0;
+  if (depth2 < 0) throw FeatureError("direction 2 depth must be >= 0");
   Shape tool;
-  if (dir == "normal") tool = k.prism(sk.region, n * depth);
-  else if (dir == "reverse") tool = k.prism(sk.region, n * -depth);
+  if ((dir == "normal" || dir == "reverse") && depth2 > 0) {  // direction 2: the other way too
+    const Vec3 along = dir == "normal" ? n : n * -1.0;
+    tool = k.prism(k.translate(region, along * -depth2), along * (depth + depth2));
+  } else if (dir == "normal") tool = draft != 0 ? k.draftPrism(region, n * depth, draft) : k.prism(region, n * depth);
+  else if (dir == "reverse") tool = draft != 0 ? k.draftPrism(region, n * -depth, draft) : k.prism(region, n * -depth);
   else if (dir == "both") {
     double total = through ? 2 * depth : depth;  // "both" with a depth is symmetric (mid-plane)
-    tool = k.prism(k.translate(sk.region, n * (-total / 2)), n * total);
+    tool = k.prism(k.translate(region, n * (-total / 2)), n * total);
   } else {
     throw FeatureError("unknown direction \"" + dir + "\"", "use normal, reverse or both");
   }
   return applyOp(k, st, tool, op, f.id);
+}
+
+// {"type": "sweep", "sketch": profile, "path": a sketch with an open contour (or a line), "op"}
+std::string sweep(Kernel& k, const Feature& f, const Params& p, State& st) {
+  (void)p;
+  const SketchData& sk = sketchOf(f.data, st, "sweep");
+  const std::string pathId = str(f.data, "path", "");
+  const auto it = st.sketches.find(pathId);
+  if (pathId.empty() || it == st.sketches.end()) throw FeatureError("sweep needs \"path\": the id of a sketch drawn before it");
+  if (it->second->paths.empty()) throw FeatureError("the path sketch needs an open contour (a chain of lines or arcs)");
+  const Shape tool = k.sweep(sk.region, k.spine(it->second->paths.front(), it->second->profile.frame));
+  return applyOp(k, st, tool, str(f.data, "op", st.body ? "add" : "new"), f.id);
+}
+
+// {"type": "loft", "sketches": [profile ids in order, 2 or more], "op"}
+std::string loft(Kernel& k, const Feature& f, const Params& p, State& st) {
+  (void)p;
+  const json& ids = need(f.data, "sketches", "loft");
+  if (!ids.is_array() || ids.size() < 2) throw FeatureError("loft needs \"sketches\": two or more profile sketch ids, in order");
+  std::vector<Shape> regions;
+  for (const json& id : ids) {
+    const auto it = st.sketches.find(id.is_string() ? id.get<std::string>() : "");
+    if (it == st.sketches.end() || !it->second->region) throw FeatureError("loft: " + id.dump() + " is not a sketch with a closed profile before the loft");
+    regions.push_back(it->second->region);
+  }
+  return applyOp(k, st, k.loft(regions), str(f.data, "op", st.body ? "add" : "new"), f.id);
 }
 
 std::string revolve(Kernel& k, const Feature& f, const Params& p, State& st) {
@@ -912,6 +991,8 @@ std::string runFeature(Kernel& k, const Feature& f, const Params& p, State& st) 
   if (f.type == "sketch") return sketch(k, f, p, st);
   if (f.type == "extrude") return extrude(k, f, p, st);
   if (f.type == "revolve") return revolve(k, f, p, st);
+  if (f.type == "sweep") return sweep(k, f, p, st);
+  if (f.type == "loft") return loft(k, f, p, st);
   if (f.type == "fillet") {
     if (!st.body) throw FeatureError("there is no body to fillet yet");
     return filletOrChamfer(k, f, p, st, true);

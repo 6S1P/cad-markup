@@ -175,6 +175,9 @@ QString relationGlyph(const std::string& type) {
   if (type == "touch" || type == "tangent") return "T";
   if (type == "equal") return "=";
   if (type == "symmetric") return "S";
+  if (type == "horizontal") return "—";
+  if (type == "vertical") return "|";
+  if (type == "coincident") return "●";
   return "?";
 }
 
@@ -371,9 +374,12 @@ QString SketchEditor::hint() const {
   if (tool_ == "point") return "Click to place a point";
   if (tool_ == "trim") return "Trim: click the piece to remove (cut at the nearest crossings)";
   if (tool_ == "extend") return "Extend: click near the end of a line to extend it to the next crossing";
-  if (tool_ == "offset") return "Offset Entities: click a line, circle, rectangle or contour";
+  if (tool_ == "offset") return "Offset Entities: click a sketch entity, or a model face / edge";
+  if (tool_ == "convert") return "Convert Entities: click a model face (its loops) or edge";
   if (tool_ == "mirror") return picked_.isEmpty() ? "Mirror Entities: click what to mirror" : "Click the centerline to mirror about";
   if (tool_ == "sketch-fillet") return "Sketch Fillet: click a corner of a contour or polygon";
+  if (tool_ == "sketch-chamfer") return "Sketch Chamfer: click a corner of a contour or polygon";
+  if (tool_ == "tangent-arc") return drawing_.isEmpty() ? "Tangent Arc: click the end of a line" : "Click where the arc ends";
   if (tool_ == "circle") return drawing_.isEmpty() ? "Click the circle center" : "Click a point on the circle";
   if (tool_ == "symmetric") return "Select source, target, then guide line";
   if (tool_ == "dimension")
@@ -573,7 +579,7 @@ void SketchEditor::draw(QPainter& painter) {
     }
   }
   static const QSet<QString> drawingTools = {"line", "centerline", "rectangle", "center-rectangle", "circle",
-                                             "arc", "slot", "polygon", "point"};
+                                             "arc", "slot", "polygon", "point", "tangent-arc"};
   if (hasHover_ && drawingTools.contains(tool_) && !hoverSnap_.kind.isEmpty()) {
     // Inference: the snapped point, and what it snapped to.
     const QPointF at = screen({hoverSnap_.mm.x(), hoverSnap_.mm.y()});
@@ -874,13 +880,39 @@ SketchEditor::Snap SketchEditor::snap(QPointF px) const {
 
 void SketchEditor::pressAt(QPointF px) {
   static const QSet<QString> drawingTools = {"line", "centerline", "rectangle", "center-rectangle", "circle",
-                                             "arc", "slot", "polygon", "point"};
+                                             "arc", "slot", "polygon", "point", "tangent-arc"};
   if (drawingTools.contains(tool_)) {
     hoverSnap_ = snap(px);
     addPoint(hoverSnap_.mm);
     return;
   }
-  if (tool_ == "trim" || tool_ == "extend" || tool_ == "offset" || tool_ == "sketch-fillet" || tool_ == "mirror") {
+  if (tool_ == "convert") {
+    QString what;
+    const auto entities = viewer_->convertAt(viewer_->mapFromGlobal(mapToGlobal(px.toPoint())), frame(), &what);
+    if (entities.empty()) { notice_ = "Convert Entities: click a face or an edge of the model"; update(); return; }
+    commitEntities(entities, -1, "Convert Entities");
+    notice_ = QString("Converted the %1 (%2 entities) · click another, or Esc").arg(what).arg(entities.size());
+    update();
+    return;
+  }
+  if (tool_ == "offset" && entityAt(px).entity < 0) {  // Offset Entities on the model: its edges, offset
+    QString what;
+    const auto entities = viewer_->convertAt(viewer_->mapFromGlobal(mapToGlobal(px.toPoint())), frame(), &what);
+    if (!entities.empty()) {
+      bool ok = false;
+      const double d = offsetDistance_ ? *offsetDistance_ : QInputDialog::getDouble(this, "Offset Entities", "Distance (mm, negative: inward):", 2, -1e6, 1e6, 3, &ok);
+      if (!offsetDistance_ && !ok) return;
+      const sketchtools::Eval eval{[this](const json& v) { return point(v); }, [this](const json& e, const char* key) { return number(e, key); }};
+      std::vector<json> moved;
+      QString why;
+      for (const json& e : entities)
+        if (auto o = sketchtools::offset(e, d, eval, &why)) { (*o)["converted"] = true; moved.push_back(*o); }
+      if (moved.empty()) { notice_ = why.isEmpty() ? "Could not offset that" : why; update(); return; }
+      commitEntities(moved, -1, "Offset Entities");
+      return;
+    }
+  }
+  if (tool_ == "trim" || tool_ == "extend" || tool_ == "offset" || tool_ == "sketch-fillet" || tool_ == "sketch-chamfer" || tool_ == "mirror") {
     editEntityTool(px);
     return;
   }
@@ -1191,6 +1223,20 @@ void SketchEditor::addPoint(QPointF mm) {
   json e;
   if (tool_ == "point") {
     e = {{"type", "point"}, {"at", xy(mm)}};
+  } else if (tool_ == "tangent-arc") {
+    // Tangent Arc: from the end of a line, leaving in the line's direction.
+    if (drawing_.isEmpty()) {
+      if (!tangentAt(mm)) { notice_ = "Tangent Arc starts at the end of a line"; update(); return; }
+      drawing_ << mm;
+      notice_ = hint();
+      update();
+      return;
+    }
+    const QPointF p0 = drawing_.first(), p1 = mm;
+    const auto t = tangentAt(p0);
+    const auto arc = t ? sketchtools::tangentArc(p0, *t, p1) : std::nullopt;
+    if (!arc) { notice_ = "The arc would be straight: click off the line's direction"; update(); return; }
+    e = *arc;
   } else if (tool_ == "line") {
     // A chain of lines: ending on its start closes it into a profile.
     if (!drawing_.isEmpty() && same(mm, drawing_.last())) { finishChain(); return; }
@@ -1236,7 +1282,7 @@ void SketchEditor::addPoint(QPointF mm) {
   if (e.is_null()) return;
   e["free"] = true;  // sketched by hand, not given a value yet: draggable until dimensioned
   drawing_.clear();
-  commitEntities({e}, -1, "Sketch geometry");
+  commitEntities({e}, -1, "Sketch geometry", true);
   notice_ = hint();
 }
 
@@ -1250,18 +1296,19 @@ void SketchEditor::finishChain() {
   for (int k = 1; k < drawing_.size(); ++k) e["segments"].push_back({{"line", {drawing_[k].x(), drawing_[k].y()}}});
   e["free"] = true;
   drawing_.clear();
-  commitEntities({e}, -1, "Sketch geometry");
+  commitEntities({e}, -1, "Sketch geometry", true);
   notice_ = hint();
 }
 
 // Adds entities (replace < 0) or puts them in place of entity "replace". Relations that named
 // an entity which is gone are dropped with it.
-void SketchEditor::commitEntities(const std::vector<json>& added, int replace, const QString& label) {
+void SketchEditor::commitEntities(const std::vector<json>& added, int replace, const QString& label, bool autoRelate) {
   json next = feature_;
   if (!next.contains("entities") || !next["entities"].is_array()) next["entities"] = json::array();
   ensureEntityIds(next);
   const bool hasRelations = next.contains("relations") && next["relations"].is_array();
   if (hasRelations) upgradeRelationRefs(next);
+  const json replaced = replace >= 0 && replace < int(next["entities"].size()) ? next["entities"][size_t(replace)] : json();
   json entities = json::array();
   for (int i = 0; i < int(next["entities"].size()); ++i) {
     if (i != replace) entities.push_back(next["entities"][size_t(i)]);
@@ -1274,6 +1321,12 @@ void SketchEditor::commitEntities(const std::vector<json>& added, int replace, c
   if (hasRelations) {
     std::set<std::string> ids;
     for (const json& e : next["entities"]) ids.insert(e.value("id", ""));
+    // A replaced entity whose corners changed (sketch fillet / chamfer) loses its relations: they
+    // name its pieces by number, and the numbers moved.
+    if (replaced.is_object() && added.size() == 1) {
+      auto pieces = [](const json& e) { return e.value("segments", json::array()).size() + e.value("points", json::array()).size(); };
+      if (pieces(added[0]) != pieces(replaced)) ids.erase(replaced.value("id", ""));
+    }
     json kept = json::array();
     for (const json& relation : next["relations"]) {
       bool ok = true;
@@ -1287,6 +1340,67 @@ void SketchEditor::commitEntities(const std::vector<json>& added, int replace, c
       ops.push_back({{"op", "set"}, {"id", feature_.value("id", "")}, {"path", "relations"}, {"value", kept}});
     }
   }
+  if (replace < 0 && autoRelate) {
+    // Automatic relations, as SolidWorks adds them while drawing: straight pieces drawn level or
+    // plumb get Horizontal / Vertical, and ends dropped on another entity's point get Coincident.
+    json relations = next.value("relations", json::array());
+    const size_t before = relations.size();
+    const std::vector<PointHandle> existing = pointHandles();  // the entities before this commit
+    const size_t first = next["entities"].size() - added.size();
+    for (size_t n = first; n < next["entities"].size(); ++n) {
+      const json& e = next["entities"][n];
+      const std::string id = e.value("id", ""), type = e.value("type", "");
+      std::vector<std::pair<std::string, QPointF>> ends;  // this entity's points
+      auto level = [&](QPointF p, QPointF q, const json& ref) {
+        if (length(q - p) < 1e-9) return;
+        if (std::abs(q.y() - p.y()) < 1e-9) relations.push_back({{"type", "horizontal"}, {"a", ref}});
+        else if (std::abs(q.x() - p.x()) < 1e-9) relations.push_back({{"type", "vertical"}, {"a", ref}});
+      };
+      try {
+        if (type == "line") {
+          const QPointF a = point(e["a"]), b = point(e["b"]);
+          ends = {{"a", a}, {"b", b}};
+          level(a, b, {{"entity", id}});
+        } else if (type == "path") {
+          QPointF at = point(e["start"]);
+          ends.push_back({"start", at});
+          for (size_t k = 0; k < e["segments"].size(); ++k) {
+            const json& s = e["segments"][k];
+            const std::string prefix = "segments." + std::to_string(k);
+            if (s.contains("line")) {
+              const QPointF to = point(s["line"]);
+              level(at, to, {{"entity", id}, {"segment", int(k)}});
+              ends.push_back({prefix + ".line", to});
+              at = to;
+            } else if (s.contains("arc")) {
+              at = point(s["arc"]["to"]);
+              ends.push_back({prefix + ".arc.to", at});
+            }
+          }
+        } else if (type == "circle" && e.contains("center")) {
+          ends = {{"center", point(e["center"])}};
+        } else if (type == "point") {
+          ends = {{"at", point(e["at"])}};
+        }
+      } catch (const std::exception&) {
+        continue;
+      }
+      std::set<std::string> joined;
+      for (const auto& [field, p] : ends)
+        for (const PointHandle& h : existing) {
+          if (h.entity < 0 || h.entity >= int(next["entities"].size()) || length(h.mm - p) > 1e-9) continue;
+          if (field.find(".through") != std::string::npos || h.field.find(".through") != std::string::npos) continue;
+          const std::string other = next["entities"][size_t(h.entity)].value("id", "");
+          if (other.empty() || other == id || joined.count(field)) continue;
+          joined.insert(field);
+          relations.push_back({{"type", "coincident"}, {"a", {{"entity", id}, {"point", field}}}, {"b", {{"entity", other}, {"point", h.field}}}});
+        }
+    }
+    if (relations.size() > before) {
+      next["relations"] = relations;
+      ops.push_back({{"op", "set"}, {"id", feature_.value("id", "")}, {"path", "relations"}, {"value", relations}});
+    }
+  }
   if (replace >= 0 && replace == selected_.entity) selected_ = {};
   emitFeature(next, ops, label);
 }
@@ -1295,12 +1409,13 @@ void SketchEditor::editEntityTool(QPointF px) {
   const sketchtools::Eval eval{[this](const json& v) { return point(v); },
                                [this](const json& e, const char* key) { return number(e, key); }};
   QString why;
-  if (tool_ == "sketch-fillet") {
+  if (tool_ == "sketch-fillet" || tool_ == "sketch-chamfer") {
+    const bool cut = tool_ == "sketch-chamfer";
     for (const PointHandle& handle : pointHandles()) {
       if (length(screen({handle.mm.x(), handle.mm.y()}) - px) > 8) continue;
       bool ok = false;
-      const double r = QInputDialog::getDouble(this, "Sketch Fillet", "Radius (mm):", 2, 0.001, 1e6, 3, &ok);
-      if (ok) filletCorner(handle.entity, QString::fromStdString(handle.field), r);
+      const double r = QInputDialog::getDouble(this, cut ? "Sketch Chamfer" : "Sketch Fillet", cut ? "Distance (mm):" : "Radius (mm):", 2, 0.001, 1e6, 3, &ok);
+      if (ok) filletCorner(handle.entity, QString::fromStdString(handle.field), r, cut);
       return;
     }
     notice_ = "Click a corner point";
@@ -1344,6 +1459,38 @@ void SketchEditor::editEntityTool(QPointF px) {
   }
 }
 
+// The direction a line (or a path's straight piece) leaves its end at p, for Tangent Arc.
+std::optional<QPointF> SketchEditor::tangentAt(QPointF p) const {
+  for (const PointHandle& h : pointHandles()) {
+    if (length(h.mm - p) > 1e-6) continue;
+    const json& e = entities_[size_t(h.entity)];
+    const std::string type = e.value("type", "");
+    try {
+      if (type == "line") {
+        const QPointF a = point(e["a"]), b = point(e["b"]);
+        return h.field == "b" ? unit(b - a) : unit(a - b);
+      }
+      if (type == "path") {
+        std::vector<QPointF> pts{point(e["start"])};
+        std::vector<bool> arc{false};
+        for (const json& s : e["segments"]) {
+          pts.push_back(point(s.contains("line") ? s["line"] : s["arc"]["to"]));
+          arc.push_back(!s.contains("line"));
+        }
+        const size_t n = pts.size();
+        if (h.field == "start" && n > 1 && !arc[1]) return unit(pts[0] - pts[1]);
+        if (n > 1 && h.field == "segments." + std::to_string(n - 2) + ".line") return unit(pts[n - 1] - pts[n - 2]);
+      }
+    } catch (const std::exception&) {
+    }
+  }
+  return std::nullopt;
+}
+
+void SketchEditor::clickScreen(QPointF viewerPx) {
+  pressAt(mapFromGlobal(viewer_->mapToGlobal(viewerPx.toPoint())));
+}
+
 void SketchEditor::setToolbarVisible(bool visible) {
   toolbarVisible_ = visible;
   bar_->setVisible(visible);
@@ -1377,14 +1524,15 @@ bool SketchEditor::offsetSelected(double distance) {
   return true;
 }
 
-bool SketchEditor::filletCorner(int index, const QString& field, double r) {
+bool SketchEditor::filletCorner(int index, const QString& field, double r, bool chamfer) {
   if (index < 0 || index >= int(entities_.size())) return false;
   const sketchtools::Eval eval{[this](const json& v) { return point(v); },
                                [this](const json& e, const char* key) { return number(e, key); }};
   QString why;
-  const auto out = sketchtools::fillet(entities_[size_t(index)], field.toStdString(), r, eval, &why);
+  const auto out = chamfer ? sketchtools::chamfer(entities_[size_t(index)], field.toStdString(), r, eval, &why)
+                           : sketchtools::fillet(entities_[size_t(index)], field.toStdString(), r, eval, &why);
   if (!out) { notice_ = why; update(); return false; }
-  commitEntities({*out}, index, "Sketch Fillet");
+  commitEntities({*out}, index, chamfer ? "Sketch Chamfer" : "Sketch Fillet");
   return true;
 }
 

@@ -17,6 +17,7 @@ class EditFeaturePanel : public QWidget {
   Q_OBJECT
 public:
   explicit EditFeaturePanel(QWidget* parent = nullptr);
+  void pressEnter();  // Enter: leave the box being typed in, or (none) OK
   void showFeature(const cad::json& feature, const cad::json& doc, BuildPtr build);
   void setStatus(const cad::FeatureStatus* status);
   void setBuild(BuildPtr build);
@@ -38,6 +39,7 @@ signals:
   void removePickRequested(int index);
   void hoverPickRequested(int index);
   void pickDisplayRequested(bool on);
+  void faceSelectorRequested(const QString& path);  // fill "path" with the face selected in the view
 
 private:
   QLineEdit* addText(const QString& path, const QString& label, bool numeric = false);
@@ -46,7 +48,7 @@ private:
   void addPlaneField(const QString& path, const QString& label);
   QCheckBox* addCheck(const QString& path, const QString& label, bool checked);
   void addGenericRows(const cad::json& node, const QString& path, int depth);
-  void addSketchFields(const QString& path);
+  void addSketchFields(const QString& path, const QString& label = "Sketch");
   void addSelectionFields(const QString& path, const QString& label);
   void updateEvaluated(const QString& path);
   bool fieldValue(const QString& path, cad::json& value) const;

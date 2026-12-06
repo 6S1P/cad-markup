@@ -130,6 +130,16 @@ public:
   // Mirror image across the plane through `point` with normal `normal`.
   virtual Shape mirror(const Shape& s, Vec3 point, Vec3 normal) = 0;
   virtual Shape prism(const Shape& region, Vec3 vec) = 0;
+  // A prism whose sides lean in by angleDeg (draft while extruding; negative leans out).
+  virtual Shape draftPrism(const Shape& region, Vec3 vec, double angleDeg) { (void)angleDeg; return prism(region, vec); }
+  // An open wire through the segments (a sweep path), in the frame's plane.
+  virtual Shape spine(const Loop& open, const Frame& frame) { (void)open; (void)frame; throw KernelError("this kernel cannot sweep"); }
+  // The region moved along the spine (Sweep).
+  virtual Shape sweep(const Shape& region, const Shape& spine) { (void)region; (void)spine; throw KernelError("this kernel cannot sweep"); }
+  // A solid through the outer boundaries of the regions, in order (Loft).
+  virtual Shape loft(const std::vector<Shape>& regions) { (void)regions; throw KernelError("this kernel cannot loft"); }
+  // Thin feature: the band of the region within t of its edges (a wall t thick, inside).
+  virtual Shape thinRegion(const Shape& region, double t) { (void)t; return region; }
   virtual Shape revolve(const Shape& region, Vec3 origin, Vec3 axis, double angleDeg) = 0;
   virtual Shape cylinder(Vec3 base, Vec3 dir, double radius, double height) = 0;
   // Groups several shapes into one (e.g. all the drill bodies of one hole feature).

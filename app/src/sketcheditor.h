@@ -2,6 +2,7 @@
 // OpenCascade model visible; dimensions and relation tools edit the ordinary feature JSON.
 #pragma once
 
+#include <optional>
 #include <QWidget>
 
 #include "panels.h"
@@ -39,6 +40,8 @@ public:
   void setToolbarVisible(bool visible);
   // A left click at x, y (mm in the sketch plane), as the mouse would (with snapping).
   void clickAt(double x, double y);
+  void clickScreen(QPointF viewerPx);  // a click of the tool at a point of the 3D view (tests)
+  std::optional<QPointF> tangentAt(QPointF p) const;  // a line's direction out of its end at p
   // Ends the chain of lines being drawn (double-click or Esc): an open contour.
   void finishChain();
   // For construction: the selected entity becomes reference geometry, or back.
@@ -48,7 +51,7 @@ public:
   // Offset Entities: a copy of the selected entity by distance, outward (or to the left).
   bool offsetSelected(double distance);
   // Sketch Fillet: rounds corner "field" of entity "index" with radius r.
-  bool filletCorner(int index, const QString& field, double r);
+  bool filletCorner(int index, const QString& field, double r, bool chamfer = false);
   const cad::json& entities() const { return entities_; }
   int polygonSides() const { return polygonSides_; }
 
@@ -108,8 +111,11 @@ private:
     QString kind;  // "", "endpoint", "center", "origin", "start", "horizontal", "vertical"
   };
   Snap snap(QPointF px) const;
-  bool exactClick_ = false;  // clickAt: the point is exact mm, not a pixel
-  void commitEntities(const std::vector<cad::json>& added, int replace, const QString& label);
+  bool exactClick_ = false;
+ public:
+  std::optional<double> offsetDistance_;  // test hook: Offset Entities without asking
+ private:  // clickAt: the point is exact mm, not a pixel
+  void commitEntities(const std::vector<cad::json>& added, int replace, const QString& label, bool autoRelate = false);
   void editEntityTool(QPointF px);
   QString drawingHint() const;
   void finishRelation();

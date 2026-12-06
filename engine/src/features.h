@@ -28,6 +28,7 @@ public:
 struct SketchData {
   Profile profile;
   Shape region;
+  std::vector<Loop> paths;  // open contours (sweep paths), in sketch coordinates
 };
 
 // Everything one step hands to the next. Geometry handles are shared; face metadata is copied.

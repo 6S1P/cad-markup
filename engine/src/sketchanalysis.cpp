@@ -279,7 +279,8 @@ std::vector<Relation> prepareRelations(const json& source, const json& entities,
     Relation relation;
     relation.type = item.value("type", "");
     relation.a = ref(item.at("a"), entities);
-    relation.b = relation.type == "length" && !item.contains("b") ? relation.a : ref(item.at("b"), entities);
+    const bool single = relation.type == "length" || relation.type == "horizontal" || relation.type == "vertical";
+    relation.b = single && !item.contains("b") ? relation.a : ref(item.at("b"), entities);
     if (relation.type == "symmetric") relation.guide = ref(item.at("guide"), entities);
     for (Ref* r : {&relation.a, &relation.b}) {
       if (r->point.empty()) continue;
@@ -358,6 +359,21 @@ std::vector<double> relationRows(const Relation& relation, const Geometry& geome
     if (!a || !b) throw FeatureError("collinear needs two lines");
     const Point direction = unit(a->b - a->a);
     append(rows, {wrapAngle(angleBetween(a->b - a->a, b->b - b->a) - relation.targetAngle), cross(direction, b->a - a->a)});
+    return rows;
+  }
+  if (type == "horizontal" || type == "vertical") {  // a line, or two points (level / plumb)
+    const auto pa = pointOf(geometry, relation.a), pb = pointOf(geometry, relation.b);
+    Point d;
+    if (a && relation.a.entity == relation.b.entity && relation.a.segment == relation.b.segment) d = a->b - a->a;
+    else if (pa && pb) d = *pb - *pa;
+    else throw FeatureError(type + " needs a line or two points");
+    rows.push_back(type == "horizontal" ? d.y : d.x);
+    return rows;
+  }
+  if (type == "coincident") {  // two points in the same place
+    const auto pa = pointOf(geometry, relation.a), pb = pointOf(geometry, relation.b);
+    if (!pa || !pb) throw FeatureError("coincident needs two points");
+    append(rows, {pb->x - pa->x, pb->y - pa->y});
     return rows;
   }
   if (type == "length") {
