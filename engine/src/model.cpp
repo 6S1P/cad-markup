@@ -95,6 +95,7 @@ Document parseDocument(const std::string& text) {
     throw ParseError("\"features\" must be an array");
   }
   std::set<std::string> partIds;
+  std::string skeletonId;
   if (root.contains("parts")) {
     if (!root["parts"].is_array()) throw ParseError("\"parts\" must be a list");
     for (const auto& p : root["parts"]) {
@@ -104,6 +105,10 @@ Document parseDocument(const std::string& text) {
       if (partIds.count(part.id)) throw ParseError("part id \"" + part.id + "\" is used twice");
       partIds.insert(part.id);
       part.name = p.value("name", part.id);
+      part.skeleton = p.value("skeleton", false);
+      if (part.skeleton && !skeletonId.empty())
+        throw ParseError("parts \"" + skeletonId + "\" and \"" + part.id + "\" are both a skeleton; keep one");
+      if (part.skeleton) skeletonId = part.id;
       for (const char* k : {"at", "rotate"})
         if (p.contains(k)) part.placement[k] = p[k];
       doc.parts.push_back(std::move(part));
@@ -133,14 +138,20 @@ Document parseDocument(const std::string& text) {
                        (doc.parts.empty() ? " (add {\"id\": \"" + feat.part + "\", \"name\": ...} to \"parts\")" : ""));
     }
     const std::string myPart = feat.part.empty() && !doc.parts.empty() ? doc.parts[0].id : feat.part;
+    if (!skeletonId.empty() && myPart == skeletonId && feat.type != "sketch") {
+      throw ParseError(where + ": part \"" + myPart + "\" is the skeleton, which holds sketches only" +
+                       (feat.part.empty() ? "; give this feature \"part\": the part it builds" : "; build solids in a part"));
+    }
     for (const auto& ref : featureRefs(f)) {
       if (!seen.count(ref)) {
         throw ParseError(where + " refers to \"" + ref +
                          "\", which is not an earlier feature");
       }
-      if (partOf[ref] != myPart) {
+      if (partOf[ref] != myPart && partOf[ref] != skeletonId) {
         throw ParseError(where + " (part \"" + myPart + "\") refers to \"" + ref + "\" in part \"" + partOf[ref] +
-                         "\"; features only build on features of their own part");
+                         "\"; features only build on features of their own part" +
+                         (skeletonId.empty() ? std::string(" (shared geometry goes in a skeleton part: {\"skeleton\": true})")
+                                             : " or of the skeleton \"" + skeletonId + "\" (move shared geometry there)"));
       }
     }
     feat.data = f;
