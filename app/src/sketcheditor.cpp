@@ -288,7 +288,7 @@ void SketchEditor::evaluate() {
   }
   definitionValid_ = false;
   try {
-    definition_ = cad::analyzeSketchDefinition(entities_, feature_.value("relations", json()), build_ ? build_->params : cad::Params{});
+    definition_ = cad::analyzeSketchDefinition(entities_, feature_.value("relations", json()), build_ ? build_->paramsOf(feature_.value("id", std::string())) : cad::Params{});
     definitionValid_ = true;
   } catch (const std::exception& e) {
     definition_ = cad::SketchDefinition{};
@@ -624,7 +624,7 @@ void SketchEditor::drawRelations(QPainter& painter) {
 // Length / distance / angle dimensions stored as relations: their value at the middle, clickable.
 void SketchEditor::drawDimensionRelations(QPainter& painter) {
   const json relations = feature_.value("relations", json::array());
-  const cad::Params params = build_ ? build_->params : cad::Params{};
+  const cad::Params params = build_ ? build_->paramsOf(feature_.value("id", std::string())) : cad::Params{};
   for (int i = 0; i < int(relations.size()); ++i) {
     const json& relation = relations[size_t(i)];
     const std::string type = relation.value("type", "");
@@ -858,7 +858,7 @@ bool SketchEditor::startDrag(const PointHandle& handle) {
   json probe = entities_;
   const cad::SketchDrag at{handle.entity, handle.field, handle.mm.x(), handle.mm.y()};
   try {
-    const cad::SketchSolve s = cad::solveSketch(probe, feature_.value("relations", json()), build_ ? build_->params : cad::Params{}, &at);
+    const cad::SketchSolve s = cad::solveSketch(probe, feature_.value("relations", json()), build_ ? build_->paramsOf(feature_.value("id", std::string())) : cad::Params{}, &at);
     if (!s.message.empty() && !s.moved) {
       notice_ = QString::fromStdString(s.message);
       update();
@@ -877,7 +877,7 @@ bool SketchEditor::startDrag(const PointHandle& handle) {
 void SketchEditor::dragTo(QPointF mm) {
   json next = dragBase_;
   const cad::SketchDrag at{drag_.entity, drag_.field, mm.x(), mm.y()};
-  const cad::Params params = build_ ? build_->params : cad::Params{};
+  const cad::Params params = build_ ? build_->paramsOf(feature_.value("id", std::string())) : cad::Params{};
   try {
     const cad::SketchSolve s = cad::solveSketch(next, feature_.value("relations", json()), params, &at);
     if (!s.solved) return;  // the cursor is somewhere the relations cannot follow
@@ -941,7 +941,7 @@ void SketchEditor::finishDimension() {
   }
   double current = 0;
   try {
-    current = cad::measureSketch(entities_, relation, build_ ? build_->params : cad::Params{});
+    current = cad::measureSketch(entities_, relation, build_ ? build_->paramsOf(feature_.value("id", std::string())) : cad::Params{});
   } catch (const std::exception& e) {
     notice_ = e.what();
     update();
@@ -972,7 +972,7 @@ bool SketchEditor::applyDimension(json relation, const QString& value) {
   next["relations"].push_back(relation);
   json test = next["entities"];
   try {
-    const std::string conflict = cad::applySketchRelations(test, next["relations"], build_ ? build_->params : cad::Params{});
+    const std::string conflict = cad::applySketchRelations(test, next["relations"], build_ ? build_->paramsOf(feature_.value("id", std::string())) : cad::Params{});
     if (!conflict.empty()) throw std::runtime_error(conflict);
   } catch (const std::exception& e) {
     notice_ = e.what();
@@ -1113,7 +1113,7 @@ bool SketchEditor::setDimensionText(int index, const QString& text, bool express
       const int n = dimension.path.section('.', 1, 1).toInt();
       next["relations"][size_t(n)]["value"] = entered;
       json test = next["entities"];
-      const std::string conflict = cad::applySketchRelations(test, next["relations"], build_ ? build_->params : cad::Params{});
+      const std::string conflict = cad::applySketchRelations(test, next["relations"], build_ ? build_->paramsOf(feature_.value("id", std::string())) : cad::Params{});
       if (!conflict.empty()) throw std::runtime_error(conflict);
       op["path"] = dimension.path.toStdString() + ".value";
       op["value"] = entered;
