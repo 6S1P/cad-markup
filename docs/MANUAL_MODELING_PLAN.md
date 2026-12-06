@@ -53,3 +53,5 @@ App tests: windows are invisible in `--shot` runs (PR #65); never run them on sc
 (updated as work lands)
 - M1 shell -> #67 (base integration)
 - M2 sketch -> m2-sketch (base m1-shell): plane/face sketches, line chains, centerline, rectangles, circle, 3-point arc, slot, polygon, point, snapping (ends, centers, origin, H/V), trim, extend, offset, mirror, sketch fillet, For construction. Not yet: tangent arc, automatic relations, sketch chamfer, convert entities.
+- M3 core features -> m3-features (base m2-sketch): end conditions Blind / Through All / Mid-Plane + Reverse, revolve about a sketch centerline. Not yet: yellow preview body, depth drag arrow.
+- M4 reference geometry -> m4-refgeometry (base m3-features): plane and axis features, shown in the view, usable as sketch / mirror planes and pattern axes. Not yet: Hole Wizard counterbore, edit dimensions in the 3D view, rollback bar drag.

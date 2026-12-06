@@ -88,10 +88,12 @@ Frame resolvePlane(Kernel& k, const json& spec, const json& owner, const Params&
   Frame f;
   if (spec.is_string()) {
     std::string s = spec.get<std::string>();
-    if (s == "XY" || s == "top") f = makeFrame({0, 0, 0}, {0, 0, 1}, {1, 0, 0});
+    auto ref = st.planes.find(s);
+    if (ref != st.planes.end()) f = ref->second;
+    else if (s == "XY" || s == "top") f = makeFrame({0, 0, 0}, {0, 0, 1}, {1, 0, 0});
     else if (s == "XZ" || s == "front") f = makeFrame({0, 0, 0}, {0, -1, 0}, {1, 0, 0});
     else if (s == "YZ" || s == "right") f = makeFrame({0, 0, 0}, {1, 0, 0}, {0, 1, 0});
-    else throw FeatureError("unknown plane \"" + s + "\"", "use XY/top, XZ/front, YZ/right, {\"face\": selector} or {origin, normal, xdir}");
+    else throw FeatureError("unknown plane \"" + s + "\"", "use XY/top, XZ/front, YZ/right, the id of a plane feature, {\"face\": selector} or {origin, normal, xdir}");
   } else if (spec.is_object() && spec.contains("face")) {
     std::vector<int> picked = selectFaces(k, st, spec["face"], p);
     const auto& faces = k.faces(st.body);
@@ -602,6 +604,8 @@ Vec3 direction(Kernel& k, const json& v, const Params& p, const State& st, const
     if (s == "x") return {sign, 0, 0};
     if (s == "y") return {0, sign, 0};
     if (s == "z") return {0, 0, sign};
+    auto ref = st.axes.find(s);
+    if (ref != st.axes.end()) return ref->second.dir * sign;
   } else if (v.is_array()) {
     Vec3 d = vec3(v, p, what);
     if (dot(d, d) < 1e-12) throw FeatureError(what + " must not be [0, 0, 0]");
@@ -624,6 +628,10 @@ struct Axis {
 // "x" / "y" / "z" (through the origin), {"point": [x, y, z], "dir": ...},
 // {"edge": selector} (a circle edge's axis, or a straight edge) or {"face": selector} (a cylinder's axis).
 Axis axisOf(Kernel& k, const json& v, const Params& p, const State& st) {
+  if (v.is_string() && st.axes.count(v.get<std::string>())) {
+    const State::RefAxis& a = st.axes.at(v.get<std::string>());
+    return {a.point, a.dir};
+  }
   if (v.is_string()) return {{0, 0, 0}, direction(k, v, p, st, "axis")};
   if (v.is_object() && v.contains("dir")) {
     Vec3 pt = v.contains("point") ? vec3(v["point"], p, "axis point") : Vec3{};
@@ -778,6 +786,57 @@ std::string circularPattern(Kernel& k, const Feature& f, const Params& p, State&
 // {"type": "mirror", "features": ["boss"], "plane": "YZ"}  (keeps the originals)
 // plane: "XY" / "XZ" / "YZ" (through the origin), {"face": selector} (a flat face),
 // {"origin": [x, y, z], "normal": [nx, ny, nz]}; "offset" moves it along its normal.
+Vec3 rotated(Vec3 v, Vec3 axis, double angle) {
+  const Vec3 a = normalized(axis);
+  return v * std::cos(angle) + cross(a, v) * std::sin(angle) + a * (dot(a, v) * (1 - std::cos(angle)));
+}
+
+// Reference plane (SolidWorks: Reference Geometry > Plane):
+//   {"type": "plane", "plane": "XY" | "Plane1" | {"face": selector} | {origin, normal}, "offset": 5}
+//   {"type": "plane", "plane": "XY", "axis": "x", "angle": 30}   turned about an axis (default: its x direction)
+//   {"type": "plane", "points": [[x, y, z], [x, y, z], [x, y, z]]}   through three points
+std::string refPlane(Kernel& k, const Feature& f, const Params& p, State& st) {
+  Frame fr;
+  if (f.data.contains("points")) {
+    const json& pts = f.data["points"];
+    if (!pts.is_array() || pts.size() != 3) throw FeatureError("plane \"points\" needs three points");
+    const Vec3 a = vec3(pts[0], p, "plane point"), b = vec3(pts[1], p, "plane point"), c = vec3(pts[2], p, "plane point");
+    const Vec3 n = cross(b - a, c - a);
+    if (dot(n, n) < 1e-12) throw FeatureError("the three plane points are in a line");
+    fr = makeFrame(a, n, b - a);
+    fr.origin = fr.origin + fr.normal * numOr(f.data, "offset", 0, p, "plane");
+  } else {
+    fr = resolvePlane(k, need(f.data, "plane", "plane"), f.data, p, st);
+    if (f.data.contains("angle")) {
+      const double angle = num(f.data, "angle", p, "plane") * M_PI / 180;
+      const Axis ax = f.data.contains("axis") ? axisOf(k, f.data["axis"], p, st) : Axis{fr.origin, fr.xdir};
+      fr = makeFrame(ax.point + rotated(fr.origin - ax.point, ax.dir, angle), rotated(fr.normal, ax.dir, angle),
+                     rotated(fr.xdir, ax.dir, angle));
+    }
+  }
+  st.planes[f.id] = fr;
+  return "";
+}
+
+// Reference axis: {"type": "axis", "axis": "z" | {"point", "dir"} | {"edge": selector} | {"face": selector}}
+// (a straight edge, or a cylinder's or circle's axis), or {"type": "axis", "points": [[..], [..]]}.
+std::string refAxis(Kernel& k, const Feature& f, const Params& p, State& st) {
+  State::RefAxis out;
+  if (f.data.contains("points")) {
+    const json& pts = f.data["points"];
+    if (!pts.is_array() || pts.size() != 2) throw FeatureError("axis \"points\" needs two points");
+    out.point = vec3(pts[0], p, "axis point");
+    const Vec3 d = vec3(pts[1], p, "axis point") - out.point;
+    if (dot(d, d) < 1e-12) throw FeatureError("the two axis points are the same");
+    out.dir = normalized(d);
+  } else {
+    const Axis a = axisOf(k, need(f.data, "axis", "axis"), p, st);
+    out = {a.point, a.dir};
+  }
+  st.axes[f.id] = out;
+  return "";
+}
+
 std::string mirror(Kernel& k, const Feature& f, const Params& p, State& st) {
   const std::string noun = "mirror";
   std::vector<std::string> ids = sources(k, f, p, st, noun);
@@ -857,6 +916,8 @@ std::string runFeature(Kernel& k, const Feature& f, const Params& p, State& st) 
   if (f.type == "linear_pattern") return linearPattern(k, f, p, st);
   if (f.type == "circular_pattern") return circularPattern(k, f, p, st);
   if (f.type == "mirror") return mirror(k, f, p, st);
+  if (f.type == "plane") return refPlane(k, f, p, st);
+  if (f.type == "axis") return refAxis(k, f, p, st);
   throw FeatureError("unknown feature type \"" + f.type + "\"");
 }
 

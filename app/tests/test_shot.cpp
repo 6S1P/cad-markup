@@ -675,6 +675,14 @@ int main(int argc, char** argv) {
     check(ring["statuses"].toObject()["revolve1"].toString() == "ok" &&
               std::abs(ring["volume"].toDouble() - plain["volume"].toDouble() - M_PI * 300 * 10) < 1,
           "revolve: the sketch centerline is the axis");
+    // Reference geometry (M4): an offset plane holds a sketch; planes and axes show in the view.
+    QJsonObject ref = commandRun("ref-geometry", bracket,
+                                 "ref-plane;set=offset:30;accept;select=plane1;sketch;tool=circle;at=0,0;at=5,0;extrude;set=direction:reverse;accept;ref-axis;accept");
+    const QJsonObject refStatus = ref["statuses"].toObject();
+    check(refStatus["plane1"].toString() == "ok" && refStatus["sketch1"].toString() == "ok" && refStatus["extrude1"].toString() == "ok" &&
+              refStatus["axis1"].toString() == "ok" && std::abs(ref["volume"].toDouble() - plain["volume"].toDouble() - M_PI * 25 * 10) < 1,
+          "reference geometry: a sketch on an offset plane extrudes");
+    check(ref["refGeometry"].toInt() == 2, "reference geometry: the plane and the axis are shown");
   }
   // Folder suppression includes nested folders and forms one undo step.
   for (const QString& action : {QString("suppressed"), QString("restored")}) {

@@ -390,6 +390,39 @@ TEST_CASE("sketch while drawing: empty, points and open contours shape nothing")
   CHECK(kernel().volume(d.body) == doctest::Approx(100));
 }
 
+TEST_CASE("reference planes and axes") {
+  Engine e(kernel());
+  auto r = build(e, doc(R"([
+    {"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 20, "height": 20}]},
+    {"id": "base", "type": "extrude", "sketch": "s1", "depth": 10},
+    {"id": "Plane1", "type": "plane", "plane": "XY", "offset": 15},
+    {"id": "s2", "type": "sketch", "plane": "Plane1", "entities": [{"type": "circle", "r": 2}]},
+    {"id": "post", "type": "extrude", "sketch": "s2", "depth": 5, "direction": "reverse"},
+    {"id": "Axis1", "type": "axis", "points": [[5, 5, 0], [5, 5, 1]]},
+    {"id": "Plane2", "type": "plane", "plane": "YZ", "axis": "z", "angle": 90},
+    {"id": "tilted", "type": "plane", "points": [[0, 0, 0], [1, 0, 0], [0, 1, 1]]}])"));
+  CHECK(status(r, "post").status == "ok");
+  CHECK(r.sketchFrames.at("Plane1").origin.z == doctest::Approx(15));
+  auto b = kernel().bounds(r.body);
+  CHECK(b[1].z == doctest::Approx(15).epsilon(1e-6));
+  CHECK(kernel().volume(r.body) == doctest::Approx(4000 + kPi * 4 * 5).epsilon(1e-6));
+  CHECK(r.refAxes.at("Axis1").first.x == doctest::Approx(5));
+  CHECK(std::abs(r.sketchFrames.at("Plane2").normal.y) == doctest::Approx(1));  // YZ turned 90° about z
+  CHECK(std::abs(r.sketchFrames.at("tilted").normal.z) == doctest::Approx(std::sqrt(0.5)));
+  // A circular pattern about a reference axis.
+  Engine e2(kernel());
+  auto pat = build(e2, doc(R"([
+    {"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "circle", "center": [10, 0], "r": 1}]},
+    {"id": "pin", "type": "extrude", "sketch": "s1", "depth": 2},
+    {"id": "Axis1", "type": "axis", "axis": "z"},
+    {"id": "ring", "type": "circular_pattern", "features": ["pin"], "axis": "Axis1", "count": 4}])"));
+  CHECK(status(pat, "ring").status == "ok");
+  CHECK(kernel().solidCount(pat.body) == 4);
+  // A plane that is not an earlier feature is refused when the document is read.
+  Engine e3(kernel());
+  CHECK_THROWS(build(e3, doc(R"([{"id": "s1", "type": "sketch", "plane": "Nope", "entities": []}])"), false));
+}
+
 TEST_CASE("mesh has per-face ranges") {
   Engine e(kernel());
   auto r = build(e, doc(std::string("[") + kBox + R"(,

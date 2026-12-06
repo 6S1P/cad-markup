@@ -36,6 +36,12 @@ struct State {
   std::vector<std::string> faceOwner;  // feature id per face of `body`
   std::vector<FaceLookPtr> faceLook;   // per face of `body`: color / component from an import (or null)
   std::map<std::string, std::shared_ptr<const SketchData>> sketches;
+  // Reference geometry by feature id: planes (sketch planes, mirror planes) and axes.
+  struct RefAxis {
+    Vec3 point, dir;
+  };
+  std::map<std::string, Frame> planes;
+  std::map<std::string, RefAxis> axes;
   std::set<std::string> failed;        // features that failed
   std::set<std::string> suppressed;    // features that were skipped on purpose
   // The solids each feature added or cut, so patterns and mirrors can repeat them.

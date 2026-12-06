@@ -130,6 +130,7 @@ RebuildResult Engine::rebuild(const Document& doc) {
     std::map<std::string, Step> next;
     std::map<std::string, State> before;
     std::map<std::string, Frame> frames;
+    std::map<std::string, std::pair<Vec3, Vec3>> axes;
     int rebuilt = 0, reused = 0;
   };
   std::map<std::string, PartOut> outs;
@@ -217,6 +218,8 @@ RebuildResult Engine::rebuild(const Document& doc) {
         auto sketch = st.sketches.find(f.id);
         if (sketch != st.sketches.end()) out.frames[f.id] = sketch->second->profile.frame;
       }
+      if (f.type == "plane" && st.planes.count(f.id)) out.frames[f.id] = st.planes.at(f.id);
+      if (f.type == "axis" && st.axes.count(f.id)) out.axes[f.id] = {st.axes.at(f.id).point, st.axes.at(f.id).dir};
     }
   };
 
@@ -261,6 +264,7 @@ RebuildResult Engine::rebuild(const Document& doc) {
     next.insert(out.next.begin(), out.next.end());
     res.before.insert(out.before.begin(), out.before.end());
     res.sketchFrames.insert(out.frames.begin(), out.frames.end());
+    res.refAxes.insert(out.axes.begin(), out.axes.end());
     res.rebuilt += out.rebuilt;
     res.reused += out.reused;
   }

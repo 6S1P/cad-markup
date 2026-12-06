@@ -64,7 +64,8 @@ struct RebuildResult {
   std::vector<FeatureStatus> features;
   std::vector<PartResult> parts;       // one per part (empty when the document has no parts)
   std::map<std::string, State> before;  // pre-feature bodies for fillet/chamfer/shell picking
-  std::map<std::string, Frame> sketchFrames;  // evaluated planes for the graphical sketch editor
+  std::map<std::string, Frame> sketchFrames;  // evaluated planes: sketches and reference planes
+  std::map<std::string, std::pair<Vec3, Vec3>> refAxes;  // reference axes: point, direction
   std::map<std::string, double> parameters;  // the shared (document) parameters
   std::map<std::string, std::map<std::string, double>> partParameters;  // parts with their own: shared + own
   // What a part's features see (the shared parameters for a part without its own).

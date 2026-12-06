@@ -25,7 +25,8 @@ struct BuildResult {
   std::vector<cad::FeatureStatus> features;
   std::vector<cad::PartResult> parts;  // assemblies: one per part (empty = a single part)
   std::map<std::string, cad::State> before;  // pre-feature bodies and owners for edit picking
-  std::map<std::string, cad::Frame> sketchFrames;  // evaluated planes for graphical sketch editing
+  std::map<std::string, cad::Frame> sketchFrames;  // evaluated planes: sketches and reference planes
+  std::map<std::string, std::pair<cad::Vec3, cad::Vec3>> refAxes;  // reference axes: point, direction
   // The shared parameters plus every part's own whose name no other part uses (for values not
   // tied to one feature); paramsOf(feature) is exact.
   std::map<std::string, double> params;

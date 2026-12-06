@@ -13,7 +13,7 @@ namespace cad {
 const std::vector<std::string>& knownFeatureTypes() {
   static const std::vector<std::string> types = {"sketch", "extrude", "revolve", "fillet",
                                                  "chamfer", "shell", "hole", "import",
-                                                 "linear_pattern", "circular_pattern", "mirror"};
+                                                 "linear_pattern", "circular_pattern", "mirror", "plane", "axis"};
   return types;
 }
 
@@ -23,6 +23,14 @@ namespace {
 bool addRef(const std::string& key, const json& v, std::vector<std::string>& out) {
   if ((key == "sketch" || key == "feature") && v.is_string()) {
     out.push_back(v.get<std::string>());
+    return true;
+  }
+  // A reference plane or axis by id ("plane": "Plane1", "axis": "Axis1"); the built-in ones
+  // (XY / top, "x", "-z", ...) are not features.
+  if ((key == "plane" || key == "axis") && v.is_string()) {
+    static const std::set<std::string> builtin = {"XY", "XZ", "YZ", "top", "front", "right", "x", "y", "z",
+                                                  "+x", "+y", "+z", "-x", "-y", "-z"};
+    if (!builtin.count(v.get<std::string>())) out.push_back(v.get<std::string>());
     return true;
   }
   if (key == "features" && (v.is_string() || (v.is_array() && !v.empty() && v[0].is_string()))) {

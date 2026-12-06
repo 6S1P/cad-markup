@@ -161,6 +161,7 @@ void AppModel::scheduleRebuild() {
       r->parts = rr.parts;
       r->before = std::move(rr.before);
       r->sketchFrames = std::move(rr.sketchFrames);
+      r->refAxes = std::move(rr.refAxes);
       r->params = rr.parameters;
       r->partParams = rr.partParameters;
       {

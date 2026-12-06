@@ -35,6 +35,11 @@
 #include <WNT_Window.hxx>
 #include <Image_PixMap.hxx>
 #include <gp_Pln.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <gp_Ax3.hxx>
+#include <TopoDS_Edge.hxx>
+#include <TopoDS_Face.hxx>
 
 #include "occt_access.h"
 #include "sketcheditor.h"
@@ -733,6 +738,44 @@ void Viewer::setView(const QString& name) {
 void Viewer::fit() {
   if (view_.IsNull()) return;
   view_->FitAll(0.08, false);
+  view_->Invalidate();
+  update();
+}
+
+void Viewer::setRefGeometry(const std::vector<cad::Frame>& planes, const std::vector<std::pair<cad::Vec3, cad::Vec3>>& axes) {
+  init();
+  for (const auto& o : refObjs_) ctx_->Remove(o, false);
+  refObjs_.clear();
+  double size = 40;
+  if (result_ && result_->body) {
+    Bnd_Box box;
+    BRepBndLib::Add(cad::occtShape(result_->body), box);
+    if (!box.IsVoid()) size = std::max(20.0, 0.6 * std::sqrt(box.SquareExtent()));
+  }
+  auto show = [this](const TopoDS_Shape& shape, const Quantity_Color& color, double transparency) {
+    Handle(AIS_Shape) s = new AIS_Shape(shape);
+    s->SetColor(color);
+    s->SetTransparency(transparency);
+    s->SetWidth(1.5);
+    ctx_->Display(s, AIS_Shaded, -1, false);
+    ctx_->Deactivate(s);
+    refObjs_.push_back(s);
+  };
+  for (const cad::Frame& f : planes) {
+    try {
+      const gp_Pln plane(gp_Ax3(gp_Pnt(f.origin.x, f.origin.y, f.origin.z), gp_Dir(f.normal.x, f.normal.y, f.normal.z),
+                                gp_Dir(f.xdir.x, f.xdir.y, f.xdir.z)));
+      show(TopoDS_Shape(BRepBuilderAPI_MakeFace(plane, -size / 2, size / 2, -size / 2, size / 2).Face()), Quantity_Color(0.32, 0.58, 0.9, Quantity_TOC_RGB), 0.82);
+    } catch (const Standard_Failure&) {
+    }
+  }
+  for (const auto& [p, d] : axes) {
+    try {
+      const gp_Pnt a(p.x - d.x * size / 2, p.y - d.y * size / 2, p.z - d.z * size / 2), b(p.x + d.x * size / 2, p.y + d.y * size / 2, p.z + d.z * size / 2);
+      show(TopoDS_Shape(BRepBuilderAPI_MakeEdge(a, b).Edge()), Quantity_Color(0.25, 0.45, 0.85, Quantity_TOC_RGB), 0.0);
+    } catch (const Standard_Failure&) {
+    }
+  }
   view_->Invalidate();
   update();
 }

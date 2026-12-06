@@ -351,6 +351,10 @@ QWidget* MainWindow::buildCommandBar() {
   commands_->addCommand(F, C{"linear-pattern", "linearPattern", "Linear\nPattern", "Repeat features in a row"});
   commands_->addCommand(F, C{"circular-pattern", "circularPattern", "Circular\nPattern", "Repeat features around an axis"});
   commands_->addCommand(F, C{"mirror", "mirror", "Mirror", "Mirror features about a plane"});
+  commands_->addSeparator(F);
+  commands_->addMenu(F, C{"ref-geometry", "refGeometry", "Reference\nGeometry", "Planes and axes to build from"},
+                     {C{"ref-plane", "plane", "Plane", "Offset from a plane (select one in the tree first), at an angle, or through 3 points"},
+                      C{"ref-axis", "axis", "Axis", "Through the origin, two points, a straight edge or a cylinder's axis"}});
 
   commands_->addCommand(S, C{"sketch", "sketch", "Sketch",
                              "New sketch on a plane or the selected flat face; edit the selected sketch; or close the open one"});
@@ -402,7 +406,8 @@ QWidget* MainWindow::buildCommandBar() {
 
 void MainWindow::runCommand(const QString& id) {
   static const QSet<QString> featureCommands = {"extrude", "extrude-cut", "revolve", "revolve-cut", "hole", "fillet",
-                                                 "chamfer", "shell", "linear-pattern", "circular-pattern", "mirror"};
+                                                 "chamfer", "shell", "linear-pattern", "circular-pattern", "mirror",
+                                                 "ref-plane", "ref-axis"};
   if (featureCommands.contains(id)) {
     lastCommand_ = id;
     insertFeature(id);
@@ -426,6 +431,7 @@ void MainWindow::runCommand(const QString& id) {
       for (const auto& f : model_->doc().value("features", json::array())) {
         if (QString::fromStdString(f.value("id", "")) != sel) continue;
         if (f.value("type", "") == "sketch") { openSketchEditor(sel); return; }
+        if (f.value("type", "") == "plane") { newSketch(sel.toStdString()); return; }
         if (f.contains("sketch") && f["sketch"].is_string()) { openSketchEditor(QString::fromStdString(f["sketch"].get<std::string>())); return; }
       }
     // As in SolidWorks: a flat face selected first is the sketch plane; else pick a plane.
@@ -450,7 +456,8 @@ void MainWindow::insertFeature(const QString& command) {
     {"revolve", {"revolve", "", "Revolve"}}, {"revolve-cut", {"revolve", "cut", "Cut-Revolve"}},
     {"hole", {"hole", "", "Hole"}}, {"fillet", {"fillet", "", "Fillet"}}, {"chamfer", {"chamfer", "", "Chamfer"}},
     {"shell", {"shell", "", "Shell"}}, {"linear-pattern", {"linear_pattern", "", "LPattern"}},
-    {"circular-pattern", {"circular_pattern", "", "CirPattern"}}, {"mirror", {"mirror", "", "Mirror"}}};
+    {"circular-pattern", {"circular_pattern", "", "CirPattern"}}, {"mirror", {"mirror", "", "Mirror"}},
+    {"ref-plane", {"plane", "", "Plane"}}, {"ref-axis", {"axis", "", "Axis"}}};
   const Kind kind = kinds.value(command);
   if (!kind.type) return;
   // In a sketch, Extrude / Revolve use that sketch (and close it), as in SolidWorks.
@@ -505,6 +512,18 @@ void MainWindow::insertFeature(const QString& command) {
     f["r"] = 1;
   } else if (type == "chamfer") {
     f["d"] = 1;
+  } else if (type == "plane") {
+    // Offset from the plane selected in the tree (a reference plane or a sketch's plane).
+    json base = "XY";
+    for (const QString& id : selected) {
+      const json g = featureOf(id);
+      if (g.value("type", "") == "plane") { base = id.toStdString(); break; }
+      if (g.value("type", "") == "sketch" && g.contains("plane")) { base = g["plane"]; break; }
+    }
+    f["plane"] = base;
+    f["offset"] = 10;
+  } else if (type == "axis") {
+    f["axis"] = "z";
   } else if (type == "shell") {
     f["thickness"] = 1;
   } else if (type == "hole") {
@@ -570,6 +589,11 @@ void MainWindow::showPlaneMenu() {
     const std::string p = plane;
     menu->addAction(theme::icon("plane"), label, this, [this, p]() { newSketch(p); });
   }
+  for (const auto& f : model_->doc().value("features", json::array()))
+    if (f.value("type", "") == "plane" && !f.value("suppressed", false)) {
+      const std::string id = f.value("id", "");
+      menu->addAction(theme::icon("plane"), QString::fromStdString(f.value("name", id)), this, [this, id]() { newSketch(id); });
+    }
   menu->addSeparator();
   menu->addAction("Or select a flat face, then click Sketch")->setEnabled(false);
   menu->popup(QCursor::pos());
@@ -1310,6 +1334,16 @@ void MainWindow::onRebuilt(BuildPtr r) {
   else qInfo().noquote() << QString("[perf] onRebuilt version=%1 full display deferred during pre-feature picking").arg(r->version);
   syncMeshes();
   if (wasWelcome && stageStack_->currentWidget() == viewArea_) QTimer::singleShot(150, viewer_, &Viewer::fit);
+  {  // reference planes and axes
+    std::vector<cad::Frame> planes;
+    std::vector<std::pair<cad::Vec3, cad::Vec3>> axes;
+    for (const auto& f : model_->doc().value("features", json::array())) {
+      const std::string id = f.value("id", ""), type = f.value("type", "");
+      if (type == "plane" && r->sketchFrames.count(id)) planes.push_back(r->sketchFrames.at(id));
+      if (type == "axis" && r->refAxes.count(id)) axes.push_back(r->refAxes.at(id));
+    }
+    viewer_->setRefGeometry(planes, axes);
+  }
   tree_->refresh(model_->doc(), r, aiChanged_);
   params_->refresh(model_->doc(), r);
   if (!editId_.isEmpty()) {
@@ -2359,6 +2393,7 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       report["cornerVisible"] = corner_ && corner_->isVisible();
       report["treeVisible"] = tree_->isVisible();
       report["lastCommand"] = lastCommand_.toStdString();
+      report["refGeometry"] = viewer_->refGeometryCount();
       report["sketchEntities"] = sketchEditor_->isVisible() ? sketchEditor_->entities() : json::array();
       report["sketchStatus"] = sketchEditor_->definitionStatus().toStdString();
       json docFeatures = json::array();

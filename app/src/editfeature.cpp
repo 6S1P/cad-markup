@@ -385,6 +385,19 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
     consumed_ << "features" << "plane";
     addText("features", "Features [id, …]");
     addPlaneField("plane", "Mirror plane");
+  } else if (type_ == "plane") {
+    consumed_ << "plane" << "offset" << "angle" << "axis" << "points";
+    if (feature_.contains("points")) addText("points", "Through points [[x, y, z] ×3]");
+    else {
+      addPlaneField("plane", "Reference");
+      addText("offset", "Offset distance", true);
+      addText("angle", "Angle (degrees)", true);
+      if (feature_.contains("axis")) addText("axis", "About axis");
+    }
+  } else if (type_ == "axis") {
+    consumed_ << "axis" << "points";
+    if (feature_.contains("points")) addText("points", "Through points [[x, y, z] ×2]");
+    else addText("axis", "Axis (x / y / z, an axis id, or JSON)");
   } else if (type_ == "sketch") {
     consumed_ << "plane" << "entities" << "relations";
     addPlaneField("plane", "Plane");
@@ -536,6 +549,10 @@ void EditFeaturePanel::addPlaneField(const QString& path, const QString& label) 
   add("XY — global top plane", "XY");
   add("XZ — global front plane", "XZ");
   add("YZ — global right plane", "YZ");
+  for (const auto& f : doc_.value("features", json::array())) {  // reference planes before this feature
+    if (f.value("id", "") == id_.toStdString()) break;
+    if (f.value("type", "") == "plane") add(QString::fromStdString(f.value("name", f.value("id", ""))) + " — reference plane", f.value("id", ""));
+  }
   const json current = valueAt(feature_, path);
   int index = combo->findData(QString::fromStdString(current.dump()));
   if (index < 0) {
