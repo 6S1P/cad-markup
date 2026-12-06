@@ -64,3 +64,28 @@ TEST_CASE("lint: the same value typed in several features or parts") {
   CHECK(inParts == 2);
   CHECK(repeated == 1);  // 18 and 13 are in two holes only; 6 in two
 }
+
+TEST_CASE("lint: a hole and the pin that goes in it, sized separately") {
+  const char* text = R"({"version": 1, "parameters": {"pin_d": 3, "clearance": 0.2},
+    "parts": [{"id": "case", "name": "Case"}, {"id": "lid", "name": "Lid"}],
+    "features": [
+      {"id": "s1", "name": "Case sketch", "type": "sketch", "part": "case", "plane": "XY", "entities": [{"type": "rectangle", "width": 40, "height": 40}]},
+      {"id": "b1", "name": "Case", "type": "extrude", "part": "case", "sketch": "s1", "depth": 10},
+      {"id": "s2", "name": "Pin hole sketch", "type": "sketch", "part": "case", "plane": "XY", "entities": [{"type": "circle", "d": 3.2}]},
+      {"id": "h1", "name": "Pin hole", "type": "extrude", "part": "case", "sketch": "s2", "depth": 5, "op": "cut"},
+      {"id": "s3", "name": "Lid sketch", "type": "sketch", "part": "lid", "plane": "XY", "entities": [{"type": "rectangle", "width": 30, "height": 30}]},
+      {"id": "b2", "name": "Lid", "type": "extrude", "part": "lid", "sketch": "s3", "depth": 2},
+      {"id": "s4", "name": "Pin sketch", "type": "sketch", "part": "lid", "plane": "XY", "entities": [{"type": "circle", "r": "pin_d / 2"}]},
+      {"id": "p1", "name": "Pin", "type": "extrude", "part": "lid", "sketch": "s4", "depth": 4, "op": "add"}]})";
+  auto issues = lintDocument(parseDocument(text));
+  CHECK(count(issues, "mating-value", "h1") == 1);
+  CHECK(count(issues, "mating-value") == 1);
+  // Written from the same parameter: linked, no hint.
+  std::string linked = text;
+  linked.replace(linked.find("\"d\": 3.2"), 8, "\"d\": \"pin_d + clearance\"");
+  CHECK(count(lintDocument(parseDocument(linked)), "mating-value") == 0);
+  // Far apart sizes don't match up.
+  std::string apart = text;
+  apart.replace(apart.find("\"d\": 3.2"), 8, "\"d\": 8.0");
+  CHECK(count(lintDocument(parseDocument(apart)), "mating-value") == 0);
+}

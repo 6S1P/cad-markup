@@ -117,6 +117,8 @@ Values may be numbers or expressions with parameters ("w/2 + 3", sin/cos in degr
   patterns see only it) and is then turned about its origin and moved. Build each part at the
   origin in its own coordinates and place it with "at"; set the list with {op: "parts", value}.
   Use parts only when the user wants separate pieces (box + lid), not for features of one solid.
+- Mating sizes (hole and pin, pocket and boss, groove and O-ring) are written from one parameter:
+  "pin_d" for the pin, "pin_d + clearance" for its hole. Lint flags fits that are sized apart.
 - **Skeleton first** (assemblies of 2+ parts that fit together): before any part, put the key
   interfaces and the envelope in named parameters (overall size, wall, PCB size, window size,
   gasket/O-ring line) and in a skeleton part, {"id": "skel", "name": "Skeleton", "skeleton": true},

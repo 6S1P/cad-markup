@@ -1,9 +1,13 @@
 #include "lint.h"
 
+#include <algorithm>
+#include <functional>
 #include <cmath>
 #include <cstdio>
 #include <map>
 #include <set>
+
+#include "expr.h"
 
 namespace cad {
 namespace {
@@ -41,6 +45,103 @@ std::string list(const std::vector<std::string>& ids, size_t most = 4) {
   for (size_t i = 0; i < ids.size() && i < most; ++i) s += (i ? ", " : "") + ids[i];
   if (ids.size() > most) s += ", ...";
   return s;
+}
+
+// A size that may have to fit a size in another part: a circle's diameter or a rectangle's
+// side, in a sketch that a cut (a hole, pocket) or an add (a boss, pin, rib) uses.
+struct Size {
+  const Feature* feature;  // the cut / add / hole
+  std::string part, kind;  // kind: "diameter" or "side"
+  double value;
+  std::set<std::string> names;  // parameters it is written with ({} = a typed number)
+  std::string text;             // as written
+};
+
+bool sizeOf(const json& v, const std::map<std::string, double>& params, double scale, double& value, std::set<std::string>& names, std::string& text) {
+  try {
+    if (v.is_number()) {
+      value = v.get<double>() * scale;
+      text = number(v.get<double>());
+      return true;
+    }
+    if (!v.is_string()) return false;
+    text = v.get<std::string>();
+    for (const auto& n : exprNames(text)) names.insert(n);
+    value = evalExpr(text, [&](const std::string& n) {
+      auto it = params.find(n);
+      if (it == params.end()) throw std::runtime_error("unknown");
+      return it->second;
+    }) * scale;
+    return true;
+  } catch (const std::exception&) {
+    return false;
+  }
+}
+
+// Holes and pockets in one part against bosses and pins in another: nearly the same size, but
+// not written with a shared parameter, so changing one leaves the other behind.
+void lintMatingValues(const Document& doc, const std::string& skeleton,
+                      const std::function<std::string(const Feature&)>& partOf, std::vector<LintIssue>& issues) {
+  std::map<std::string, double> params;
+  try {
+    params = resolveParameters(doc.parameters);
+  } catch (const std::exception&) {
+    return;
+  }
+  std::map<std::string, const Feature*> sketches;
+  for (const Feature& f : doc.features)
+    if (f.type == "sketch" && !f.suppressed) sketches[f.id] = &f;
+  std::vector<Size> holes, bosses;
+  for (const Feature& f : doc.features) {
+    if (f.suppressed) continue;
+    const std::string part = partOf(f);
+    if (part == skeleton) continue;
+    auto add = [&](const json& v, const std::string& kind, double scale, bool hole) {
+      Size s{&f, part, kind, 0, {}, {}};
+      if (sizeOf(v, params, scale, s.value, s.names, s.text) && s.value > 0) (hole ? holes : bosses).push_back(s);
+    };
+    if (f.type == "hole") {
+      if (f.data.contains("d")) add(f.data["d"], "diameter", 1, true);
+      continue;
+    }
+    if (f.type != "extrude" && f.type != "revolve") continue;
+    auto sk = sketches.find(f.data.value("sketch", std::string()));
+    if (sk == sketches.end()) continue;
+    const bool cut = f.data.value("op", std::string()) == "cut";
+    for (const auto& e : sk->second->data.value("entities", json::array())) {
+      const std::string type = e.value("type", std::string());
+      if (type == "circle") {
+        if (e.contains("d")) add(e["d"], "diameter", 1, cut);
+        else if (e.contains("r")) add(e["r"], "diameter", 2, cut);
+      } else if (type == "rectangle") {
+        for (const char* k : {"width", "height"})
+          if (e.contains(k)) add(e[k], "side", 1, cut);
+      }
+    }
+  }
+  std::set<std::string> reported;
+  for (const Size& h : holes) {
+    if (reported.count(h.feature->id)) continue;
+    const Size* best = nullptr;
+    for (const Size& b : bosses) {
+      if (b.part == h.part || b.kind != h.kind) continue;
+      const double gap = std::abs(h.value - b.value);
+      if (gap > 0.6 || gap > 0.15 * std::max(h.value, b.value)) continue;
+      bool linked = false;
+      for (const auto& n : h.names) linked = linked || b.names.count(n);
+      if (linked) continue;
+      if (h.names.empty() && b.names.empty() && h.value == b.value) continue;  // value-in-parts says it
+      if (!best || gap < std::abs(h.value - best->value)) best = &b;
+    }
+    if (!best) continue;
+    reported.insert(h.feature->id);
+    const std::string what = h.kind == "diameter" ? "Ø" : "";
+    issues.push_back({h.feature->id, "mating-value",
+                      h.feature->id + " (" + what + h.text + " in " + h.part + ") and " + best->feature->id + " (" + what +
+                          best->text + " in " + best->part +
+                          ") look like they fit together, but their sizes aren't linked; write both from one parameter "
+                          "(the fit as another: \"pin_d\" and \"pin_d + clearance\")"});
+  }
 }
 
 }  // namespace
@@ -104,6 +205,7 @@ std::vector<LintIssue> lintDocument(const Document& doc) {
                             "); make it a named parameter"});
     }
   }
+  lintMatingValues(doc, skeleton, partOf, issues);
   return issues;
 }
 
