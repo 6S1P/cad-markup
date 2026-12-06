@@ -18,7 +18,7 @@ bool cosmetic(const std::string& type) { return type == "fillet" || type == "cha
 // Holes are left out: drilling through a rounded body is normal practice.
 bool solidStep(const std::string& type) {
   return type == "extrude" || type == "revolve" || type == "linear_pattern" ||
-         type == "circular_pattern" || type == "mirror";
+         type == "circular_pattern" || type == "mirror" || type == "sweep" || type == "loft";
 }
 
 std::string number(double v) {

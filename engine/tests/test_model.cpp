@@ -94,7 +94,7 @@ TEST_CASE("parser errors") {
             .find("depends on itself") != std::string::npos);
   CHECK(parseError(R"({"version": 2, "features": []})").find("newer") != std::string::npos);
   CHECK(parseError(R"({"version": 1, "units": "inch", "features": []})").find("mm") != std::string::npos);
-  CHECK(parseError(R"({"version": 1, "features": [{"id": "x", "type": "loft"}]})").find("unknown type") !=
+  CHECK(parseError(R"({"version": 1, "features": [{"id": "x", "type": "warp"}]})").find("unknown type") !=
         std::string::npos);
   CHECK(parseError(R"({"version": 1, "rollback": "nope", "features": []})").find("rollback") != std::string::npos);
   CHECK(parseError("{not json").find("not valid JSON") != std::string::npos);
