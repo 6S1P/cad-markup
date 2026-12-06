@@ -11,6 +11,7 @@
 #include <QDebug>
 #include <QFormLayout>
 #include <QInputDialog>
+#include <functional>
 #include <set>
 #include <QApplication>
 #include <QButtonGroup>
@@ -224,6 +225,12 @@ void MainWindow::buildUi() {
   });
   connect(sketchEditor_, &SketchEditor::editOps, this, [this](const OpList& ops, const QString&) {
     if (!editId_.isEmpty()) edit(ops.ops, "Edit " + ownerLabel(editId_), editGroup_);
+  });
+  connect(viewer_, &Viewer::depthDragged, this, [this](double depth, bool) { setEditDepth(depth); });
+  connect(viewer_, &Viewer::depthEditRequested, this, [this]() {
+    bool ok = false;
+    const double depth = QInputDialog::getDouble(this, "Depth", "Depth (mm):", viewer_->depthHandleDepth(), 0.01, 1e6, 3, &ok);
+    if (ok) setEditDepth(depth);
   });
   connect(editPanel_, &EditFeaturePanel::accepted, this, &MainWindow::acceptEdit);
   connect(editPanel_, &EditFeaturePanel::cancelled, this, &MainWindow::cancelEdit);
@@ -1357,6 +1364,7 @@ void MainWindow::onRebuilt(BuildPtr r) {
     editPanel_->setBuild(r);
     editPanel_->setStatus(r->status(editId_.toStdString()));
     refreshEditSelection(r);
+    updateDepthHandle();
   } else {
     showProperties(props_->featureId());
   }
@@ -1447,6 +1455,7 @@ void MainWindow::showEditTarget(const json& feature, bool sketch, int pick) {
     viewer_->endSketch();
   }
   viewer_->setPreviewFeature(sketch ? QString() : editId_);
+  updateDepthHandle();
   editPanel_->showFeature(feature, model_->doc(), model_->last());
   editPanel_->setStatus(model_->last() ? model_->last()->status(editId_.toStdString()) : nullptr);
   propertyStack_->setCurrentWidget(editPanel_);
@@ -1571,6 +1580,64 @@ void MainWindow::cancelEdit() {
   finishEditUi();
 }
 
+// SolidWorks' drag arrow: from the middle of the profile along the extrude, as long as the depth.
+void MainWindow::updateDepthHandle() {
+  const BuildPtr r = model_->last();
+  json f;
+  if (!editId_.isEmpty() && editMode_ != "sketch")
+    for (const auto& g : model_->doc().value("features", json::array()))
+      if (g.value("id", "") == editId_.toStdString()) f = g;
+  if (!r || !f.is_object() || f.value("type", "") != "extrude" || f.value("through_all", false) || !f.contains("sketch") ||
+      !f["sketch"].is_string() || !r->sketchFrames.count(f["sketch"].get<std::string>())) {
+    viewer_->setDepthHandle(false);
+    return;
+  }
+  const std::string sketchId = f["sketch"];
+  double depth = 0;
+  if (f.contains("depth") && f["depth"].is_number()) depth = f["depth"].get<double>();
+  else if (f.contains("depth") && f["depth"].is_string()) {
+    const auto& params = r->paramsOf(editId_.toStdString());
+    const auto it = params.find(f["depth"].get<std::string>());
+    if (it != params.end()) depth = it->second;
+    else {  // an expression: read the depth off the built body is not possible, so no handle
+      viewer_->setDepthHandle(false);
+      return;
+    }
+  }
+  // Profile middle: the box around every number pair in the sketch's entities (sketch units).
+  double lo[2] = {1e300, 1e300}, hi[2] = {-1e300, -1e300};
+  std::function<void(const json&)> walk = [&](const json& j) {
+    if (j.is_array() && j.size() == 2 && j[0].is_number() && j[1].is_number()) {
+      for (int i = 0; i < 2; ++i) { lo[i] = std::min(lo[i], j[i].get<double>()); hi[i] = std::max(hi[i], j[i].get<double>()); }
+    } else if (j.is_array() || j.is_object())
+      for (const auto& c : j) walk(c);
+  };
+  for (const auto& g : model_->doc().value("features", json::array()))
+    if (g.value("id", "") == sketchId) walk(g.value("entities", json::array()));
+  const cad::Frame& fr = r->sketchFrames.at(sketchId);
+  const cad::Vec2 mid = lo[0] <= hi[0] ? cad::Vec2{(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2} : cad::Vec2{0, 0};
+  cad::Vec3 base = fr.toWorld(mid), dir = fr.normal;
+  const std::string direction = f.value("direction", f.value("op", "") == "cut" ? "reverse" : "normal");
+  if (direction == "reverse") dir = dir * -1.0;
+  if (direction == "both") base = base - dir * (depth / 2);
+  viewer_->setDepthHandle(true, {base.x, base.y, base.z}, {dir.x, dir.y, dir.z}, depth);
+}
+
+void MainWindow::setEditDepth(double depth) {
+  if (editId_.isEmpty() || depth <= 0) return;
+  json f;
+  for (const auto& g : model_->doc().value("features", json::array()))
+    if (g.value("id", "") == editId_.toStdString()) f = g;
+  if (!f.is_object()) return;
+  const BuildPtr r = model_->last();
+  if (f.contains("depth") && f["depth"].is_string() && r && r->paramsOf(editId_.toStdString()).count(f["depth"].get<std::string>()))
+    edit({{{"op", "param"}, {"name", f["depth"].get<std::string>()}, {"value", depth}}}, "Edit " + ownerLabel(editId_), editGroup_);
+  else
+    edit({{{"op", "set"}, {"id", editId_.toStdString()}, {"path", "depth"}, {"value", depth}}}, "Edit " + ownerLabel(editId_), editGroup_);
+  for (const auto& g : model_->doc().value("features", json::array()))  // the panel shows the new depth
+    if (g.value("id", "") == editId_.toStdString()) editPanel_->showFeature(g, model_->doc(), model_->last());
+}
+
 void MainWindow::finishEditUi() {
   closingEdit_ = true;
   editId_.clear();
@@ -1583,6 +1650,7 @@ void MainWindow::finishEditUi() {
   sketchEditor_->clear();
   viewer_->endSketch();
   viewer_->setPreviewFeature({});
+  viewer_->setDepthHandle(false);
   viewer_->setPickMode({});
   edgesAct_->setChecked(editEdgesBefore_);
   propertyStack_->setCurrentWidget(props_);
@@ -2263,7 +2331,13 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
         }
         else if (item == "accept") acceptEdit();
         else if (item == "cancel") cancelEdit();
-        else if (item.startsWith("set=") && !editId_.isEmpty()) {
+        else if (item.startsWith("depthdrag=")) {  // drag the depth arrow's tip to where depth N would be
+          if (viewer_->depthHandleShown()) {
+            const double want = item.mid(10).toDouble(), now = viewer_->depthHandleDepth();
+            const QPointF a = viewer_->depthHandleBase(), t = viewer_->depthHandleTip();
+            setEditDepth(std::round(viewer_->depthAtScreen(a + (t - a) * (want / now)) * 100) / 100);
+          }
+        } else if (item.startsWith("set=") && !editId_.isEmpty()) {
           const QString path = item.mid(4).section(':', 0, 0), value = item.mid(4).section(':', 1);
           bool number = false;
           const double n = value.toDouble(&number);
@@ -2400,6 +2474,7 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       report["refGeometry"] = viewer_->refGeometryCount();
       report["rollback"] = model_->doc().value("rollback", json());
       report["previewFaces"] = viewer_->previewFaceCount();
+      report["depthHandle"] = viewer_->depthHandleShown() ? viewer_->depthHandleDepth() : 0.0;
       report["sketchEntities"] = sketchEditor_->isVisible() ? sketchEditor_->entities() : json::array();
       report["sketchStatus"] = sketchEditor_->definitionStatus().toStdString();
       json docFeatures = json::array();

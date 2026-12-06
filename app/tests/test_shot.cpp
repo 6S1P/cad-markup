@@ -640,6 +640,11 @@ int main(int argc, char** argv) {
               !kept["cornerVisible"].toBool(),
           "command extrude: OK keeps the feature and brings the tree back");
     check(kept["previewFaces"].toInt() == 0, "command extrude: after OK the yellow preview is gone");
+    check(open["depthHandle"].toDouble() == 10, "command extrude: the depth arrow is shown, 10 mm long");
+    QJsonObject dragged = commandRun("extrude-drag", folders, "select=lid_sketch;extrude;depthdrag=8");
+    check(std::abs(dragged["depthHandle"].toDouble() - 8) < 0.05 && dragged["volume"].toDouble() < open["volume"].toDouble() - 1,
+          "command extrude: dragging the depth arrow to 8 mm makes it 8 mm deep");
+    check(kept["depthHandle"].toDouble() == 0, "command extrude: after OK the depth arrow is gone");
     QJsonObject dropped = commandRun("extrude-cancel", folders, "select=lid_sketch;extrude-cut;cancel");
     check(dropped["editing"].toString().isEmpty() && !hasFeature(dropped, "Cut-Extrude1"),
           "command extruded cut: Cancel removes the new feature");

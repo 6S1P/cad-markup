@@ -38,6 +38,9 @@
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <gp_Ax3.hxx>
+#include <AIS_TextLabel.hxx>
+#include <BRepPrimAPI_MakeCone.hxx>
+#include <TCollection_ExtendedString.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 
@@ -209,6 +212,11 @@ Aspect_VKeyMouse Viewer::buttons(Qt::MouseButtons b) const {
 
 void Viewer::mousePressEvent(QMouseEvent* e) {
   setFocus();
+  if (e->button() == Qt::LeftButton && nearDepthHandle(e->position())) {
+    handleDrag_ = true;
+    setCursor(Qt::SizeAllCursor);
+    return;
+  }
   // On a mark's badge (any tool but erase): drag to move the mark, click to go to its note.
   if (e->button() == Qt::LeftButton && markup_ && pickMode_.isEmpty() && tool_ != "erase" && !drafting_) {
     int point = -1;
@@ -243,6 +251,11 @@ void Viewer::clickSelect(const QPointF& at, Qt::KeyboardModifiers mods) {
 }
 
 void Viewer::mouseDoubleClickEvent(QMouseEvent* e) {
+  if (e->button() == Qt::LeftButton && nearDepthHandle(e->position())) {
+    handleDrag_ = false;
+    emit depthEditRequested();
+    return;
+  }
   if (e->button() == Qt::MiddleButton) {
     fit();
     return;
@@ -274,6 +287,12 @@ void Viewer::selectBody(const QString& partId, const QStringList& featureIds) {
 }
 
 void Viewer::mouseReleaseEvent(QMouseEvent* e) {
+  if (e->button() == Qt::LeftButton && handleDrag_) {
+    handleDrag_ = false;
+    unsetCursor();
+    emit depthDragged(handleDepth_, true);
+    return;
+  }
   if (e->button() == Qt::LeftButton && dragUid_) {
     int uid = dragUid_;
     if (dragged_) dragMark(e->position(), true);
@@ -297,6 +316,14 @@ void Viewer::mouseReleaseEvent(QMouseEvent* e) {
 }
 
 void Viewer::mouseMoveEvent(QMouseEvent* e) {
+  if (handleDrag_ && (e->buttons() & Qt::LeftButton)) {
+    const double depth = std::round(depthAtScreen(e->position()) * 100) / 100;
+    handleDepth_ = depth;  // the arrow follows the mouse; the model rebuilds on release
+    drawDepthHandle();
+    emit hintChanged(QString("Depth %1 mm: release to apply").arg(depth));
+    return;
+  }
+  if (!(e->buttons() & Qt::LeftButton) && handleOn_) setCursor(nearDepthHandle(e->position()) ? Qt::SizeAllCursor : Qt::ArrowCursor);
   if (dragUid_ && (e->buttons() & Qt::LeftButton)) {
     if (!dragged_ && QLineF(dragFrom_, e->position()).length() < 4) return;
     if (!dragged_) setCursor(Qt::ClosedHandCursor);
@@ -592,6 +619,99 @@ void Viewer::showResult(BuildPtr result) {
   update();
   qInfo().noquote() << QString("[perf] Viewer::showResult faces=%1 parts=%2 kept=%3 %4 ms")
                            .arg(faces).arg(partShapes_.size()).arg(keptPartsLast_).arg(timing.elapsed());
+}
+
+// The middle of the faces drawn yellow, and how their part is placed in the view.
+bool Viewer::previewFrame(gp_Pnt& center, gp_Trsf& placed) const {
+  if (previewId_.isEmpty() || ctx_.IsNull() || !result_) return false;
+  const std::string id = previewId_.toStdString();
+  Bnd_Box box;
+  Handle(AIS_ColoredShape) shape;
+  for (size_t i = 0; i < result_->faceOwner.size(); ++i) {
+    if (result_->faceOwner[i] != id) continue;
+    shape = partPresentation(partMap_.value(previewId_));
+    if (shape.IsNull() || int(i) + 1 > faceMap_.Extent()) return false;
+    BRepBndLib::Add(faceMap_(int(i) + 1), box);
+  }
+  if (box.IsVoid() || shape.IsNull()) return false;
+  double x0, y0, z0, x1, y1, z1;
+  box.Get(x0, y0, z0, x1, y1, z1);
+  placed = shape->LocalTransformation();
+  center = gp_Pnt((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2).Transformed(placed);
+  return true;
+}
+
+void Viewer::setDepthHandle(bool on, const P3& base, const P3& dir, double depth) {
+  handleOn_ = on && depth > 0;
+  handleBase_ = base;
+  handleDir_ = dir;
+  gp_Pnt center;
+  gp_Trsf placed;
+  if (handleOn_ && previewFrame(center, placed)) {  // follow the part where it is shown
+    gp_Dir d(dir[0], dir[1], dir[2]);
+    d.Transform(placed);
+    const gp_Pnt a = center.Translated(gp_Vec(d) * (-depth / 2));
+    handleBase_ = {a.X(), a.Y(), a.Z()};
+    handleDir_ = {d.X(), d.Y(), d.Z()};
+  }
+  handleDepth_ = depth;
+  if (!handleDrag_) drawDepthHandle();
+}
+
+void Viewer::drawDepthHandle() {
+  if (ctx_.IsNull()) return;
+  for (const auto& o : handleObjs_) ctx_->Remove(o, false);
+  handleObjs_.clear();
+  if (handleOn_) {
+    const gp_Pnt a(handleBase_[0], handleBase_[1], handleBase_[2]);
+    const gp_Dir d(handleDir_[0], handleDir_[1], handleDir_[2]);
+    const gp_Pnt tip = a.Translated(gp_Vec(d) * handleDepth_);
+    const double cone = std::max(2.0, handleDepth_ * 0.15);
+    auto show = [this](const TopoDS_Shape& shape) {
+      Handle(AIS_Shape) s = new AIS_Shape(shape);
+      s->SetColor(kHighlight);
+      s->SetWidth(2.5);
+      ctx_->Display(s, AIS_Shaded, -1, false);
+      ctx_->SetZLayer(s, Graphic3d_ZLayerId_Topmost);  // drawn over the model
+      ctx_->Deactivate(s);
+      handleObjs_.push_back(s);
+    };
+    try {
+      show(TopoDS_Shape(BRepBuilderAPI_MakeEdge(a, tip).Edge()));
+      show(BRepPrimAPI_MakeCone(gp_Ax2(tip, d), cone * 0.45, 0, cone).Shape());
+    } catch (const Standard_Failure&) {
+    }
+    Handle(AIS_TextLabel) label = new AIS_TextLabel();
+    label->SetText(TCollection_ExtendedString(QString("%1 mm").arg(handleDepth_, 0, 'g', 5).toStdWString().c_str()));
+    label->SetPosition(tip.Translated(gp_Vec(d) * cone * 1.6));
+    label->SetColor(kHighlight);
+    label->SetHeight(22);
+    label->SetFontAspect(Font_FA_Bold);
+    ctx_->Display(label, false);
+    ctx_->SetZLayer(label, Graphic3d_ZLayerId_Topmost);
+    ctx_->Deactivate(label);
+    handleObjs_.push_back(label);
+  }
+  if (!view_.IsNull()) view_->Invalidate();
+  update();
+}
+
+QPointF Viewer::depthHandleTip() const {
+  return toScreen({handleBase_[0] + handleDir_[0] * handleDepth_, handleBase_[1] + handleDir_[1] * handleDepth_,
+                   handleBase_[2] + handleDir_[2] * handleDepth_});
+}
+
+bool Viewer::nearDepthHandle(const QPointF& p) const {
+  return handleOn_ && QLineF(depthHandleTip(), p).length() < 14;
+}
+
+// The depth whose tip is nearest p, along the arrow as it appears on screen.
+double Viewer::depthAtScreen(const QPointF& p) const {
+  const QPointF a = toScreen(handleBase_), t = depthHandleTip(), d = t - a;
+  const double l2 = d.x() * d.x() + d.y() * d.y();
+  if (l2 < 1e-6) return handleDepth_;
+  const double s = ((p - a).x() * d.x() + (p - a).y() * d.y()) / l2;
+  return std::max(0.01, s * handleDepth_);
 }
 
 void Viewer::setPreviewFeature(const QString& id) {

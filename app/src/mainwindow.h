@@ -142,6 +142,9 @@ private:
   void acceptEdit();
   void cancelEdit();
   void finishEditUi();
+  // The extrude depth arrow while an extrude is open; setDepth changes its depth (or its parameter).
+  void updateDepthHandle();
+  void setEditDepth(double depth);
   void closeEditForExternal(const QString& reason);
   void refreshEditSelection(BuildPtr build);
   void toggleEditPick(int index);

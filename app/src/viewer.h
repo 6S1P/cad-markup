@@ -14,6 +14,8 @@
 
 #include <AIS_ColoredShape.hxx>
 #include <AIS_InteractiveContext.hxx>
+#include <gp_Pnt.hxx>
+#include <gp_Trsf.hxx>
 #include <AIS_ViewController.hxx>
 #include <Graphic3d_ClipPlane.hxx>
 #include <Graphic3d_Camera.hxx>
@@ -66,6 +68,15 @@ public:
   int refGeometryCount() const { return int(refObjs_.size()); }
   // While a feature is edited its faces are drawn yellow, as SolidWorks previews a feature.
   void setPreviewFeature(const QString& id);
+  // Extrude depth handle (SolidWorks): an arrow from base along dir, depth long. Dragging its
+  // tip changes the depth; double-clicking it asks for a value. off = hide.
+  void setDepthHandle(bool on, const P3& base = {}, const P3& dir = {}, double depth = 0);
+  bool depthHandleShown() const { return handleOn_; }
+  // As if the tip were dragged to screen point p: the depth it gives (for tests).
+  double depthAtScreen(const QPointF& p) const;
+  QPointF depthHandleTip() const;
+  QPointF depthHandleBase() const { return toScreen(handleBase_); }
+  double depthHandleDepth() const { return handleDepth_; }
   int previewFaceCount() const { return previewFaces_; }  // scripted selection (test runs)
   // The whole body (an assembly part, "" for a single-part model) as the selection.
   void selectBody(const QString& partId, const QStringList& featureIds);
@@ -122,6 +133,8 @@ signals:
   void hoverPartChanged(const QString& partId);  // the part under the mouse ("" = none)
   void partMenuRequested(const QString& partId, const QPoint& globalPos);  // right-click without dragging
   void markClicked(int uid);
+  void depthDragged(double depth, bool finished);
+  void depthEditRequested();
   void hintChanged(const QString& hint);
   void viewChanged();
 
@@ -212,6 +225,13 @@ private:
   std::vector<Handle(AIS_InteractiveObject)> markObjs_;
   std::vector<Handle(AIS_InteractiveObject)> refObjs_;  // reference planes and axes
   QString previewId_;
+  bool handleOn_ = false, handleDrag_ = false;
+  P3 handleBase_{}, handleDir_{};
+  double handleDepth_ = 0;
+  std::vector<Handle(AIS_InteractiveObject)> handleObjs_;
+  void drawDepthHandle();
+  bool previewFrame(gp_Pnt& center, gp_Trsf& placed) const;  // middle of the yellow faces, as shown
+  bool nearDepthHandle(const QPointF& p) const;
   int previewFaces_ = 0;
   void applyPreview();
   Mark draft_;           // the mark being drawn (empty type = none)

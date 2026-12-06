@@ -58,3 +58,4 @@ App tests: windows are invisible in `--shot` runs (PR #65); never run them on sc
 - M4 Hole Wizard counterbore -> m4-counterbore (base m4-refgeometry).
 - M4 rollback bar drag -> m4-rollback-bar (base m4-counterbore).
 - M3 yellow preview -> m3-preview (base m4-rollback-bar).
+- M3 depth drag arrow + M4 edit depth in place -> m3-depth-handle (base m3-preview): an open extrude shows an arrow on the part, as long as its depth with a "N mm" label; drag its tip to change the depth, double-click it to type one (a depth set by a parameter changes that parameter). Other dimensions are still edited in the PropertyManager.
