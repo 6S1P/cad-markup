@@ -51,7 +51,7 @@ token the app writes to `~/.cad-markup/desktop.json`. If the app isn't open, the
 ## Build from source (Windows, MSYS2)
 
 ```sh
-C:\msys64\usr\bin\bash.exe -lc "pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,opencascade,nlohmann-json,doctest,qt6-base,qt6-httpserver,qt6-tools,qt6-svg}"
+C:\msys64\usr\bin\bash.exe -lc "pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,opencascade,nlohmann-json,eigen3,doctest,qt6-base,qt6-httpserver,qt6-tools,qt6-svg}"
 export PATH=/c/msys64/ucrt64/bin:$PATH
 cmake -S engine -B engine/build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build engine/build
 ctest --test-dir engine/build --output-on-failure

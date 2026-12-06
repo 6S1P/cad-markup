@@ -1,5 +1,5 @@
 {
   "name": "cadengine",
   "version-string": "0.1.0",
-  "dependencies": ["opencascade", "nlohmann-json", "doctest"]
+  "dependencies": ["opencascade", "nlohmann-json", "eigen3", "doctest"]
 }
