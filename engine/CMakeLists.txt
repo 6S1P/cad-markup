@@ -53,11 +53,12 @@ target_compile_options(cadengine_cli PRIVATE ${CADENGINE_WARNINGS})
 if(CADENGINE_TESTS)
   find_package(doctest REQUIRED)
   enable_testing()
-  add_executable(cadengine_tests tests/test_main.cpp tests/test_model.cpp tests/test_engine.cpp tests/test_docops.cpp tests/test_patterns.cpp tests/test_parts.cpp tests/test_relations.cpp)
+  add_executable(cadengine_tests tests/test_main.cpp tests/test_model.cpp tests/test_engine.cpp tests/test_docops.cpp tests/test_patterns.cpp tests/test_parts.cpp tests/test_relations.cpp tests/test_checks.cpp tests/test_speed.cpp)
   target_link_libraries(cadengine_tests PRIVATE cadengine doctest::doctest)
   target_compile_options(cadengine_tests PRIVATE ${CADENGINE_WARNINGS})
   target_compile_definitions(cadengine_tests PRIVATE
     CADENGINE_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples"
+    CADENGINE_APP_TESTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../app/tests"
     CADENGINE_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
   include(doctest)
   doctest_discover_tests(cadengine_tests)

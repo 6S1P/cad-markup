@@ -64,6 +64,7 @@ if(CADMARKUP_TESTS)
   target_compile_definitions(test_markup PRIVATE CADMARKUP_TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../test")
   target_link_libraries(test_markup PRIVATE Qt6::Core Qt6::Test doctest::doctest)
   add_test(NAME markup COMMAND test_markup)
+  set_tests_properties(markup PROPERTIES TIMEOUT 60)
 
   add_executable(test_shot tests/test_shot.cpp)
   target_link_libraries(test_shot PRIVATE Qt6::Gui)
