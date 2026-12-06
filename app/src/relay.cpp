@@ -17,6 +17,7 @@
 #include "mainwindow.h"
 #include "selectors.h"
 #include "kicad.h"
+#include "lint.h"
 #include <QHttpServerConfiguration>
 #include "stepcheck.h"
 #include "viewer.h"
@@ -442,9 +443,22 @@ QString Relay::summary() const {
     out << "Reference meshes (shown for markup; not editable, not part of the solid):";
     for (const auto& m : doc["meshes"]) out << QString("  %1 · \"%2\" · %3").arg(s(m.value("id", "")), s(m.value("name", "")), s(m.value("file", "")));
   }
+  const QStringList hints = lint();
+  if (!hints.isEmpty()) out << "Model lint (modeling-practice hints; fix them when you touch those features):\n" + hints.join("\n");
   QString sel = win_->selectionContext();
   if (!sel.isEmpty()) out << "The user has selected: " + sel;
   return out.join("\n");
+}
+
+QStringList Relay::lint() const {
+  QStringList out;
+  try {
+    for (const auto& i : cad::lintDocument(cad::parseDocument(win_->model()->doc().dump())))
+      out << "- " + s(i.rule) + ": " + s(i.message);
+  } catch (const std::exception&) {
+    // a document that does not parse is reported as a rebuild error instead
+  }
+  return out;
 }
 
 QFuture<json> Relay::listen(RelaySession& sess, int timeoutS) {
@@ -646,6 +660,7 @@ QFuture<json> Relay::callTool(const QString& sid, const QString& name, const jso
       QString label = "AI: " + s(args.value("summary", "edit"));
       QString group = "ai-" + (turn_.isEmpty() ? newTurn() : turn_) + "-" + sid;
       BuildPtr before = model->last();
+      const QStringList lintBefore = lint();
       QString err = win_->edit(ops, label, group);
       if (!err.isEmpty()) {
         emit step(sid, "Edit refused: " + err, true);
@@ -654,7 +669,7 @@ QFuture<json> Relay::callTool(const QString& sid, const QString& name, const jso
       const cad::Change* change = model->history().nextUndo();
       win_->showAiChange(*change, before);
       emit edited(sid, group);
-      return model->built().then(this, [this](BuildPtr r) {
+      return model->built().then(this, [this, lintBefore](BuildPtr r) {
         QStringList out;
         int errors = 0;
         for (const auto& f : r->features) {
@@ -671,6 +686,10 @@ QFuture<json> Relay::callTool(const QString& sid, const QString& name, const jso
         QString head = !r->error.isEmpty() ? "Rebuild failed: " + r->error
                        : errors ? QString("Applied, but %1 feature(s) failed. Fix them before replying:").arg(errors)
                                 : QString("Applied and rebuilt OK. Volume %1 mm³, %2 faces.").arg(fmt(r->volume)).arg(r->faceCount);
+        QStringList hints;
+        for (const QString& h : lint())
+          if (!lintBefore.contains(h)) hints << h;
+        if (!hints.isEmpty()) out << "New model lint (modeling-practice hints):" << hints;
         return done(head + (out.isEmpty() ? "" : "\n" + out.join("\n")), errors > 0 || !r->error.isEmpty());
       });
     }

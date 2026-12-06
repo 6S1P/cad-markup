@@ -10,6 +10,7 @@
 
 #include "engine.h"
 #include "kernel.h"
+#include "lint.h"
 #include "model.h"
 
 using namespace cad;
@@ -100,6 +101,9 @@ int main(int argc, char** argv) {
     }
     report["features"] = feats;
     report["parameters"] = res.parameters;
+    json lint = json::array();
+    for (const auto& i : lintDocument(doc)) lint.push_back({{"feature", i.feature}, {"rule", i.rule}, {"message", i.message}});
+    if (!lint.empty()) report["lint"] = lint;
     if (!res.parts.empty()) {
       json parts = json::array();
       for (const auto& p : res.parts) {

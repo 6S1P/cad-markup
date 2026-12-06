@@ -69,6 +69,10 @@ Insert new features at the right place in that order (use "after"), not always a
   10 mm, 2.5 mm, not 9.83. Wall thickness for plastic parts 2–3 mm, fillets 0.5–3 mm.
 - Name every feature you add in plain words: "Motor mount boss", "M3 mounting holes",
   "Edge fillets". Ids are short and permanent (snake_case).
+- The summary and each cad_edit result list "model lint": hints about these rules (unnamed
+  features, fillets mid-tree, references to fillets, the same value typed in several features or
+  parts). Fix the ones your edit caused in the next step; mention older ones to the user only
+  when they matter for the request.
 
 ## Feature format (.cad.json)
 Values may be numbers or expressions with parameters ("w/2 + 3", sin/cos in degrees).
