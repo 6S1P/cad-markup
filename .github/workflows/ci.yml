@@ -1,0 +1,74 @@
+# Checks every pull request: builds the engine and the app, runs the engine tests and the
+# MCP bridge test. `main` always works (CONTRIBUTING.md), so this runs before anything merges.
+# The app tests open real windows and render with OpenGL; the runner has no GPU, so they run
+# but don't fail the check yet (their output is uploaded) until they are known to work there.
+name: CI
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true   # a new push to the PR replaces the old run
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          release: false  # the runner's own MSYS2 in C:\msys64
+          update: false
+          path-type: inherit
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-opencascade mingw-w64-ucrt-x86_64-nlohmann-json mingw-w64-ucrt-x86_64-eigen3
+            mingw-w64-ucrt-x86_64-doctest
+            mingw-w64-ucrt-x86_64-qt6-base mingw-w64-ucrt-x86_64-qt6-httpserver mingw-w64-ucrt-x86_64-qt6-tools
+            mingw-w64-ucrt-x86_64-qt6-svg
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Engine build and tests
+        shell: msys2 {0}
+        run: |
+          cmake -S engine -B engine/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build engine/build
+          ctest --test-dir engine/build --output-on-failure
+
+      - name: Bridge test
+        shell: pwsh
+        run: |
+          npm ci
+          npm test
+
+      - name: App build
+        shell: msys2 {0}
+        run: |
+          cmake -S app -B app/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build app/build
+
+      - name: App tests (not blocking yet)
+        id: apptests
+        continue-on-error: true
+        shell: msys2 {0}
+        env:
+          CAD_MARKUP_PROFILE: ${{ runner.temp }}/cadmarkup-profile
+        run: ctest --test-dir app/build --output-on-failure
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: app-test-output
+          path: app/build/Testing/
+          if-no-files-found: ignore
