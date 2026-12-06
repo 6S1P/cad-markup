@@ -229,6 +229,7 @@ RebuildResult Engine::rebuild(const Document& doc) {
           placed.key = key;
           placed.shape = (angle == 0 && dot(at, at) == 0) ? st.body : kernel_.place(st.body, axis, angle, at);
           placed.volume = kernel_.volume(placed.shape);
+          placed.bounds = kernel_.bounds(placed.shape);
         }
         placedNow[p.id] = placed;
         bodies.push_back(placed.shape);
@@ -236,6 +237,7 @@ RebuildResult Engine::rebuild(const Document& doc) {
         res.faceLook.insert(res.faceLook.end(), st.faceLook.begin(), st.faceLook.end());
         res.faceLook.resize(res.faceOwner.size());
         pr.volume = placed.volume;
+        pr.bounds = placed.bounds;
         pr.key = key;
       }
       pr.faceCount = int(res.faceOwner.size()) - pr.faceStart;

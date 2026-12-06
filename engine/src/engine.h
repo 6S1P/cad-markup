@@ -29,6 +29,7 @@ struct PartResult {
   std::string id, name;
   int faceStart = 0, faceCount = 0;
   double volume = 0;
+  std::array<Vec3, 2> bounds{};  // of the placed part
   std::string error;  // bad placement
   // Changes exactly when the placed part's shape changes (its features or its placement). A
   // part whose key is unchanged comes out as the very same shape, so a viewer can keep it.
@@ -74,6 +75,7 @@ private:
     std::string key;  // the part's last step key + its evaluated placement
     Shape shape;
     double volume = 0;
+    std::array<Vec3, 2> bounds{};
   };
   Kernel& kernel_;
   std::map<std::string, Step> cache_;  // key = hash of everything this step depends on

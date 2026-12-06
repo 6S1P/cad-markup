@@ -12,6 +12,11 @@
 #include <tuple>
 #include <sstream>
 
+#include <filesystem>
+#include <fstream>
+
+#include <BinTools.hxx>
+#include <Standard_Version.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
@@ -855,7 +860,150 @@ public:
     });
   }
 
+  void setStepCache(const std::string& dir) override { stepCache_ = dir; }
+
   Shape readStep(const std::string& path, std::vector<FaceLookPtr>* looks) override {
+    const std::string cached = stepCacheFile(path);
+    if (cached.empty()) return readStepFile(path, looks);
+    std::vector<FaceLookPtr> all;
+    Shape s = readCachedStep(cached, all);
+    if (!s) {
+      s = readStepFile(path, &all);
+      writeCachedStep(cached, s, all);
+    }
+    if (looks) *looks = std::move(all);
+    return s;
+  }
+
+private:
+  std::string stepCache_;
+  static bool writeCachedShape(const std::string& base, const TopoDS_Shape& s) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    {
+      std::ofstream out(fs::u8path(base + ".brep.tmp"), std::ios::binary);
+      BinTools::Write(s, out, Standard_False, Standard_False, BinTools_FormatVersion_CURRENT);
+      if (!out) return false;
+    }
+    fs::rename(fs::u8path(base + ".brep.tmp"), fs::u8path(base + ".brep"), ec);
+    return !ec;
+  }
+
+  // "<cache>/<hash>" for a STEP file ("" = no cache, or the file can't be looked at).
+  std::string stepCacheFile(const std::string& path) {
+    if (stepCache_.empty()) return {};
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path p = fs::u8path(path);
+    const auto size = fs::file_size(p, ec);
+    if (ec) return {};
+    const auto time = fs::last_write_time(p, ec).time_since_epoch().count();
+    if (ec) return {};
+    std::string text = fs::absolute(p, ec).u8string() + "|" + std::to_string(size) + "|" + std::to_string(time) +
+                       "|" OCC_VERSION_COMPLETE "|step cache 1";
+    uint64_t h = 1469598103934665603ull;
+    for (unsigned char c : text) h = (h ^ c) * 1099511628211ull;
+    char buf[17];
+    std::snprintf(buf, sizeof buf, "%016llx", static_cast<unsigned long long>(h));
+    return stepCache_ + "/" + buf;
+  }
+
+  // The cached shape and its looks, or null if there is none (or it doesn't fit).
+  Shape readCachedStep(const std::string& base, std::vector<FaceLookPtr>& looks) {
+    namespace fs = std::filesystem;
+    try {
+      std::ifstream shapeIn(fs::u8path(base + ".brep"), std::ios::binary);
+      std::ifstream looksIn(fs::u8path(base + ".looks"), std::ios::binary);
+      if (!shapeIn || !looksIn) return nullptr;
+      std::string magic;
+      size_t nLooks = 0, nFaces = 0;
+      looksIn >> magic >> nLooks >> nFaces;
+      if (magic != "cadlooks1" || !looksIn) return nullptr;
+      std::vector<FaceLookPtr> table;
+      for (size_t i = 0; i < nLooks; ++i) {
+        auto l = std::make_shared<FaceLook>();
+        looksIn >> l->colored >> l->r >> l->g >> l->b;
+        looksIn.get();  // the space before the component
+        std::getline(looksIn, l->component);
+        table.push_back(l);
+      }
+      looks.assign(nFaces, nullptr);
+      for (size_t i = 0; i < nFaces; ++i) {
+        long k = -1;
+        looksIn >> k;
+        if (k >= 0 && size_t(k) < table.size()) looks[i] = table[size_t(k)];
+      }
+      if (!looksIn) return nullptr;
+      TopoDS_Shape s;
+      guarded("STEP cache read", [&] {
+        BinTools::Read(s, shapeIn);
+        return 0;
+      });
+      if (s.IsNull()) return nullptr;
+      TopTools_IndexedMapOfShape faces;
+      TopExp::MapShapes(s, TopAbs_FACE, faces);
+      if (size_t(faces.Extent()) != nFaces) return nullptr;
+      std::error_code ec;  // used now: the cache keeps what was used last
+      fs::last_write_time(fs::u8path(base + ".brep"), fs::file_time_type::clock::now(), ec);
+      return wrap(s);
+    } catch (...) {
+      return nullptr;  // a broken cache file: read the STEP instead
+    }
+  }
+
+  void writeCachedStep(const std::string& base, const Shape& s, const std::vector<FaceLookPtr>& looks) {
+    namespace fs = std::filesystem;
+    try {
+      std::error_code ec;
+      fs::create_directories(fs::u8path(stepCache_), ec);
+      std::map<const FaceLook*, size_t> index;
+      std::vector<const FaceLook*> table;
+      for (const auto& l : looks)
+        if (l && !index.count(l.get())) {
+          index[l.get()] = table.size();
+          table.push_back(l.get());
+        }
+      std::ostringstream text;
+      text.precision(9);  // a float, exactly
+      text << "cadlooks1 " << table.size() << " " << looks.size() << "\n";
+      for (const FaceLook* l : table) {
+        std::string component = l->component;
+        std::replace(component.begin(), component.end(), '\n', ' ');
+        text << int(l->colored) << " " << l->r << " " << l->g << " " << l->b << " " << component << "\n";
+      }
+      for (const auto& l : looks) text << (l ? long(index[l.get()]) : -1L) << "\n";
+      // Write next to the target and rename, so a half-written file is never read.
+      {
+        std::ofstream out(fs::u8path(base + ".looks.tmp"), std::ios::binary);
+        out << text.str();
+        if (!out) return;
+      }
+      fs::rename(fs::u8path(base + ".looks.tmp"), fs::u8path(base + ".looks"), ec);
+      if (ec || !writeCachedShape(base, occ(s))) return;
+      pruneStepCache();
+    } catch (...) {
+      // No cache this time; the import itself worked.
+    }
+  }
+
+  // Keeps the 30 most recently used files (a few big boards are tens of MB each).
+  void pruneStepCache() {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    std::vector<std::pair<fs::file_time_type, fs::path>> files;
+    for (const auto& e : fs::directory_iterator(fs::u8path(stepCache_), ec))
+      if (e.path().extension() == ".brep") files.emplace_back(e.last_write_time(ec), e.path());
+    if (files.size() <= 30) return;
+    std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    for (size_t i = 30; i < files.size(); ++i) {
+      fs::remove(files[i].second, ec);
+      fs::path looks = files[i].second;
+      fs::remove(looks.replace_extension(".looks"), ec);
+    }
+  }
+
+public:
+  Shape readStepFile(const std::string& path, std::vector<FaceLookPtr>* looks) {
     return guarded("STEP import", [&] {
       // Read as an XCAF document so the file's colors and names come along.
       Handle(XCAFApp_Application) app = XCAFApp_Application::GetApplication();

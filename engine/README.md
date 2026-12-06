@@ -73,7 +73,7 @@ packages are listed. Works with OCCT 7.6 (Ubuntu) and 7.9 (MSYS2).
 ## CLI
 
 ```sh
-cadengine model.cad.json [--step out.step] [--stl out.stl] [--mesh out.json]
+cadengine model.cad.json [--step out.step] [--stl out.stl] [--mesh out.json] [--step-cache dir]
 ```
 
 Prints a JSON report on stdout:
@@ -104,6 +104,10 @@ is still built from the others), `2` the file could not be used (`{"ok": false, 
 `--mesh` writes `{"positions": [...], "normals": [...], "indices": [...], "faces":
 [{"start", "count", "feature"}]}`: triangle index ranges per B-rep face plus the feature
 that owns each face, so a viewer maps a click to a face and then to the feature to edit.
+
+`--step-cache dir` keeps a binary copy of every STEP file it imports in `dir` (keyed by the
+file's path, size and date), so the next import of the same file loads 4-5x faster. The app
+uses `<cache folder>/step`; it keeps the 30 most recently used files and is safe to delete.
 
 ## The `.cad.json` format
 

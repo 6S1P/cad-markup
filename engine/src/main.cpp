@@ -1,5 +1,5 @@
 // cadengine CLI: rebuild a .cad.json model, print a JSON report, optionally export.
-//   cadengine model.cad.json [--step out.step] [--stl out.stl] [--mesh out.json]
+//   cadengine model.cad.json [--step out.step] [--stl out.stl] [--mesh out.json] [--step-cache dir]
 // Exit code: 0 = all features ok, 1 = some feature failed, 2 = the file could not be used.
 #include <chrono>
 #include <cmath>
@@ -17,7 +17,7 @@ using namespace cad;
 namespace {
 
 int usage() {
-  std::cerr << "usage: cadengine model.cad.json [--step out.step] [--stl out.stl] [--mesh out.json]\n";
+  std::cerr << "usage: cadengine model.cad.json [--step out.step] [--stl out.stl] [--mesh out.json] [--step-cache dir]\n";
   return 2;
 }
 
@@ -60,7 +60,7 @@ json meshJson(const Mesh& m, const std::vector<std::string>& owner, const std::v
 }  // namespace
 
 int main(int argc, char** argv) {
-  std::string input, stepOut, stlOut, meshOut;
+  std::string input, stepOut, stlOut, meshOut, stepCache;
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
     auto value = [&](std::string& out) {
@@ -71,6 +71,7 @@ int main(int argc, char** argv) {
     if (a == "--step") { if (!value(stepOut)) return usage(); }
     else if (a == "--stl") { if (!value(stlOut)) return usage(); }
     else if (a == "--mesh") { if (!value(meshOut)) return usage(); }
+    else if (a == "--step-cache") { if (!value(stepCache)) return usage(); }
     else if (a == "-h" || a == "--help") { usage(); return 0; }
     else if (!a.empty() && a[0] == '-') return usage();
     else if (input.empty()) input = a;
@@ -84,6 +85,7 @@ int main(int argc, char** argv) {
     Document doc = loadDocument(input);
     double parseMs = msSince(t0);
     auto kernel = makeOcctKernel();
+    kernel->setStepCache(stepCache);
     Engine engine(*kernel);
     RebuildResult res = engine.rebuild(doc);
 

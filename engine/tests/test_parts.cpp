@@ -51,6 +51,10 @@ TEST_CASE("two parts: each builds on its own, the lid is moved and turned") {
   auto b = kernel().bounds(r.body);
   CHECK(b[1].z == doctest::Approx(32).epsilon(1e-6));
   CHECK(b[0].y == doctest::Approx(-20).epsilon(1e-6));
+  // Each part reports its own placed box (the app adds them up instead of measuring the whole).
+  CHECK(r.parts[1].bounds[0].z == doctest::Approx(30).epsilon(1e-6));
+  CHECK(r.parts[1].bounds[1].y == doctest::Approx(20).epsilon(1e-6));
+  CHECK(r.parts[0].bounds[1].z == doctest::Approx(10).epsilon(1e-6));
 }
 
 TEST_CASE("parts: a document without parts is unchanged; features default to the first part") {

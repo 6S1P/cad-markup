@@ -158,6 +158,9 @@ public:
   // Reads every solid of a STEP file. With `looks`, also fills one entry per face of the
   // result (null = no color and no component).
   virtual Shape readStep(const std::string& path, std::vector<FaceLookPtr>* looks = nullptr) = 0;
+  // A folder where readStep keeps what it read (a binary copy, much faster to load than the
+  // STEP), keyed by the file's path, size and date. Empty (the default): no cache.
+  virtual void setStepCache(const std::string& dir) { (void)dir; }
 };
 
 std::unique_ptr<Kernel> makeOcctKernel();

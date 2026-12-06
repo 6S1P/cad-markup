@@ -3,6 +3,8 @@
 #include <QFutureWatcher>
 #include <QPromise>
 #include <QDebug>
+#include <QDir>
+#include <QStandardPaths>
 
 bool BuildResult::ok() const {
   if (!error.isEmpty()) return false;
@@ -29,6 +31,10 @@ AppModel::AppModel(QObject* parent) : QObject(parent) {
   pool_.setMaxThreadCount(1);
   pool_.setExpiryTimeout(-1);  // keep the one kernel thread alive
   kernel_ = cad::makeOcctKernel();
+  // Board / STEP imports load from a binary copy after the first time (MainBoard: 7 s -> 1.7 s).
+  const QString cache = qEnvironmentVariableIsSet("CAD_MARKUP_PROFILE") ? qEnvironmentVariable("CAD_MARKUP_PROFILE") + "/cache"
+                                                                     : QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+  kernel_->setStepCache(QDir::fromNativeSeparators(cache + "/step").toStdString());
   engine_ = std::make_unique<cad::Engine>(*kernel_);
 }
 
@@ -144,8 +150,24 @@ void AppModel::scheduleRebuild() {
         // Fill the shape's face/edge caches here, so the UI thread only reads them.
         r->faceCount = int(kernel->faces(r->body).size());
         kernel->edges(r->body);
-        r->volume = kernel->volume(r->body);
-        r->bbox = kernel->bounds(r->body);
+        if (rr.parts.empty()) {
+          r->volume = kernel->volume(r->body);
+          r->bbox = kernel->bounds(r->body);
+        } else {
+          // From the parts: the engine keeps them for parts that did not change (a board's
+          // volume and box take seconds).
+          r->volume = 0;
+          bool first = true;
+          for (const auto& p : rr.parts) {
+            if (p.faceCount == 0) continue;
+            r->volume += p.volume;
+            const cad::Vec3 lo = p.bounds[0], hi = p.bounds[1];
+            if (first) r->bbox = p.bounds;
+            r->bbox[0] = {std::min(r->bbox[0].x, lo.x), std::min(r->bbox[0].y, lo.y), std::min(r->bbox[0].z, lo.z)};
+            r->bbox[1] = {std::max(r->bbox[1].x, hi.x), std::max(r->bbox[1].y, hi.y), std::max(r->bbox[1].z, hi.z)};
+            first = false;
+          }
+        }
       }
     } catch (const std::exception& e) {
       r->error = QString::fromStdString(e.what());
