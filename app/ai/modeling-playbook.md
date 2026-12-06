@@ -102,6 +102,9 @@ Values may be numbers or expressions with parameters ("w/2 + 3", sin/cos in degr
   patterns see only it) and is then turned about its origin and moved. Build each part at the
   origin in its own coordinates and place it with "at"; set the list with {op: "parts", value}.
   Use parts only when the user wants separate pieces (box + lid), not for features of one solid.
+- Instances: the same part used several times (screws, standoffs, two identical buttons) is one
+  real part plus {"id": "screw_2", "name": "Screw 2", "instance_of": "screw_1", "at": [x, y, z]}
+  entries in "parts". Instances have no features; edit the part they copy.
 - feature "suppressed": true skips it; document "rollback": id stops the rebuild after it.
 - feature "folder": "Boss ears" (or "Bezel/Boss ears" to nest) groups it in a collapsible folder in the
   tree. Display only: it never changes the build order or geometry. Use folders for big parts

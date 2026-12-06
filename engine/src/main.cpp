@@ -111,6 +111,7 @@ int main(int argc, char** argv) {
       json parts = json::array();
       for (const auto& p : res.parts) {
         json j = {{"id", p.id}, {"name", p.name}, {"volume", round3(p.volume)}, {"faces", p.faceCount}};
+        if (!p.instanceOf.empty()) j["instance_of"] = p.instanceOf;
         if (!p.error.empty()) j["error"] = p.error;
         parts.push_back(j);
       }

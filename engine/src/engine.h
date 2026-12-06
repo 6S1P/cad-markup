@@ -33,6 +33,7 @@ struct PartResult {
   int faceStart = 0, faceCount = 0;
   double volume = 0;
   std::array<Vec3, 2> bounds{};  // of the placed part
+  std::string instanceOf;  // the part it is a copy of ("" = its own features)
   std::string error;  // bad placement
   // Changes exactly when the placed part's shape changes (its features or its placement). A
   // part whose key is unchanged comes out as the very same shape, so a viewer can keep it.

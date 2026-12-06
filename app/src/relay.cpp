@@ -410,6 +410,7 @@ QString Relay::summary() const {
     out << "Parts (an assembly: each part's features build its own solid, which is then placed; features without \"part\" belong to the first):";
     for (const auto& p : doc["parts"]) {
       QString line = QString("  %1 · \"%2\"").arg(s(p.value("id", "")), s(p.value("name", p.value("id", ""))));
+      if (p.contains("instance_of")) line += " · instance of " + s(p.value("instance_of", "")) + " (no features of its own)";
       if (p.contains("at")) line += " · at " + s(p["at"].dump());
       if (p.contains("rotate")) line += " · rotate " + s(p["rotate"].dump());
       if (b)

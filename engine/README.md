@@ -264,6 +264,10 @@ A document can hold several parts. List them in `"parts"` and give each feature 
 - The result is a compound of the placed parts; every face still knows its feature. The CLI
   report lists `parts` with volume and face count. Parts don't cut or join each other.
 - A document without `"parts"` is a single part, exactly as before.
+- **Instances.** `{"id": "screw_2", "name": "Screw 2", "instance_of": "screw_1", "at": [...]}` is
+  a copy of another part: no features of its own, the same solid built once, its own placement
+  (and the same display mesh, since placing shares the geometry). Change it by changing the
+  part it copies. Not an instance of an instance, and not the first part.
 - Doc op: `{"op": "parts", "value": [...]}` sets the list (a part still used by features
   can't be removed). Move a feature with `{"op": "set", "id", "path": "part", "value": "lid"}`.
 

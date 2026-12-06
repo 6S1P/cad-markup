@@ -30,6 +30,9 @@ struct Feature {
 struct Part {
   std::string id, name;
   json placement = json::object();  // {"at": [x, y, z], "rotate": {"axis": "z", "angle": 90}}
+  // Instancing: the id of the part this one is a copy of. It has no features of its own; its
+  // solid is that part's, built once, with its own placement.
+  std::string instanceOf;
 };
 
 struct Document {

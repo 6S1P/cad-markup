@@ -400,9 +400,17 @@ void Viewer::showResult(BuildPtr result) {
     // Same indexing as the engine's faces()/edges(), so picks map to its face->feature list.
     TopExp::MapShapes(s, TopAbs_FACE, faceMap_);
     TopExp::MapShapesAndAncestors(s, TopAbs_EDGE, TopAbs_FACE, edgeMap_);
-    for (int i = 1; i <= faceMap_.Extent() && size_t(i - 1) < result->faceOwner.size(); ++i) {
-      const QString part = partMap_.value(QString::fromStdString(result->faceOwner[size_t(i - 1)]));
-      partFaces_[part].push_back(i - 1);
+    if (!result->parts.empty()) {
+      // By the engine's part face ranges: an instance's faces belong to it, though their
+      // features are the part it copies.
+      for (const auto& pr : result->parts)
+        for (int i = pr.faceStart; i < pr.faceStart + pr.faceCount && i < faceMap_.Extent(); ++i)
+          partFaces_[QString::fromStdString(pr.id)].push_back(i);
+    } else {
+      for (int i = 1; i <= faceMap_.Extent() && size_t(i - 1) < result->faceOwner.size(); ++i) {
+        const QString part = partMap_.value(QString::fromStdString(result->faceOwner[size_t(i - 1)]));
+        partFaces_[part].push_back(i - 1);
+      }
     }
     auto displayShape = [&](const Handle(AIS_ColoredShape)& shape) {
       shape->Attributes()->SetDeviationCoefficient(0.0008);

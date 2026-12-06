@@ -238,6 +238,12 @@ RebuildResult Engine::rebuild(const Document& doc) {
   }
   checked_ = std::move(checkedNow);
   if (again) return rebuild(doc);
+  // Instances share their source's built solid (and through place(), its display mesh).
+  for (const Part& p : doc.parts) {
+    if (p.instanceOf.empty()) continue;
+    states[p.id] = states[p.instanceOf];
+    keys[p.id] = hashKey(keys[p.instanceOf] + "\ninstance");
+  }
   if (doc.parts.empty()) {
     res.body = states[""].body;
     res.faceOwner = states[""].faceOwner;
@@ -254,6 +260,7 @@ RebuildResult Engine::rebuild(const Document& doc) {
       pr.id = p.id;
       pr.name = p.name;
       pr.faceStart = int(res.faceOwner.size());
+      pr.instanceOf = p.instanceOf;
       const State& st = states[p.id];
       if (st.body) {
         Vec3 axis{0, 0, 1}, at{0, 0, 0};
