@@ -326,6 +326,9 @@ const SketchData& sketchOf(const json& f, const State& st, const std::string& wh
   if (id.empty()) throw FeatureError(where + " needs \"sketch\": the id of a sketch feature");
   auto it = st.sketches.find(id);
   if (it == st.sketches.end()) throw FeatureError("\"" + id + "\" is not a sketch");
+  if (!it->second->region)
+    throw FeatureError("sketch \"" + id + "\" has no closed profile",
+                       "draw a closed shape: a rectangle, circle, polygon, slot, or lines that end where they started");
   return *it->second;
 }
 
@@ -379,21 +382,24 @@ std::string sketch(Kernel& k, const Feature& f, const Params& p, State& st) {
   auto sk = std::make_shared<SketchData>();
   sk->profile.frame = resolvePlane(k, need(f.data, "plane", "sketch"), f.data, p, st);
   json ents = need(f.data, "entities", "sketch");
-  if (!ents.is_array() || ents.empty()) throw FeatureError("sketch \"entities\" must be a non-empty array");
+  // An empty sketch is valid while it is being drawn: it has a plane but no profile yet.
+  if (!ents.is_array()) throw FeatureError("sketch \"entities\" must be an array");
   const std::string warning = applySketchRelations(ents, f.data.value("relations", json()), p);
   for (size_t i = 0; i < ents.size(); ++i) {
     const json& e = ents[i];
     std::string type = str(e, "type", "");
     std::string where = "entity " + std::to_string(i + 1) + " (" + type + ")";
-    if (type == "line" || e.value("construction", false)) continue;
+    // Reference geometry (centerlines, points, construction entities) and open contours shape
+    // nothing; they guide relations and dimensions.
+    if (type == "line" || type == "point" || e.value("construction", false) || e.value("open", false)) continue;
     if (type == "rectangle") sk->profile.loops.push_back(rectangle(e, p, where));
     else if (type == "circle") sk->profile.loops.push_back(circle(e, p, where));
     else if (type == "polygon") sk->profile.loops.push_back(polygon(e, p, where));
     else if (type == "path") sk->profile.loops.push_back(path(e, p, where));
     else throw FeatureError("entity " + std::to_string(i + 1) + " has unknown type \"" + type + "\"",
-                            "use rectangle, circle, polygon, path or a construction line");
+                            "use rectangle, circle, polygon, path, point or a construction line");
   }
-  sk->region = k.region(sk->profile);
+  if (!sk->profile.loops.empty()) sk->region = k.region(sk->profile);
   st.sketches[f.id] = sk;
   return warning;
 }

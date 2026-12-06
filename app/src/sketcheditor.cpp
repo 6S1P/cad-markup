@@ -11,7 +11,9 @@
 #include <QLineEdit>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QMap>
 #include <QPainterPath>
+#include <QSet>
 #include <QToolButton>
 #include <QToolTip>
 #include <QVBoxLayout>
@@ -22,6 +24,7 @@
 #include <set>
 
 #include "sketchrelations.h"
+#include "sketchtools.h"
 #include "theme.h"
 #include "viewer.h"
 
@@ -74,6 +77,7 @@ std::vector<std::string> valueFields(const json& entity) {
   const std::string type = entity.value("type", "");
   std::vector<std::string> out;
   if (type == "line") out = {"a", "b"};
+  else if (type == "point") out = {"at"};
   else if (type == "circle") out = {"center", entity.contains("d") ? "d" : "r"};
   else if (type == "rectangle") out = {entity.contains("corner") ? "corner" : "center", "width", "height"};
   else if (type == "polygon") {
@@ -205,7 +209,8 @@ SketchEditor::SketchEditor(Viewer* viewer)
     layout->addWidget(button);
   };
   add("Select", "select", "Select sketch geometry or click a dimension to change it");
-  add("Line", "line", "Draw a construction/guide line");
+  add("Line", "line", "Draw lines: click the start again to close a profile, double-click to end");
+  add("Centerline", "centerline", "Draw a centerline: a reference line that is not part of the profile");
   add("Rect", "rectangle", "Draw a rectangle by opposite corners");
   add("Circle", "circle", "Draw a circle by center and radius");
   add("∥", "parallel", "Parallel: select the reference line, then the line to move");
@@ -234,11 +239,15 @@ SketchEditor::SketchEditor(Viewer* viewer)
 }
 
 void SketchEditor::setSketch(const json& feature, BuildPtr build) {
+  // The same sketch rebuilt (after an edit): keep the tool's state, e.g. a chain of lines.
+  const bool same = !feature_.empty() && feature_.value("id", "") == feature.value("id", "");
   feature_ = feature;
   build_ = std::move(build);
-  drawing_.clear();
-  picked_.clear();
-  selected_ = {};
+  if (!same) {
+    drawing_.clear();
+    picked_.clear();
+    selected_ = {};
+  }
   evaluate();
   syncGeometry();
   show();
@@ -345,8 +354,26 @@ void SketchEditor::setTool(const QString& tool) {
 }
 
 QString SketchEditor::hint() const {
-  if (tool_ == "line") return drawing_.isEmpty() ? "Click the guide line's start" : "Click the guide line's end";
+  if (tool_ == "line")
+    return drawing_.isEmpty() ? "Line: click the start"
+                              : "Click the next point · click the start to close the profile · double-click or Esc to end";
+  if (tool_ == "centerline")
+    return drawing_.isEmpty() ? "Centerline (reference, not part of the profile): click its start" : "Click the centerline's end";
   if (tool_ == "rectangle") return drawing_.isEmpty() ? "Click one rectangle corner" : "Click the opposite corner";
+  if (tool_ == "center-rectangle") return drawing_.isEmpty() ? "Click the rectangle's center" : "Click a corner";
+  if (tool_ == "arc")
+    return drawing_.isEmpty() ? "3 Point Arc: click its start" : drawing_.size() == 1 ? "Click its end" : "Click a point on the arc";
+  if (tool_ == "slot")
+    return drawing_.isEmpty() ? "Slot: click the first arc's center" : drawing_.size() == 1 ? "Click the second arc's center" : "Click to set the width";
+  if (tool_ == "polygon")
+    return (drawing_.isEmpty() ? QString("Polygon: click its center") : QString("Click a corner")) +
+           QString(" · keys 3-9 set the sides (now %1)").arg(polygonSides_);
+  if (tool_ == "point") return "Click to place a point";
+  if (tool_ == "trim") return "Trim: click the piece to remove (cut at the nearest crossings)";
+  if (tool_ == "extend") return "Extend: click near the end of a line to extend it to the next crossing";
+  if (tool_ == "offset") return "Offset Entities: click a line, circle, rectangle or contour";
+  if (tool_ == "mirror") return picked_.isEmpty() ? "Mirror Entities: click what to mirror" : "Click the centerline to mirror about";
+  if (tool_ == "sketch-fillet") return "Sketch Fillet: click a corner of a contour or polygon";
   if (tool_ == "circle") return drawing_.isEmpty() ? "Click the circle center" : "Click a point on the circle";
   if (tool_ == "symmetric") return "Select source, target, then guide line";
   if (tool_ == "dimension")
@@ -431,9 +458,13 @@ void SketchEditor::draw(QPainter& painter) {
     const bool chosen = selected_.entity == i;
     painter.setBrush(Qt::NoBrush);
     painter.setPen(QPen(entityColor(i, -1, chosen), chosen ? 2.4 : 1.7,
-                        type == "line" || e.value("construction", false) ? Qt::DashLine : Qt::SolidLine,
+                        e.value("construction", type == "line") ? Qt::DashDotLine : Qt::SolidLine,
                         Qt::RoundCap, Qt::RoundJoin));
-    if (type == "line") {
+    if (type == "point") {
+      painter.setBrush(entityColor(i, -1, chosen));
+      painter.drawEllipse(screen({point(e["at"]).x(), point(e["at"]).y()}), 3.2, 3.2);
+      painter.setBrush(Qt::NoBrush);
+    } else if (type == "line") {
       const QPointF a = point(e["a"]), b = point(e["b"]);
       polyline(project({a, b}));
       drawDimension(painter, screen({float((a.x() + b.x()) / 2), float((a.y() + b.y()) / 2)}) + QPointF(0, -15),
@@ -475,7 +506,7 @@ void SketchEditor::draw(QPainter& painter) {
       for (int s = 0; s < int(e["segments"].size()); ++s) {
         const json& segment = e["segments"][s];
         painter.setPen(QPen(entityColor(i, s, chosen), chosen ? 2.4 : 1.7,
-                            e.value("construction", false) ? Qt::DashLine : Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                            e.value("construction", false) ? Qt::DashDotLine : Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         if (segment.contains("line")) {
           const QPointF b = point(segment["line"]);
           polyline(project({a, b}));
@@ -496,19 +527,64 @@ void SketchEditor::draw(QPainter& painter) {
   drawDimensionRelations(painter);
   if (relationsVisible_) drawRelations(painter);
 
+  // What the drawing tool will make, up to the (snapped) cursor.
+  auto pathPoints = [](const json& path) {
+    QVector<QPointF> out;
+    auto at = [](const json& v) { return QPointF(v[0].get<double>(), v[1].get<double>()); };
+    QPointF a = at(path["start"]);
+    out << a;
+    for (const json& s : path["segments"]) {
+      if (s.contains("line")) out << (a = at(s["line"]));
+      else {
+        const QVector<QPointF> arc = arcPoints(a, at(s["arc"]["through"]), at(s["arc"]["to"]));
+        out << arc.mid(1);
+        a = at(s["arc"]["to"]);
+      }
+    }
+    return out;
+  };
   if (!drawing_.isEmpty() && hasHover_) {
-    painter.setPen(QPen(selected, 1.5, Qt::DashLine));
-    const QPointF a = drawing_.first(), b = hover_;
-    if (tool_ == "line") polyline(project({a, b}));
-    else if (tool_ == "rectangle") {
-      const QPointF p1(std::min(a.x(), b.x()), std::min(a.y(), b.y())), p2(std::max(a.x(), b.x()), std::max(a.y(), b.y()));
+    painter.setPen(QPen(selected, 1.5, tool_ == "centerline" ? Qt::DashDotLine : Qt::DashLine));
+    const QPointF a = drawing_.first(), b = hoverSnap_.mm;
+    if (tool_ == "line") polyline(project(QVector<QPointF>(drawing_) << b));
+    else if (tool_ == "centerline") polyline(project({a, b}));
+    else if (tool_ == "rectangle" || tool_ == "center-rectangle") {
+      const QPointF h = tool_ == "rectangle" ? (b - a) / 2 : b - a, c = tool_ == "rectangle" ? (a + b) / 2 : a;
+      const QPointF p1 = c - QPointF(std::abs(h.x()), std::abs(h.y())), p2 = c + QPointF(std::abs(h.x()), std::abs(h.y()));
       polyline(project({p1, {p2.x(), p1.y()}, p2, {p1.x(), p2.y()}, p1}));
     } else if (tool_ == "circle") {
       QVector<QPointF> points;
       const double r = length(b - a);
       for (int k = 0; k <= 48; ++k) points << a + QPointF(std::cos(2 * M_PI * k / 48), std::sin(2 * M_PI * k / 48)) * r;
       polyline(project(points));
+    } else if (tool_ == "polygon" && length(b - a) > 1e-9) {
+      QVector<QPointF> points;
+      for (const json& p : sketchtools::regularPolygon(a, b, polygonSides_)["points"]) points << QPointF(p[0].get<double>(), p[1].get<double>());
+      points << points.first();
+      polyline(project(points));
+    } else if (tool_ == "arc" || tool_ == "slot") {
+      if (drawing_.size() == 1) polyline(project({a, b}));
+      else if (tool_ == "arc") polyline(project(arcPoints(a, b, drawing_[1])));
+      else {
+        const QPointF d = unit(drawing_[1] - a);
+        const double half = std::abs((b - a).x() * d.y() - (b - a).y() * d.x());
+        if (half > 1e-9) polyline(project(pathPoints(sketchtools::slot(a, drawing_[1], half))));
+      }
     }
+  }
+  static const QSet<QString> drawingTools = {"line", "centerline", "rectangle", "center-rectangle", "circle",
+                                             "arc", "slot", "polygon", "point"};
+  if (hasHover_ && drawingTools.contains(tool_) && !hoverSnap_.kind.isEmpty()) {
+    // Inference: the snapped point, and what it snapped to.
+    const QPointF at = screen({hoverSnap_.mm.x(), hoverSnap_.mm.y()});
+    const QColor snapColor("#f0a33a");
+    painter.setPen(QPen(snapColor, 1.6));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawEllipse(at, 5, 5);
+    static const QMap<QString, QString> glyphs = {{"endpoint", "●"}, {"center", "⊙"}, {"origin", "⊕"}, {"start", "Close"},
+                                                  {"horizontal", "—"}, {"vertical", "|"}};
+    painter.setFont(QFont(painter.font().family(), 9, QFont::DemiBold));
+    painter.drawText(at + QPointF(10, -9), glyphs.value(hoverSnap_.kind, hoverSnap_.kind));
   }
   if (definitionValid_ && !entities_.empty()) {
     const QString status = definitionStatus();
@@ -560,6 +636,8 @@ QPointF SketchEditor::relationAnchor(Ref ref) const {
   QPointF at;
   if (type == "line") {
     at = (point(e["a"]) + point(e["b"])) * 0.5;
+  } else if (type == "point") {
+    at = point(e["at"]);
   } else if (type == "circle") {
     const QPointF c = e.contains("center") ? point(e["center"]) : QPointF();
     const double r = e.contains("d") ? number(e, "d") / 2 : number(e, "r");
@@ -652,7 +730,7 @@ void SketchEditor::render(QPainter& painter, const QSize& size) {
   painter.save();
   painter.scale(double(size.width()) / width(), double(size.height()) / height());
   draw(painter);
-  bar_->render(&painter, bar_->pos());
+  if (toolbarVisible_) bar_->render(&painter, bar_->pos());
   painter.restore();
 }
 
@@ -698,6 +776,9 @@ SketchEditor::Ref SketchEditor::entityAt(QPointF px) const {
     const std::string type = e.value("type", "");
     if (type == "line") {
       consider({i, -1}, screen({point(e["a"]).x(), point(e["a"]).y()}), screen({point(e["b"]).x(), point(e["b"]).y()}));
+    } else if (type == "point") {
+      const QPointF p = screen({point(e["at"]).x(), point(e["at"]).y()});
+      consider({i, -1}, p, p);
     } else if (type == "rectangle") {
       const double w = number(e, "width"), h = number(e, "height");
       QPointF c;
@@ -743,30 +824,84 @@ void SketchEditor::mousePressEvent(QMouseEvent* event) {
     return;
   }
   if (event->button() != Qt::LeftButton) return;
+  pressAt(event->position());
+}
+
+void SketchEditor::clickAt(double x, double y) {
+  hover_ = QPointF(x, y);
+  hasHover_ = true;
+  pressAt(screen({x, y}));
+}
+
+// Inferencing, as in SolidWorks: the cursor snaps to points nearby (ends, centers, the origin,
+// the chain's start), else lines up horizontally or vertically with the last point.
+SketchEditor::Snap SketchEditor::snap(QPointF px) const {
+  Snap out{local(px), ""};
+  double best = 10;
+  auto consider = [&](QPointF mm, const char* kind) {
+    const double d = length(screen({mm.x(), mm.y()}) - px);
+    if (d < best) {
+      best = d;
+      out = {mm, kind};
+    }
+  };
+  consider({0, 0}, "origin");
+  for (const PointHandle& handle : pointHandles()) {
+    if (handle.field.find(".through") != std::string::npos) continue;
+    consider(handle.mm, handle.field == "center" ? "center" : "endpoint");
+  }
+  for (int i = 0; i < int(entities_.size()); ++i) {
+    const json& e = entities_[size_t(i)];
+    if (e.value("type", "") != "rectangle") continue;
+    const double w = number(e, "width"), h = number(e, "height");
+    QPointF c;
+    if (e.contains("center")) c = point(e["center"]);
+    else if (e.contains("corner")) c = point(e["corner"]) + QPointF(w / 2, h / 2);
+    for (QPointF corner : {QPointF(-w, -h), QPointF(w, -h), QPointF(w, h), QPointF(-w, h)}) consider(c + corner / 2, "endpoint");
+  }
+  for (int k = 1; k < drawing_.size(); ++k) consider(drawing_[k], "endpoint");
+  if (!drawing_.isEmpty()) consider(drawing_.first(), tool_ == "line" && drawing_.size() >= 2 ? "start" : "endpoint");
+  if (!out.kind.isEmpty() || drawing_.isEmpty()) return out;
+  const QPointF last = drawing_.last();
+  const double scale = length(screen({1, 0}) - screen({0, 0}));  // px per mm
+  if (scale <= 1e-9) return out;
+  if (std::abs(out.mm.y() - last.y()) * scale < 7 && std::abs(out.mm.x() - last.x()) * scale > 7) out = {{out.mm.x(), last.y()}, "horizontal"};
+  else if (std::abs(out.mm.x() - last.x()) * scale < 7 && std::abs(out.mm.y() - last.y()) * scale > 7) out = {{last.x(), out.mm.y()}, "vertical"};
+  return out;
+}
+
+void SketchEditor::pressAt(QPointF px) {
+  static const QSet<QString> drawingTools = {"line", "centerline", "rectangle", "center-rectangle", "circle",
+                                             "arc", "slot", "polygon", "point"};
+  if (drawingTools.contains(tool_)) {
+    hoverSnap_ = snap(px);
+    addPoint(hoverSnap_.mm);
+    return;
+  }
+  if (tool_ == "trim" || tool_ == "extend" || tool_ == "offset" || tool_ == "sketch-fillet" || tool_ == "mirror") {
+    editEntityTool(px);
+    return;
+  }
   if (tool_ == "select") {
-    const int dimension = dimensionAt(event->position());
+    const int dimension = dimensionAt(px);
     if (dimension >= 0) { editDimension(dimension); return; }
     // A free point under the cursor starts a drag (a dimensioned one just selects).
     for (const PointHandle& handle : pointHandles()) {
-      if (length(screen({handle.mm.x(), handle.mm.y()}) - event->position()) <= 8 && startDrag(handle)) return;
+      if (length(screen({handle.mm.x(), handle.mm.y()}) - px) <= 8 && startDrag(handle)) return;
     }
-    selected_ = entityAt(event->position());
+    selected_ = entityAt(px);
     update();
-    return;
-  }
-  if (tool_ == "line" || tool_ == "rectangle" || tool_ == "circle") {
-    addPoint(local(event->position()));
     return;
   }
   if (tool_ == "dimension") {
     // A point (any, free or not) wins over the entity under it; empty space ends a one-pick dimension.
     Ref ref;
     for (const PointHandle& handle : pointHandles())
-      if (length(screen({handle.mm.x(), handle.mm.y()}) - event->position()) <= 8) {
+      if (length(screen({handle.mm.x(), handle.mm.y()}) - px) <= 8) {
         ref = {handle.entity, -1, handle.field};
         break;
       }
-    if (ref.entity < 0) ref = entityAt(event->position());
+    if (ref.entity < 0) ref = entityAt(px);
     if (ref.entity < 0) {
       if (picked_.size() == 1) finishDimension();
       update();
@@ -778,7 +913,7 @@ void SketchEditor::mousePressEvent(QMouseEvent* event) {
     update();
     return;
   }
-  const Ref ref = entityAt(event->position());
+  const Ref ref = entityAt(px);
   if (ref.entity < 0) { notice_ = "Select a sketch entity"; update(); return; }
   if (!picked_.empty() && picked_.back() == ref) return;
   picked_ << ref;
@@ -793,6 +928,7 @@ void SketchEditor::mouseMoveEvent(QMouseEvent* event) {
   }
   hover_ = local(event->position());
   hasHover_ = true;
+  hoverSnap_ = tool_ == "select" ? Snap{hover_, ""} : snap(event->position());
   if (dragging_) {
     dragTo(hover_);
     return;
@@ -830,6 +966,8 @@ std::vector<SketchEditor::PointHandle> SketchEditor::pointHandles() const {
     if (type == "line") {
       add("a", e["a"]);
       add("b", e["b"]);
+    } else if (type == "point") {
+      add("at", e["at"]);
     } else if (type == "circle" && e.contains("center")) {
       add("center", e["center"]);
     } else if (type == "rectangle") {
@@ -1017,41 +1155,235 @@ bool SketchEditor::dragPoint(int entity, const QString& field, double x, double 
   return false;
 }
 
-void SketchEditor::mouseDoubleClickEvent(QMouseEvent*) {}
+void SketchEditor::mouseDoubleClickEvent(QMouseEvent* event) {
+  if (event->button() == Qt::LeftButton && tool_ == "line") finishChain();
+}
 
 void SketchEditor::wheelEvent(QWheelEvent* event) { QApplication::sendEvent(viewer_, event); }
 
 void SketchEditor::keyPressEvent(QKeyEvent* event) {
-  if (event->key() == Qt::Key_Escape) { setTool("select"); return; }
+  if (event->key() == Qt::Key_Escape) {
+    if (tool_ == "line" && drawing_.size() >= 2) finishChain();
+    else if (!drawing_.isEmpty() || !picked_.isEmpty()) {
+      drawing_.clear();
+      picked_.clear();
+      notice_ = hint();
+      update();
+    } else setTool("select");
+    return;
+  }
+  if (tool_ == "polygon" && event->key() >= Qt::Key_3 && event->key() <= Qt::Key_9) {
+    polygonSides_ = event->key() - Qt::Key_0;
+    notice_ = hint();
+    update();
+    return;
+  }
   if (event->key() == Qt::Key_F) { viewer_->fit(); return; }
   QWidget::keyPressEvent(event);
 }
 
+// One click of a drawing tool. The tool stays on after each shape, as in SolidWorks (Esc ends it).
 void SketchEditor::addPoint(QPointF mm) {
-  drawing_ << mm;
-  const int needed = 2;
-  if (drawing_.size() < needed) { notice_ = hint(); update(); return; }
-  const QPointF a = drawing_[0], b = drawing_[1];
+  auto same = [](QPointF a, QPointF b) { return length(a - b) < 1e-9; };
+  auto xy = [](QPointF p) { return json::array({p.x(), p.y()}); };
   json e;
-  if (tool_ == "line") {
-    if (length(b - a) < 1e-6) return;
-    e = {{"type", "line"}, {"a", {a.x(), a.y()}}, {"b", {b.x(), b.y()}}, {"construction", true}};
-  } else if (tool_ == "rectangle") {
-    const double w = std::abs(b.x() - a.x()), h = std::abs(b.y() - a.y());
-    if (w < 1e-6 || h < 1e-6) return;
-    e = {{"type", "rectangle"}, {"corner", {std::min(a.x(), b.x()), std::min(a.y(), b.y())}}, {"width", w}, {"height", h}};
+  if (tool_ == "point") {
+    e = {{"type", "point"}, {"at", xy(mm)}};
+  } else if (tool_ == "line") {
+    // A chain of lines: ending on its start closes it into a profile.
+    if (!drawing_.isEmpty() && same(mm, drawing_.last())) { finishChain(); return; }
+    if (drawing_.size() < 2 || !same(mm, drawing_.first())) {
+      drawing_ << mm;
+      notice_ = hint();
+      update();
+      return;
+    }
+    e = {{"type", "path"}, {"start", xy(drawing_.first())}, {"segments", json::array()}};
+    for (int k = 1; k < drawing_.size(); ++k) e["segments"].push_back({{"line", xy(drawing_[k])}});
+    e["segments"].push_back({{"line", xy(drawing_.first())}});
   } else {
-    const double r = length(b - a);
-    if (r < 1e-6) return;
-    e = {{"type", "circle"}, {"center", {a.x(), a.y()}}, {"r", r}};
+    drawing_ << mm;
+    const int needed = tool_ == "arc" || tool_ == "slot" ? 3 : 2;
+    if (drawing_.size() < needed) { notice_ = hint(); update(); return; }
+    const QPointF a = drawing_[0], b = drawing_[1];
+    if (same(a, b)) { drawing_.removeLast(); return; }
+    if (tool_ == "centerline") {
+      e = {{"type", "line"}, {"a", xy(a)}, {"b", xy(b)}, {"construction", true}};
+    } else if (tool_ == "rectangle" || tool_ == "center-rectangle") {
+      const bool corner = tool_ == "rectangle";
+      const double w = std::abs(b.x() - a.x()) * (corner ? 1 : 2), h = std::abs(b.y() - a.y()) * (corner ? 1 : 2);
+      if (w < 1e-6 || h < 1e-6) { drawing_.removeLast(); return; }
+      e = {{"type", "rectangle"}, {"width", w}, {"height", h}};
+      if (corner) e["corner"] = xy({std::min(a.x(), b.x()), std::min(a.y(), b.y())});
+      else e["center"] = xy(a);
+    } else if (tool_ == "circle") {
+      e = {{"type", "circle"}, {"center", xy(a)}, {"r", length(b - a)}};
+    } else if (tool_ == "polygon") {
+      e = sketchtools::regularPolygon(a, b, polygonSides_);
+    } else if (tool_ == "arc") {
+      const QPointF through = drawing_[2];
+      if (std::abs((b - a).x() * (through - a).y() - (b - a).y() * (through - a).x()) < 1e-9) { drawing_.removeLast(); return; }
+      e = {{"type", "path"}, {"open", true}, {"start", xy(a)}, {"segments", json::array({{{"arc", {{"through", xy(through)}, {"to", xy(b)}}}}})}};
+    } else if (tool_ == "slot") {
+      const QPointF d = unit(b - a), c = drawing_[2] - a;
+      const double half = std::abs(c.x() * d.y() - c.y() * d.x());
+      if (half < 1e-6) { drawing_.removeLast(); return; }
+      e = sketchtools::slot(a, b, half);
+    }
   }
+  if (e.is_null()) return;
   e["free"] = true;  // sketched by hand, not given a value yet: draggable until dimensioned
-  json next = feature_;
-  next["entities"].push_back(e);
-  ensureEntityIds(next);
-  emitFeature(next, {{"op", "set"}, {"id", feature_.value("id", "")}, {"path", "entities"}, {"value", next["entities"]}}, "Sketch geometry");
   drawing_.clear();
-  setTool("select");
+  commitEntities({e}, -1, "Sketch geometry");
+  notice_ = hint();
+}
+
+void SketchEditor::finishChain() {
+  if (tool_ != "line" || drawing_.size() < 2) {
+    drawing_.clear();
+    update();
+    return;
+  }
+  json e = {{"type", "path"}, {"open", true}, {"start", {drawing_.first().x(), drawing_.first().y()}}, {"segments", json::array()}};
+  for (int k = 1; k < drawing_.size(); ++k) e["segments"].push_back({{"line", {drawing_[k].x(), drawing_[k].y()}}});
+  e["free"] = true;
+  drawing_.clear();
+  commitEntities({e}, -1, "Sketch geometry");
+  notice_ = hint();
+}
+
+// Adds entities (replace < 0) or puts them in place of entity "replace". Relations that named
+// an entity which is gone are dropped with it.
+void SketchEditor::commitEntities(const std::vector<json>& added, int replace, const QString& label) {
+  json next = feature_;
+  if (!next.contains("entities") || !next["entities"].is_array()) next["entities"] = json::array();
+  ensureEntityIds(next);
+  const bool hasRelations = next.contains("relations") && next["relations"].is_array();
+  if (hasRelations) upgradeRelationRefs(next);
+  json entities = json::array();
+  for (int i = 0; i < int(next["entities"].size()); ++i) {
+    if (i != replace) entities.push_back(next["entities"][size_t(i)]);
+    else for (const json& e : added) entities.push_back(e);
+  }
+  if (replace < 0) for (const json& e : added) entities.push_back(e);
+  next["entities"] = entities;
+  ensureEntityIds(next);
+  json ops = json::array({{{"op", "set"}, {"id", feature_.value("id", "")}, {"path", "entities"}, {"value", next["entities"]}}});
+  if (hasRelations) {
+    std::set<std::string> ids;
+    for (const json& e : next["entities"]) ids.insert(e.value("id", ""));
+    json kept = json::array();
+    for (const json& relation : next["relations"]) {
+      bool ok = true;
+      for (const char* key : {"a", "b", "guide"})
+        if (relation.contains(key) && relation[key].is_object() && relation[key].value("entity", json()).is_string())
+          ok = ok && ids.count(relation[key]["entity"].get<std::string>());
+      if (ok) kept.push_back(relation);
+    }
+    if (kept != feature_["relations"]) {
+      next["relations"] = kept;
+      ops.push_back({{"op", "set"}, {"id", feature_.value("id", "")}, {"path", "relations"}, {"value", kept}});
+    }
+  }
+  if (replace >= 0 && replace == selected_.entity) selected_ = {};
+  emitFeature(next, ops, label);
+}
+
+void SketchEditor::editEntityTool(QPointF px) {
+  const sketchtools::Eval eval{[this](const json& v) { return point(v); },
+                               [this](const json& e, const char* key) { return number(e, key); }};
+  QString why;
+  if (tool_ == "sketch-fillet") {
+    for (const PointHandle& handle : pointHandles()) {
+      if (length(screen({handle.mm.x(), handle.mm.y()}) - px) > 8) continue;
+      bool ok = false;
+      const double r = QInputDialog::getDouble(this, "Sketch Fillet", "Radius (mm):", 2, 0.001, 1e6, 3, &ok);
+      if (ok) filletCorner(handle.entity, QString::fromStdString(handle.field), r);
+      return;
+    }
+    notice_ = "Click a corner point";
+    update();
+    return;
+  }
+  const Ref ref = entityAt(px);
+  if (ref.entity < 0) { notice_ = "Click a sketch entity"; update(); return; }
+  if (tool_ == "mirror") {
+    if (picked_.isEmpty()) {
+      picked_ << ref;
+      selected_ = ref;
+      notice_ = hint();
+      update();
+      return;
+    }
+    const json& axis = entities_[size_t(ref.entity)];
+    if (axis.value("type", "") != "line") { notice_ = "Mirror about a centerline: click a centerline"; update(); return; }
+    const auto m = sketchtools::mirrored(entities_[size_t(picked_.first().entity)], point(axis["a"]), point(axis["b"]), eval);
+    picked_.clear();
+    if (m) commitEntities({*m}, -1, "Mirror Entities");
+    return;
+  }
+  if (tool_ == "offset") {
+    selected_ = ref;
+    bool ok = false;
+    const double d = QInputDialog::getDouble(this, "Offset Entities", "Distance (mm, negative: inward):", 2, -1e6, 1e6, 3, &ok);
+    if (ok) offsetSelected(d);
+    return;
+  }
+  if (tool_ == "trim") {
+    const auto pieces = sketchtools::trim(entities_, ref.entity, local(px), eval, &why);
+    if (pieces) commitEntities(*pieces, ref.entity, "Trim Entities");
+  } else {
+    const auto longer = sketchtools::extend(entities_, ref.entity, local(px), eval, &why);
+    if (longer) commitEntities({*longer}, ref.entity, "Extend Entities");
+  }
+  if (!why.isEmpty()) {
+    notice_ = why;
+    update();
+  }
+}
+
+void SketchEditor::setToolbarVisible(bool visible) {
+  toolbarVisible_ = visible;
+  bar_->setVisible(visible);
+}
+
+bool SketchEditor::toggleConstruction() {
+  if (selected_.entity < 0 || selected_.entity >= int(entities_.size())) { notice_ = "Select an entity first"; update(); return false; }
+  json next = feature_;
+  json& e = next["entities"][size_t(selected_.entity)];
+  const bool now = !e.value("construction", e.value("type", "") == "line");
+  if (now || e.value("type", "") == "line") e["construction"] = now;
+  else e.erase("construction");
+  emitFeature(next, {{"op", "set"}, {"id", feature_.value("id", "")}, {"path", "entities"}, {"value", next["entities"]}},
+              now ? "For construction" : "Not for construction");
+  return true;
+}
+
+void SketchEditor::selectEntity(int index) {
+  selected_ = index >= 0 && index < int(entities_.size()) ? Ref{index, -1, {}} : Ref{};
+  update();
+}
+
+bool SketchEditor::offsetSelected(double distance) {
+  if (selected_.entity < 0 || selected_.entity >= int(entities_.size())) { notice_ = "Select an entity to offset"; update(); return false; }
+  const sketchtools::Eval eval{[this](const json& v) { return point(v); },
+                               [this](const json& e, const char* key) { return number(e, key); }};
+  QString why;
+  const auto out = sketchtools::offset(entities_[size_t(selected_.entity)], distance, eval, &why);
+  if (!out) { notice_ = why; update(); return false; }
+  commitEntities({*out}, -1, "Offset Entities");
+  return true;
+}
+
+bool SketchEditor::filletCorner(int index, const QString& field, double r) {
+  if (index < 0 || index >= int(entities_.size())) return false;
+  const sketchtools::Eval eval{[this](const json& v) { return point(v); },
+                               [this](const json& e, const char* key) { return number(e, key); }};
+  QString why;
+  const auto out = sketchtools::fillet(entities_[size_t(index)], field.toStdString(), r, eval, &why);
+  if (!out) { notice_ = why; update(); return false; }
+  commitEntities({*out}, index, "Sketch Fillet");
+  return true;
 }
 
 void SketchEditor::editDimension(int index) {

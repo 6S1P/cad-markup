@@ -167,6 +167,8 @@ struct Model {
           addFixedPoint(i, {}, "center");
         }
         out.segments.resize(4);
+      } else if (out.type == "point") {
+        addPoint(i, source, source.at("at"), "at", params);
       } else if (out.type == "polygon") {
         const json& points = source.at("points");
         for (size_t k = 0; k < points.size(); ++k) addPoint(i, source, points[k], "points." + std::to_string(k), params);

@@ -368,6 +368,28 @@ TEST_CASE("sketch loops: nesting makes holes, rounded rectangles, paths with arc
   CHECK(b[0].z == doctest::Approx(-0.5).epsilon(1e-6));
 }
 
+TEST_CASE("sketch while drawing: empty, points and open contours shape nothing") {
+  Engine e(kernel());
+  // A new sketch starts empty: it builds (so the editor gets its plane) but has no profile.
+  auto r = build(e, doc(R"([
+    {"id": "s1", "type": "sketch", "plane": "XZ", "entities": []},
+    {"id": "e1", "type": "extrude", "sketch": "s1", "depth": 2}])"), false);
+  CHECK(status(r, "s1").status == "ok");
+  CHECK(r.sketchFrames.count("s1") == 1);
+  CHECK(status(r, "e1").status == "error");
+  CHECK(status(r, "e1").message.find("no closed profile") != std::string::npos);
+  // Points, centerlines and an open chain of lines sit next to a closed profile.
+  Engine e2(kernel());
+  auto d = build(e2, doc(R"([
+    {"id": "s1", "type": "sketch", "plane": "XY", "entities": [
+      {"type": "point", "at": [3, 3]},
+      {"type": "line", "a": [-20, 0], "b": [20, 0]},
+      {"type": "path", "open": true, "start": [0, 0], "segments": [{"line": [5, 0]}, {"line": [5, 5]}]},
+      {"type": "path", "start": [0, 0], "segments": [{"line": [10, 0]}, {"line": [10, 10]}, {"line": [0, 10]}, {"line": [0, 0]}]}]},
+    {"id": "e1", "type": "extrude", "sketch": "s1", "depth": 1}])"));
+  CHECK(kernel().volume(d.body) == doctest::Approx(100));
+}
+
 TEST_CASE("mesh has per-face ranges") {
   Engine e(kernel());
   auto r = build(e, doc(std::string("[") + kBox + R"(,

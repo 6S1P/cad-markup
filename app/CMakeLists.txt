@@ -34,6 +34,7 @@ add_executable(cadmarkup WIN32
   src/updater.cpp
   src/sketchbook.cpp
   src/sketcheditor.cpp
+  src/sketchtools.cpp
   src/commandbar.cpp
   src/featurelinks.cpp
   app.qrc

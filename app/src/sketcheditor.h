@@ -16,7 +16,10 @@ public:
   explicit SketchEditor(Viewer* viewer);
   void setSketch(const cad::json& feature, BuildPtr build);
   void clear();
-  void setTool(const QString& tool);  // "select", "line", "rectangle", "circle", "dimension", ...
+  // "select"; drawing: "line" (a chain of lines: closed it is a profile), "centerline", "rectangle",
+  // "center-rectangle", "circle", "arc", "slot", "polygon", "point"; editing: "trim", "extend",
+  // "offset", "mirror", "sketch-fillet"; "dimension" and the relation tools.
+  void setTool(const QString& tool);
   QString tool() const { return tool_; }
   void render(QPainter& painter, const QSize& size);
   int dimensionCount() const { return int(dimensions_.size()); }
@@ -32,6 +35,22 @@ public:
   // Smart Dimension without the mouse: a length (b < 0), or a distance or angle between two
   // entities (or their points, e.g. "b" or "center"), set to `value` (a number or expression).
   bool addDimension(int a, const QString& pointA, int b, const QString& pointB, const QString& value);
+  // The editor's own toolbar (off when the command bar holds the sketch tools).
+  void setToolbarVisible(bool visible);
+  // A left click at x, y (mm in the sketch plane), as the mouse would (with snapping).
+  void clickAt(double x, double y);
+  // Ends the chain of lines being drawn (double-click or Esc): an open contour.
+  void finishChain();
+  // For construction: the selected entity becomes reference geometry, or back.
+  bool toggleConstruction();
+  void selectEntity(int index);
+  int selectedEntity() const { return selected_.entity; }
+  // Offset Entities: a copy of the selected entity by distance, outward (or to the left).
+  bool offsetSelected(double distance);
+  // Sketch Fillet: rounds corner "field" of entity "index" with radius r.
+  bool filletCorner(int index, const QString& field, double r);
+  const cad::json& entities() const { return entities_; }
+  int polygonSides() const { return polygonSides_; }
 
 signals:
   void editOps(const OpList& ops, const QString& label);
@@ -83,6 +102,15 @@ private:
   int dimensionAt(QPointF px) const;
   void editDimension(int index);
   void addPoint(QPointF mm);
+  void pressAt(QPointF px);
+  struct Snap {
+    QPointF mm;
+    QString kind;  // "", "endpoint", "center", "origin", "start", "horizontal", "vertical"
+  };
+  Snap snap(QPointF px) const;
+  void commitEntities(const std::vector<cad::json>& added, int replace, const QString& label);
+  void editEntityTool(QPointF px);
+  QString drawingHint() const;
   void finishRelation();
   void drawRelations(QPainter& painter);
   Ref relationRef(const cad::json& value) const;
@@ -101,6 +129,9 @@ private:
   QList<Ref> picked_;
   Ref selected_;
   QVector<QPointF> drawing_;
+  Snap hoverSnap_;
+  int polygonSides_ = 6;
+  bool toolbarVisible_ = true;
   QPointF hover_;
   bool hasHover_ = false;
   std::vector<Dimension> dimensions_;
