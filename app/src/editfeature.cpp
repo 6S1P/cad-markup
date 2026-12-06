@@ -333,7 +333,7 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
     }
     addSelectionFields("faces", "Faces to remove (click the model to add or remove)");
   } else if (type_ == "hole") {
-    consumed_ << "plane" << "points" << "size" << "kind" << "d" << "depth" << "through";
+    consumed_ << "plane" << "points" << "size" << "kind" << "d" << "depth" << "through" << "cbore_d" << "cbore_depth";
     addPlaneField("plane", "Plane / face");
     addText("points", "Points [[x, y], …]");
     if (feature_.contains("size")) {
@@ -360,6 +360,30 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
     auto depthVisible = [this, end]() { if (containers_.contains("depth")) containers_["depth"]->setVisible(end->currentData().toString() != "true"); };
     connect(end, &QComboBox::activated, this, depthVisible);
     depthVisible();
+    // Hole type (Hole Wizard): simple, or counterbore with its own diameter and depth.
+    auto* kind = new QComboBox(form_);
+    kind->addItem("Simple", "simple");
+    kind->addItem("Counterbore", "cbore");
+    kind->setCurrentIndex(feature_.contains("cbore_d") ? 1 : 0);
+    rows_->addRow("Hole type", kind);
+    if (feature_.contains("cbore_d")) {
+      addText("cbore_d", "Counterbore diameter", true);
+      addText("cbore_depth", "Counterbore depth", true);
+    }
+    connect(kind, &QComboBox::activated, this, [this, kind](int) {
+      if (refreshing_) return;
+      std::vector<json> ops;
+      if (kind->currentData().toString() == "cbore" && !feature_.contains("cbore_d")) {
+        double d = 3;
+        try { d = feature_.value("d", json(3)).get<double>(); } catch (...) {}
+        ops.push_back({{"op", "set"}, {"id", id_.toStdString()}, {"path", "cbore_d"}, {"value", d * 1.8}});
+        ops.push_back({{"op", "set"}, {"id", id_.toStdString()}, {"path", "cbore_depth"}, {"value", d}});
+      } else if (kind->currentData().toString() == "simple" && feature_.contains("cbore_d")) {
+        ops.push_back({{"op", "set"}, {"id", id_.toStdString()}, {"path", "cbore_d"}, {"value", nullptr}});
+        ops.push_back({{"op", "set"}, {"id", id_.toStdString()}, {"path", "cbore_depth"}, {"value", nullptr}});
+      }
+      if (!ops.empty()) emit editOps(OpList(std::move(ops)), "Hole type");
+    });
   } else if (type_ == "linear_pattern") {
     consumed_ << "features" << "direction" << "count" << "spacing" << "extent" << "direction2" << "count2" << "spacing2" << "extent2";
     addText("features", "Features [id, …]");

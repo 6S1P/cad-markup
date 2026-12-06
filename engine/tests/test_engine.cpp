@@ -423,6 +423,17 @@ TEST_CASE("reference planes and axes") {
   CHECK_THROWS(build(e3, doc(R"([{"id": "s1", "type": "sketch", "plane": "Nope", "entities": []}])"), false));
 }
 
+TEST_CASE("hole with a counterbore") {
+  Engine e(kernel());
+  auto r = build(e, doc(R"([
+    {"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 20, "height": 20}]},
+    {"id": "base", "type": "extrude", "sketch": "s1", "depth": 10},
+    {"id": "h", "type": "hole", "plane": {"face": {"feature": "base", "normal": "+z"}}, "points": [[0, 0]],
+     "d": 4, "through": true, "cbore_d": 8, "cbore_depth": 3}])"));
+  CHECK(status(r, "h").status == "ok");
+  CHECK(kernel().volume(r.body) == doctest::Approx(4000 - kPi * 4 * 7 - kPi * 16 * 3).epsilon(1e-6));
+}
+
 TEST_CASE("mesh has per-face ranges") {
   Engine e(kernel());
   auto r = build(e, doc(std::string("[") + kBox + R"(,

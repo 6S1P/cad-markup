@@ -580,10 +580,20 @@ std::string hole(Kernel& k, const Feature& f, const Params& p, State& st) {
   if (depth <= 0) throw FeatureError("hole depth must be > 0");
   const json& pts = need(f.data, "points", "hole");
   if (!pts.is_array() || pts.empty()) throw FeatureError("hole \"points\" must be a non-empty array of [x, y]");
+  // Counterbore (Hole Wizard): a wider, shallow bore at the top of each hole.
+  const bool cbore = f.data.contains("cbore_d");
+  double cboreD = 0, cboreDepth = 0;
+  if (cbore) {
+    cboreD = num(f.data, "cbore_d", p, "hole");
+    cboreDepth = num(f.data, "cbore_depth", p, "hole");
+    if (cboreD <= d) throw FeatureError("the counterbore must be wider than the hole", "use cbore_d > " + fmt(d));
+    if (cboreDepth <= 0 || cboreDepth >= depth) throw FeatureError("the counterbore depth must be > 0 and less than the hole depth");
+  }
   std::vector<Shape> drills;
   for (const auto& pt : pts) {
     Vec3 base = fr.toWorld(vec2(pt, p, "hole point"));
     drills.push_back(k.cylinder(base, fr.normal * -1, d / 2, depth));  // into the material
+    if (cbore) drills.push_back(k.cylinder(base, fr.normal * -1, cboreD / 2, cboreDepth));
   }
   return applyOp(k, st, k.compound(drills), "cut", f.id);
 }
