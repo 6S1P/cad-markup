@@ -212,5 +212,6 @@ private:
   cad::Shape editPreShape_;
   QString editPreDisplayId_;
   cad::json editPerfReport_;
+  bool demoOpsDone_ = false;  // CAD_MARKUP_DEMO_OPS applied
   cad::json editTestReport_;
 };

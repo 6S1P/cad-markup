@@ -102,6 +102,9 @@ public:
   BuildPtr displayedResult() const { return result_; }
   quint64 displayCount() const { return displayCount_; }
   quint64 skippedDisplayCount() const { return skippedDisplayCount_; }
+  // Part presentations kept (not rebuilt) by the last display, and in all displays so far.
+  int keptPartsLast() const { return keptPartsLast_; }
+  quint64 keptPartsTotal() const { return keptPartsTotal_; }
   cad::json visibilityStats() const;
 
   QPaintEngine* paintEngine() const override { return nullptr; }
@@ -169,6 +172,9 @@ private:
   Handle(AIS_InteractiveContext) ctx_;
   Handle(AIS_ColoredShape) shape_;
   QHash<QString, Handle(AIS_ColoredShape)> partShapes_;
+  QSet<QString> reusedParts_;  // during showResult: parts whose presentation was kept
+  int keptPartsLast_ = 0;
+  quint64 keptPartsTotal_ = 0;
   QHash<QString, QString> displayedPartMap_;
   Handle(AIS_Shape) ghost_;
   Handle(Graphic3d_ClipPlane) clip_;

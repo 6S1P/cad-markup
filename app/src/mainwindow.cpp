@@ -1502,6 +1502,23 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
     else
       then();
   };
+  // CAD_MARKUP_DEMO_OPS='[{"op": ...}]': once the model is shown, apply these document ops (one
+  // undoable edit), let it rebuild and redisplay, then carry on (the report says what was kept).
+  if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_OPS") && !demoOpsDone_) {
+    QTimer::singleShot(start, this, [this, whenLoaded, path, demoMarks]() {
+      (*whenLoaded)([this, path, demoMarks]() {
+        demoOpsDone_ = true;
+        try {
+          const json ops = json::parse(qEnvironmentVariable("CAD_MARKUP_DEMO_OPS").toStdString());
+          model_->apply(ops.get<std::vector<json>>(), "Demo edit");
+        } catch (const std::exception& e) {
+          qWarning().noquote() << "CAD_MARKUP_DEMO_OPS:" << e.what();
+        }
+        QTimer::singleShot(100, this, [this, path, demoMarks]() { runShot(path, demoMarks); });
+      });
+    });
+    return;
+  }
   if (qEnvironmentVariable("CAD_MARKUP_DEMO_EDIT_PERF") == "session" && editPerfReport_.is_null()) {
     QTimer::singleShot(start, this, [this, whenLoaded, path]() {
       (*whenLoaded)([this, path]() { runEditPerfCheck(path); });
@@ -1817,6 +1834,8 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       }
       report["suppressedFeatures"] = suppressedFeatures;
       report["historySize"] = model_->history().size();
+      report["displays"] = viewer_->displayCount();
+      report["keptPartsLast"] = viewer_->keptPartsLast();
       report["editFeature"] = editId_.toStdString();
       report["editMode"] = editMode_.toStdString();
       report["editRollback"] = model_->doc().value("rollback", "");

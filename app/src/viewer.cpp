@@ -21,6 +21,7 @@
 #include <SelectMgr_Filter.hxx>
 #include <AIS_ColoredDrawer.hxx>
 #include <TopExp.hxx>
+#include <TopoDS_Iterator.hxx>
 #include <TopoDS.hxx>
 #include <V3d_Viewer.hxx>
 #include <WNT_Window.hxx>
@@ -381,9 +382,14 @@ void Viewer::showResult(BuildPtr result) {
   }
   if (ctx_.IsNull()) return;
   ++displayCount_;
-  for (const auto& shape : presentations()) ctx_->Remove(shape, false);
+  // Parts whose faces are unchanged keep their presentation: no re-meshing, no new picking
+  // structures. The engine hands back the very same shape for a part whose features and
+  // placement did not change, so after editing one part only that part is redisplayed.
+  QHash<QString, Handle(AIS_ColoredShape)> previous = partShapes_;
+  if (!shape_.IsNull()) ctx_->Remove(shape_, false);
   shape_.Nullify();
   partShapes_.clear();
+  reusedParts_.clear();
   displayedPartMap_ = partMap_;
   faceMap_.Clear();
   edgeMap_.Clear();
@@ -412,30 +418,59 @@ void Viewer::showResult(BuildPtr result) {
       shape_ = new AIS_ColoredShape(s);
       displayShape(shape_);
     } else {
-      QHash<QString, TopoDS_Compound> compounds;
       BRep_Builder builder;
       for (auto it = partFaces_.cbegin(); it != partFaces_.cend(); ++it) {
+        const QVector<int>& indices = it.value();
+        Handle(AIS_ColoredShape) kept = previous.take(it.key());
+        if (!kept.IsNull()) {
+          // The same faces in the same order (same geometry and placement): keep it as it is.
+          bool same = true;
+          int n = 0;
+          for (TopoDS_Iterator f(kept->Shape()); f.More() && same; f.Next(), ++n)
+            same = n < indices.size() && f.Value().IsEqual(faceMap_(indices[n] + 1));
+          if (same && n == indices.size()) {
+            partShapes_.insert(it.key(), kept);
+            reusedParts_.insert(it.key());
+            continue;
+          }
+          ctx_->Remove(kept, false);
+        }
         TopoDS_Compound compound;
         builder.MakeCompound(compound);
-        compounds.insert(it.key(), compound);
-        for (int index : it.value()) builder.Add(compounds[it.key()], faceMap_(index + 1));
-        Handle(AIS_ColoredShape) shape = new AIS_ColoredShape(compounds[it.key()]);
+        for (int index : indices) builder.Add(compound, faceMap_(index + 1));
+        Handle(AIS_ColoredShape) shape = new AIS_ColoredShape(compound);
         partShapes_.insert(it.key(), shape);
         displayShape(shape);
       }
     }
+    for (const auto& gone : previous) ctx_->Remove(gone, false);  // parts that no longer exist
+    previous.clear();
     restyle();
+    reusedParts_.clear();  // later restyles (theme, edges) apply to every part again
     if (section_) setSection(true);
     if (firstFit_) { firstFit_ = false; view_->FitAll(0.08, false); }
   }
   emit picked(picks_);
   view_->Invalidate();
   update();
-  qInfo().noquote() << QString("[perf] Viewer::showResult faces=%1 %2 ms").arg(faces).arg(timing.elapsed());
+  qInfo().noquote() << QString("[perf] Viewer::showResult faces=%1 parts=%2 kept=%3 %4 ms")
+                           .arg(faces).arg(partShapes_.size()).arg(keptPartsLast_).arg(timing.elapsed());
 }
 
 void Viewer::restyle() {
   if (!hasBodyPresentation()) return;
+  keptPartsLast_ = reusedParts_.size();
+  keptPartsTotal_ += reusedParts_.size();
+  for (auto it = partShapes_.cbegin(); it != partShapes_.cend(); ++it) {
+    if (reusedParts_.contains(it.key())) continue;  // kept from the last display: already styled
+    it.value()->ClearCustomAspects();
+    it.value()->Attributes()->SetFaceBoundaryDraw(edges_);
+    it.value()->Attributes()->SetFaceBoundaryAspect(new Prs3d_LineAspect(dark_ ? Quantity_Color(0.05, 0.05, 0.06, Quantity_TOC_sRGB) : Quantity_Color(0.15, 0.15, 0.16, Quantity_TOC_sRGB), Aspect_TOL_SOLID, 1.0));
+  }
+  if (!partShapes_.isEmpty()) {
+    restylePartStates(false);
+    return;
+  }
   for (const auto& shape : presentations()) {
     shape->ClearCustomAspects();
     shape->Attributes()->SetFaceBoundaryDraw(edges_);
@@ -466,7 +501,10 @@ void Viewer::restylePartStates(bool onlyChanged, const QSet<QString>& affectedPa
   for (const QString& part : parts) {
     Handle(AIS_ColoredShape) shape = partPresentation(part);
     if (shape.IsNull()) continue;
-    bool partChanged = !onlyChanged;
+    // A part kept from the last display already has these aspects: only the index bookkeeping
+    // (face numbers can shift when an earlier part changed) is redone, no restyle or redisplay.
+    const bool kept = !onlyChanged && reusedParts_.contains(part);
+    bool partChanged = !onlyChanged && !kept;
     std::map<std::pair<const cad::FaceLook*, int>, Handle(AIS_ColoredDrawer)> drawers;
     AIS_DataMapOfShapeDrawer& aspects = shape->ChangeCustomAspectsMap();
     for (int index : partFaces_.value(part)) {
@@ -478,6 +516,11 @@ void Viewer::restylePartStates(bool onlyChanged, const QSet<QString>& affectedPa
       int state = 0;
       if (partStates) state = hiddenParts_.contains(part) ? 1 : transparentParts_.contains(part) ? 2 : 0;
       if (onlyChanged && facePartStates_[index] == state) continue;
+      if (kept) {
+        if (state == 1) hiddenFaces_.insert(index);
+        facePartStates_[index] = state;
+        continue;
+      }
       partChanged = true;
       ++changedFaces;
       if (state == 1) hiddenFaces_.insert(index);
