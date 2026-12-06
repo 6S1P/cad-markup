@@ -1758,10 +1758,21 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       SelectObject(dc, old);
       if (sketchEditor_->isVisible()) {
         QScreen* screen = QGuiApplication::screenAt(QPoint(rc.left + (rc.right - rc.left) / 2, rc.top + (rc.bottom - rc.top) / 2));
-        if (screen) {
+        if (screen && windowOpacity() > 0.99) {
           const qreal dpr = screen->devicePixelRatio();
           screen->grabWindow(0, rc.left / dpr, rc.top / dpr, (rc.right - rc.left) / dpr, (rc.bottom - rc.top) / dpr)
               .toImage().save(screenPath + "-screen.png");
+        } else {
+          // Invisible (a test run): the window's own pixels, with the sketch overlay
+          // (its own window) painted on top where it sits.
+          QImage image = QImage::fromHBITMAP(bmp);
+          QPainter painter(&image);
+          const qreal dpr = devicePixelRatioF();
+          const QPoint at = sketchEditor_->mapToGlobal(QPoint(0, 0)) - QPoint(int(rc.left / dpr), int(rc.top / dpr));
+          painter.drawPixmap(QRectF(QPointF(at) * dpr, QSizeF(sketchEditor_->size()) * dpr), sketchEditor_->grab(),
+                             QRectF());
+          painter.end();
+          image.save(screenPath + "-screen.png");
         }
 
       } else {
