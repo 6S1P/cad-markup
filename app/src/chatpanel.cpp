@@ -807,7 +807,7 @@ void ChatPanel::deliver(const QString& sid, const Sent& msg) {
     wire(p);
     // The model as it is now, so Claude can start editing without a cad_read round trip
     // (docs/AGENT_SPEED.md). Built at send time, so a retry gets the current model too.
-    p->send(msg.text + "\n\n[The model now (what cad_read gives; no need to read it again):\n" + relay_->summary() + "]", msg.images);
+    p->send(msg.text + "\n\n[The model now (what cad_read gives; no need to read it again):\n" + relay_->messageContext() + "]", msg.images);
   } else {
     json m = {{"text", msg.text.toStdString()}};
     if (!msg.images.isEmpty()) m["image"] = Relay::pngBase64(msg.images.first()).toStdString();
