@@ -60,6 +60,7 @@ public:
   bool section() const { return section_; }
   QList<Pick> picks() const { return picks_; }
   void clearPicks();
+  void setPicks(const QList<Pick>& picks) { picks_ = picks; }  // scripted selection (test runs)
   // The whole body (an assembly part, "" for a single-part model) as the selection.
   void selectBody(const QString& partId, const QStringList& featureIds);
   // Highlight every face owned by these features (tree selection, AI change cards).

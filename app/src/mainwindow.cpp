@@ -23,6 +23,9 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
+#include <QCursor>
+#include <QListWidget>
+#include <QGridLayout>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
@@ -42,6 +45,10 @@
 #include <QVBoxLayout>
 
 #include "chatpanel.h"
+#include "commandbar.h"
+#include "flex.h"
+#include "lint.h"
+#include "model.h"
 #include "docops.h"
 #include "editfeature.h"
 #include "kicad.h"
@@ -184,6 +191,7 @@ void MainWindow::buildUi() {
   v->setContentsMargins(0, 0, 0, 0);
   v->setSpacing(0);
   v->addWidget(buildTopBar());
+  v->addWidget(buildCommandBar());
   split_ = new QSplitter(Qt::Horizontal, central);
   split_->setHandleWidth(1);
   split_->setChildrenCollapsible(false);
@@ -322,6 +330,326 @@ void MainWindow::buildUi() {
   connect(viewer_, &Viewer::markClicked, chat_, &ChatPanel::focusMarkNote);
   connect(viewer_, &Viewer::hintChanged, hint_, &QLabel::setText);
   hint_->setText(viewer_->hint());
+}
+
+QWidget* MainWindow::buildCommandBar() {
+  commands_ = new CommandBar(this);
+  using C = CommandBar::Command;
+  const QString F = "Features", S = "Sketch", E = "Evaluate", M = "Markup";
+  commands_->addCommand(F, C{"extrude", "extrude", "Extruded\nBoss/Base", "Extrude a sketch into a solid (select the sketch first)"});
+  commands_->addCommand(F, C{"revolve", "revolve", "Revolved\nBoss/Base", "Revolve a sketch around an axis"});
+  commands_->addSeparator(F);
+  commands_->addCommand(F, C{"extrude-cut", "extrudeCut", "Extruded\nCut", "Cut material with an extruded sketch"});
+  commands_->addCommand(F, C{"revolve-cut", "revolveCut", "Revolved\nCut", "Cut material by revolving a sketch"});
+  commands_->addCommand(F, C{"hole", "hole", "Hole", "Holes through or into a face"});
+  commands_->addSeparator(F);
+  commands_->addCommand(F, C{"fillet", "fillet", "Fillet", "Round edges (select edges first, or pick them after)"});
+  commands_->addCommand(F, C{"chamfer", "chamfer", "Chamfer", "Bevel edges"});
+  commands_->addCommand(F, C{"shell", "shell", "Shell", "Hollow the part, removing the faces you pick"});
+  commands_->addSeparator(F);
+  commands_->addCommand(F, C{"linear-pattern", "linearPattern", "Linear\nPattern", "Repeat features in a row"});
+  commands_->addCommand(F, C{"circular-pattern", "circularPattern", "Circular\nPattern", "Repeat features around an axis"});
+  commands_->addCommand(F, C{"mirror", "mirror", "Mirror", "Mirror features about a plane"});
+
+  commands_->addCommand(S, C{"sketch", "sketch", "Sketch", "Edit the selected sketch, or close the open one"});
+  commands_->addCommand(S, C{"sk-dimension", "dimension", "Smart\nDimension", "Dimension a line, circle, distance or angle"});
+  commands_->addSeparator(S);
+  commands_->addCommand(S, C{"sk-line", "line", "Line", "Draw a line"});
+  commands_->addCommand(S, C{"sk-rectangle", "rectangle", "Rectangle", "Corner rectangle"});
+  commands_->addCommand(S, C{"sk-circle", "circle", "Circle", "Circle by center and radius"});
+  commands_->addSeparator(S);
+  commands_->addMenu(S, C{"sk-relations", "relations", "Add\nRelation", "Constrain sketch geometry"},
+                     {C{"sk-parallel", "relations", "Parallel", "Reference line, then the line to move"},
+                      C{"sk-perpendicular", "relations", "Perpendicular", "Reference line, then the line to move"},
+                      C{"sk-collinear", "relations", "Collinear", "Reference line, then the line to move"},
+                      C{"sk-tangent", "relations", "Tangent / touch", "Two lines, circles, or a line and a circle"},
+                      C{"sk-equal", "relations", "Equal", "Reference, then the entity to change"},
+                      C{"sk-symmetric", "relations", "Symmetric", "Source, target, then a guide line"}});
+  commands_->addCommand(S, C{"exit-sketch", "exitSketch", "Exit\nSketch", "Close the sketch, keeping it (Enter)"});
+
+  commands_->addCommand(E, C{"measure", "measure", "Measure", "Measure distances on the model (M)"});
+  commands_->addCommand(E, C{"section", "section", "Section\nView", "Cut the view open"});
+  commands_->addCommand(E, C{"xray", "xray", "X-ray", "See through the model"});
+  commands_->addSeparator(E);
+  commands_->addCommand(E, C{"check", "lint", "Check\nModel", "Modeling-practice hints: unnamed features, fillets mid-tree, sizes that should match"});
+  commands_->addCommand(E, C{"flex", "flex", "Flex\nTest", "Push every parameter ±20 % and report what breaks or collides"});
+
+  commands_->addCommand(M, C{"pin", "pin", "Pin", "Pin a note on the model (P)"});
+  commands_->addCommand(M, C{"pen", "pen", "Draw", "Draw on the model (D)"});
+  commands_->addCommand(M, C{"arrow", "arrow", "Arrow", "Point at something (A)"});
+  commands_->addCommand(M, C{"erase", "erase", "Erase", "Erase a mark (E)"});
+  commands_->addCommand(M, C{"clear-marks", "trash", "Clear\nMarks", "Remove all marks"});
+  commands_->setCurrentTab(F);
+  connect(commands_, &CommandBar::triggered, this, &MainWindow::runCommand);
+  return commands_;
+}
+
+void MainWindow::runCommand(const QString& id) {
+  static const QSet<QString> featureCommands = {"extrude", "extrude-cut", "revolve", "revolve-cut", "hole", "fillet",
+                                                 "chamfer", "shell", "linear-pattern", "circular-pattern", "mirror"};
+  if (featureCommands.contains(id)) {
+    lastCommand_ = id;
+    insertFeature(id);
+    return;
+  }
+  if (id.startsWith("sk-")) {
+    const QString tool = id.mid(3);
+    if (editId_.isEmpty() || editMode_ != "sketch") {
+      noteStatus("Open a sketch first: select it and click Sketch (or double-click it)");
+      return;
+    }
+    lastCommand_ = id;
+    sketchEditor_->setTool(tool);
+    return;
+  }
+  if (id == "sketch" || id == "exit-sketch") {
+    if (!editId_.isEmpty() && editMode_ == "sketch") { acceptEdit(); return; }
+    if (id == "exit-sketch") return;
+    for (const QString& sel : tree_->selectedIds())
+      for (const auto& f : model_->doc().value("features", json::array())) {
+        if (QString::fromStdString(f.value("id", "")) != sel) continue;
+        if (f.value("type", "") == "sketch") { openSketchEditor(sel); return; }
+        if (f.contains("sketch") && f["sketch"].is_string()) { openSketchEditor(QString::fromStdString(f["sketch"].get<std::string>())); return; }
+      }
+    noteStatus("Select a sketch to edit");
+    return;
+  }
+  if (id == "measure" || id == "pin" || id == "pen" || id == "arrow" || id == "erase") { setTool(id); return; }
+  if (id == "clear-marks") { markup_->clear(); return; }
+  if (id == "section") { sectionAct_->trigger(); return; }
+  if (id == "xray") { xrayAct_->trigger(); return; }
+  if (id == "check") { showLint(); return; }
+  if (id == "flex") { runFlexTest(); return; }
+}
+
+// A new feature, filled from the selection, opened for editing (OK keeps it, Cancel removes it).
+void MainWindow::insertFeature(const QString& command) {
+  struct Kind { const char* type; const char* op; const char* name; };
+  static const QMap<QString, Kind> kinds = {
+    {"extrude", {"extrude", "", "Boss-Extrude"}}, {"extrude-cut", {"extrude", "cut", "Cut-Extrude"}},
+    {"revolve", {"revolve", "", "Revolve"}}, {"revolve-cut", {"revolve", "cut", "Cut-Revolve"}},
+    {"hole", {"hole", "", "Hole"}}, {"fillet", {"fillet", "", "Fillet"}}, {"chamfer", {"chamfer", "", "Chamfer"}},
+    {"shell", {"shell", "", "Shell"}}, {"linear-pattern", {"linear_pattern", "", "LPattern"}},
+    {"circular-pattern", {"circular_pattern", "", "CirPattern"}}, {"mirror", {"mirror", "", "Mirror"}}};
+  const Kind kind = kinds.value(command);
+  if (!kind.type) return;
+  // In a sketch, Extrude / Revolve use that sketch (and close it), as in SolidWorks.
+  QString sketchId = !editId_.isEmpty() && editMode_ == "sketch" ? editId_ : QString();
+  if (!editId_.isEmpty()) acceptEdit();
+  const json& doc = model_->doc();
+  const json features = doc.value("features", json::array());
+  auto featureOf = [&](const QString& id) -> json {
+    for (const auto& f : features)
+      if (QString::fromStdString(f.value("id", "")) == id) return f;
+    return json();
+  };
+  // Edges (fillet, chamfer) or faces (shell) selected on the model before the command.
+  const QString pickKind = command == "fillet" || command == "chamfer" ? "edge" : command == "shell" ? "face" : QString();
+  QVector<int> picks;
+  if (!pickKind.isEmpty())
+    for (const Pick& p : viewer_->picks())
+      if (p.kind == pickKind && p.index >= 0) picks << p.index;
+  const QStringList selected = tree_->selectedIds();
+  QStringList solidSources;  // features a pattern or mirror repeats
+  for (const QString& id : selected) {
+    const json f = featureOf(id);
+    if (f.is_null()) continue;
+    if (sketchId.isEmpty() && f.value("type", "") == "sketch") sketchId = id;
+    if (f.value("type", "") != "sketch") solidSources << id;
+  }
+  const std::string type = kind.type;
+  json f = {{"type", type}};
+  std::string part;
+  if (type == "extrude" || type == "revolve") {
+    if (sketchId.isEmpty()) {
+      noteStatus(QString("Select a sketch first, then click %1").arg(QString(kind.name).replace('-', ' ')));
+      return;
+    }
+    f["sketch"] = sketchId.toStdString();
+    part = featureOf(sketchId).value("part", std::string());
+    if (type == "extrude") f["depth"] = std::string(kind.op) == "cut" ? 5 : 10;
+    else {
+      f["axis"] = "y";
+      f["angle"] = 360;
+    }
+    if (std::string(kind.op) == "cut") f["op"] = "cut";
+  } else if (type == "fillet") {
+    f["r"] = 1;
+  } else if (type == "chamfer") {
+    f["d"] = 1;
+  } else if (type == "shell") {
+    f["thickness"] = 1;
+  } else if (type == "hole") {
+    f["plane"] = "XY";
+    f["points"] = json::array({json::array({0, 0})});
+    f["d"] = 3;
+    f["through"] = true;
+  } else {
+    if (solidSources.isEmpty()) {
+      noteStatus(QString("Select the features to %1 in the tree first").arg(type == "mirror" ? "mirror" : "repeat"));
+      return;
+    }
+    json ids = json::array();
+    for (const QString& id : solidSources) ids.push_back(id.toStdString());
+    f["features"] = ids;
+    if (type == "linear_pattern") {
+      f["direction"] = "x";
+      f["count"] = 3;
+      f["spacing"] = 10;
+    } else if (type == "circular_pattern") {
+      f["axis"] = "z";
+      f["count"] = 4;
+    } else {
+      f["plane"] = "YZ";
+    }
+  }
+  if (part.empty() && !solidSources.isEmpty()) part = featureOf(solidSources.first()).value("part", std::string());
+  if (part.empty() && !features.empty()) part = features.back().value("part", std::string());
+  if (!part.empty()) f["part"] = part;
+  // SolidWorks-style names (Boss-Extrude1, Fillet2, ...) and a fresh id.
+  int number = 1;
+  QSet<QString> ids, names;
+  for (const auto& g : features) {
+    ids << QString::fromStdString(g.value("id", ""));
+    names << QString::fromStdString(g.value("name", ""));
+  }
+  while (names.contains(QString("%1%2").arg(kind.name).arg(number))) ++number;
+  const QString name = QString("%1%2").arg(kind.name).arg(number);
+  QString id = QString::fromStdString(type) + QString::number(number);
+  for (int k = number; ids.contains(id); ++k) id = QString::fromStdString(type) + QString::number(k + 1);
+  f["id"] = id.toStdString();
+  f["name"] = name.toStdString();
+  json op = {{"op", "insert"}, {"feature", f}};
+  if (doc.contains("rollback") && doc["rollback"].is_string()) op["after"] = doc["rollback"];
+  editId_ = id;
+  beginEditSession();
+  const QString error = edit({op}, "Insert " + name, editGroup_);
+  if (!error.isEmpty()) {
+    editId_.clear();
+    editGroup_.clear();
+    noteStatus(error);
+    return;
+  }
+  queuedPicks_ = picks.mid(1);
+  showEditTarget(f, false, picks.value(0, -1));
+}
+
+// S: the commands for what you are doing, at the cursor.
+void MainWindow::showShortcutBox() {
+  const QString tab = !editId_.isEmpty() && editMode_ == "sketch" ? "Sketch" : commands_->currentTab() == "Markup" ? "Markup" : "Features";
+  auto* box = new QFrame(this, Qt::Popup);
+  box->setAttribute(Qt::WA_DeleteOnClose);
+  box->setObjectName("shortcutBox");
+  box->setStyleSheet(theme::css("#shortcutBox { background: {panel}; border: 1px solid {line}; border-radius: 6px; }"
+                                "#shortcutBox QToolButton { border: none; border-radius: 4px; padding: 4px; }"
+                                "#shortcutBox QToolButton:hover { background: {text10}; }"));
+  auto* grid = new QGridLayout(box);
+  grid->setContentsMargins(4, 4, 4, 4);
+  grid->setSpacing(2);
+  int i = 0;
+  for (const CommandBar::Command& c : commands_->commands(tab)) {
+    auto* b = new QToolButton(box);
+    b->setIcon(theme::icon(c.icon));
+    b->setIconSize(QSize(22, 22));
+    b->setToolTip(QString(c.text).replace('\n', ' '));
+    const QString id = c.id;
+    connect(b, &QToolButton::clicked, this, [this, box, id]() { box->close(); runCommand(id); });
+    grid->addWidget(b, i / 6, i % 6);
+    ++i;
+  }
+  box->adjustSize();
+  box->move(QCursor::pos() - QPoint(box->width() / 2, box->height() / 2));
+  box->show();
+}
+
+// Space: the standard views.
+void MainWindow::showViewMenu() {
+  QMenu m(this);
+  for (auto [label, name, key] : std::initializer_list<std::tuple<const char*, const char*, const char*>>{
+           {"Front", "front", "Ctrl+1"}, {"Back", "back", "Ctrl+2"}, {"Left", "left", "Ctrl+3"}, {"Right", "right", "Ctrl+4"},
+           {"Top", "top", "Ctrl+5"}, {"Bottom", "bottom", "Ctrl+6"}, {"Isometric", "iso", "Ctrl+7"}, {"Normal To", "normal", "Ctrl+8"}}) {
+    const QString n = name;
+    QAction* a = m.addAction(QString("%1\t%2").arg(label, key), this, [this, n]() { viewer_->setView(n); });
+    a->setIcon(theme::icon("view"));
+  }
+  m.addSeparator();
+  m.addAction("Zoom to fit\tF", this, [this]() { viewer_->fit(); });
+  m.exec(QCursor::pos());
+}
+
+void MainWindow::placeCorner() {
+  if (!corner_ || !corner_->isVisible()) return;
+  corner_->adjustSize();
+  const QRect r = viewer_->geometry();
+  corner_->move(r.right() - corner_->width() - 12, r.top() + 12);
+  corner_->raise();
+}
+
+bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
+  if (watched == viewer_ && (event->type() == QEvent::Resize || event->type() == QEvent::Move || event->type() == QEvent::Show))
+    placeCorner();
+  return QMainWindow::eventFilter(watched, event);
+}
+
+// Check Model: the lint hints, each a click away from its feature.
+void MainWindow::showLint() {
+  std::vector<cad::LintIssue> issues;
+  try {
+    issues = cad::lintDocument(cad::parseDocument(model_->doc().dump()));
+  } catch (const std::exception& e) {
+    QMessageBox::warning(this, "Check model", e.what());
+    return;
+  }
+  QDialog d(this);
+  d.setWindowTitle("Check model");
+  d.resize(620, 380);
+  auto* lay = new QVBoxLayout(&d);
+  auto* head = new QLabel(issues.empty() ? "No issues: the model follows good modeling practice."
+                                         : QString("%1 hint(s). Double-click one to select its feature.").arg(issues.size()), &d);
+  lay->addWidget(head);
+  auto* list = new QListWidget(&d);
+  list->setWordWrap(true);
+  for (const auto& i : issues) {
+    auto* it = new QListWidgetItem(QString::fromStdString("[" + i.rule + "] " + i.message), list);
+    it->setData(Qt::UserRole, QString::fromStdString(i.feature));
+  }
+  connect(list, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* it) {
+    const QString id = it->data(Qt::UserRole).toString();
+    if (!id.isEmpty()) tree_->selectIds({id});
+  });
+  lay->addWidget(list, 1);
+  auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, &d);
+  connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+  lay->addWidget(buttons);
+  d.exec();
+}
+
+// Flex Test: every plain parameter to ±20 %, on the build thread; the report in a dialog.
+void MainWindow::runFlexTest() {
+  noteStatus("Flex test: rebuilding at each parameter's ends…");
+  const std::string text = model_->doc().dump();
+  model_->onKernel<QString>([text](cad::Kernel& k, BuildPtr) -> QString {
+    try {
+      cad::Document doc = cad::parseDocument(text);
+      const cad::json report = cad::flexJson(cad::flexTest(k, doc, {}));
+      QStringList lines;
+      lines << (report.value("ok", false) ? "Every parameter can move ±20 % without breaking the model."
+                                          : "Some parameter ends break the model:");
+      for (const auto& c : report.value("cases", cad::json::array())) {
+        if (c.value("ok", true)) continue;
+        QString line = QString::fromStdString(c.value("parameter", "")) + " = " + QString::number(c.value("value", 0.0));
+        if (c.contains("failed")) line += " · fails: " + QString::fromStdString(c["failed"].dump());
+        if (c.contains("overlaps")) line += " · overlaps: " + QString::fromStdString(c["overlaps"].dump());
+        lines << line;
+      }
+      return lines.join("\n");
+    } catch (const std::exception& e) {
+      return QString("Flex test failed: ") + e.what();
+    }
+  }).then(this, [this](const QString& result) {
+    noteStatus("Flex test done");
+    QMessageBox::information(this, "Flex test", result);
+  });
 }
 
 QWidget* MainWindow::buildTopBar() {
@@ -643,6 +971,50 @@ QWidget* MainWindow::buildStage() {
   rv->addWidget(clear);
   h->addWidget(rail, 0, Qt::AlignTop);
   h->addWidget(viewer_, 1);
+  // Confirmation corner (SolidWorks): OK / Cancel at the top right of the 3D view while a
+  // feature or sketch is being edited. A native window, so it sits above the OpenGL view.
+  corner_ = new QFrame(viewArea_);
+  corner_->setObjectName("confirmCorner");
+  corner_->setAttribute(Qt::WA_NativeWindow);
+  corner_->setAttribute(Qt::WA_StyledBackground);
+  corner_->setStyleSheet(theme::css(
+      "#confirmCorner { background: {panel}; border: 1px solid {line}; border-radius: 6px; }"
+      "#confirmCorner QToolButton { border: none; border-radius: 4px; font-size: 18px; font-weight: 700; min-width: 34px; min-height: 30px; }"
+      "#confirmCorner QToolButton#ok { color: {ok}; } #confirmCorner QToolButton#cancel { color: {danger}; }"
+      "#confirmCorner QToolButton:hover { background: {text10}; }"));
+  auto* cornerLayout = new QHBoxLayout(corner_);
+  cornerLayout->setContentsMargins(3, 3, 3, 3);
+  cornerLayout->setSpacing(2);
+  auto* cornerOk = new QToolButton(corner_);
+  cornerOk->setObjectName("ok");
+  cornerOk->setText("✓");
+  cornerOk->setToolTip("OK: keep it (Enter)");
+  auto* cornerCancel = new QToolButton(corner_);
+  cornerCancel->setObjectName("cancel");
+  cornerCancel->setText("✕");
+  cornerCancel->setToolTip("Cancel: put everything back (Esc)");
+  cornerLayout->addWidget(cornerOk);
+  cornerLayout->addWidget(cornerCancel);
+  connect(cornerOk, &QToolButton::clicked, this, [this]() { acceptEdit(); });
+  connect(cornerCancel, &QToolButton::clicked, this, [this]() { cancelEdit(); });
+  corner_->hide();
+  viewer_->installEventFilter(this);
+  // SolidWorks keys over the 3D view: S = shortcut box, Space = view orientation, Enter = OK
+  // while editing or repeat the last command.
+  for (auto [key, what] : std::initializer_list<std::pair<Qt::Key, const char*>>{
+           {Qt::Key_S, "shortcuts"}, {Qt::Key_Space, "views"}, {Qt::Key_Return, "enter"}, {Qt::Key_Enter, "enter"}}) {
+    auto* a = new QAction(this);
+    a->setShortcut(key);
+    a->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    const QString w = what;
+    connect(a, &QAction::triggered, this, [this, w]() {
+      if (w == "shortcuts") showShortcutBox();
+      else if (w == "views") showViewMenu();
+      else if (!editId_.isEmpty()) acceptEdit();
+      else if (!lastCommand_.isEmpty()) runCommand(lastCommand_);
+    });
+    viewArea_->addAction(a);
+  }
   stageStack_->addWidget(viewArea_);
   stageStack_->addWidget(buildSheetArea());
   v->addWidget(stageStack_, 1);
@@ -751,6 +1123,7 @@ void MainWindow::applyTheme(bool dark) {
   QSettings().setValue("dark", dark);
   theme::apply(dark);
   refreshIcons();
+  if (commands_) commands_->refreshIcons();
   viewer_->setDark(dark);
   chat_->setDark(dark);
   tree_->viewport()->update();
@@ -953,6 +1326,14 @@ void MainWindow::showEditTarget(const json& feature, bool sketch, int pick) {
   editPanel_->showFeature(feature, model_->doc(), model_->last());
   editPanel_->setStatus(model_->last() ? model_->last()->status(editId_.toStdString()) : nullptr);
   propertyStack_->setCurrentWidget(editPanel_);
+  // PropertyManager (SolidWorks): the feature's options fill the left panel; the tree comes
+  // back on OK / Cancel. The confirmation corner shows over the 3D view.
+  tree_->hide();
+  details_->tabBar()->hide();
+  details_->setCurrentWidget(propertyStack_);
+  corner_->show();
+  placeCorner();
+  if (commands_) commands_->setCurrentTab(sketch ? "Sketch" : "Features");
   detailsAct_->setChecked(true);
   details_->setCurrentWidget(propertyStack_);
   tree_->selectIds({editId_});
@@ -1072,6 +1453,7 @@ void MainWindow::finishEditUi() {
   editGroup_.clear();
   editMode_ = "feature";
   editSelectionIds_.clear();
+  queuedPicks_.clear();
   pendingEditPick_ = -1;
   editSelectionBusy_ = false;
   sketchEditor_->clear();
@@ -1079,6 +1461,9 @@ void MainWindow::finishEditUi() {
   viewer_->setPickMode({});
   edgesAct_->setChecked(editEdgesBefore_);
   propertyStack_->setCurrentWidget(props_);
+  tree_->show();
+  details_->tabBar()->show();
+  corner_->hide();
   leftSplit_->restoreState(editLeftState_);
   detailsAct_->setChecked(editDetailsBefore_);
   setTool(editToolBefore_.isEmpty() ? "select" : editToolBefore_);
@@ -1284,6 +1669,10 @@ void MainWindow::toggleEditPick(int index) {
     if (!error.isEmpty()) return;
     if (add) editSelectionIds_ << index;
     else editSelectionIds_.removeAll(index);
+    if (!queuedPicks_.isEmpty()) {  // the rest of a selection made before the command
+      const int next = queuedPicks_.takeFirst();
+      model_->built().then(this, [this, group, next](BuildPtr) { if (editGroup_ == group) toggleEditPick(next); });
+    }
     if (editFullAfterPick_) {
       editFullAfterPick_ = false;
       model_->built().then(this, [this, group](BuildPtr) { if (editGroup_ == group) editPanel_->setPickDisplay(false); });
@@ -1725,6 +2114,30 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
           partAction(item.section('=', 1), item.section('=', 0, 0));
         }
       }
+      // CAD_MARKUP_DEMO_COMMANDS="select=lid_sketch;extrude;set=depth:4;accept": select tree rows,
+      // run command-bar commands, change a field of the feature being edited, OK / Cancel.
+      // Each step waits for the rebuild it started.
+      for (const QString& item : qEnvironmentVariable("CAD_MARKUP_DEMO_COMMANDS").split(';', Qt::SkipEmptyParts)) {
+        if (item.startsWith("select=")) tree_->selectIds(item.mid(7).split(',', Qt::SkipEmptyParts));
+        else if (item.startsWith("pick=")) {  // pick=edge:3,7
+          QList<Pick> picks;
+          for (const QString& n : item.mid(5).section(':', 1).split(',', Qt::SkipEmptyParts)) picks.push_back(Pick{item.mid(5).section(':', 0, 0), n.toInt(), {}});
+          viewer_->setPicks(picks);
+        }
+        else if (item == "accept") acceptEdit();
+        else if (item == "cancel") cancelEdit();
+        else if (item.startsWith("set=") && !editId_.isEmpty()) {
+          const QString path = item.mid(4).section(':', 0, 0), value = item.mid(4).section(':', 1);
+          bool number = false;
+          const double n = value.toDouble(&number);
+          edit({{{"op", "set"}, {"id", editId_.toStdString()}, {"path", path.toStdString()},
+                 {"value", number ? json(n) : json(value.toStdString())}}}, "Edit " + ownerLabel(editId_), editGroup_);
+        } else runCommand(item);
+        QElapsedTimer waited;
+        waited.start();
+        while ((model_->busy() || !model_->last() || model_->last()->version != model_->version()) && waited.elapsed() < 30000)
+          QApplication::processEvents(QEventLoop::AllEvents, 20);
+      }
       if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_MODEL_CLICK")) {
         QPointF s = snap(QPointF(0.5, 0.5));
         QPointF at(viewer_->width() * s.x(), viewer_->height() * s.y());
@@ -1833,6 +2246,22 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       json selected = json::array();
       for (const QString& id : tree_->selectedIds()) selected.push_back(id.toStdString());
       report["selected"] = selected;
+      report["editing"] = editId_.toStdString();
+      report["editMode"] = editMode_.toStdString();
+      report["commandTab"] = commands_ ? commands_->currentTab().toStdString() : "";
+      report["cornerVisible"] = corner_ && corner_->isVisible();
+      report["treeVisible"] = tree_->isVisible();
+      report["lastCommand"] = lastCommand_.toStdString();
+      json docFeatures = json::array();
+      for (const auto& f : model_->doc().value("features", json::array()))
+        docFeatures.push_back({{"id", f.value("id", "")}, {"name", f.value("name", "")}, {"type", f.value("type", "")}});
+      report["docFeatures"] = docFeatures;
+      if (model_->last()) {
+        json statuses = json::object();
+        for (const auto& s : model_->last()->features) statuses[s.id] = s.status;
+        report["statuses"] = statuses;
+        report["volume"] = model_->last()->volume;
+      }
       json visibleSelected = json::array();
       for (int i = 0; i < tree_->topLevelItemCount(); ++i) {
         const QTreeWidgetItem* it = tree_->topLevelItem(i);

@@ -16,6 +16,8 @@ public:
   explicit SketchEditor(Viewer* viewer);
   void setSketch(const cad::json& feature, BuildPtr build);
   void clear();
+  void setTool(const QString& tool);  // "select", "line", "rectangle", "circle", "dimension", ...
+  QString tool() const { return tool_; }
   void render(QPainter& painter, const QSize& size);
   int dimensionCount() const { return int(dimensions_.size()); }
   int relationCount() const { return int(feature_.value("relations", cad::json::array()).size()); }
@@ -69,7 +71,6 @@ private:
   };
 
   void syncGeometry();
-  void setTool(const QString& tool);
   QString hint() const;
   void evaluate();
   QPointF screen(cad::Vec2 p) const;

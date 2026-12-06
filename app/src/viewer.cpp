@@ -89,11 +89,12 @@ Viewer::Viewer(QWidget* parent) : QWidget(parent) {
   setFocusPolicy(Qt::StrongFocus);
   setMinimumSize(200, 200);
 
-  // Mouse: middle = rotate (about the picked point), Ctrl+middle / right = pan, wheel = zoom
-  // at the cursor, left click = pick.
+  // Mouse (SolidWorks): middle = rotate (about the picked point), Ctrl+middle / right = pan,
+  // Shift+middle = zoom, double middle = fit, wheel = zoom at the cursor, left click = pick.
   myMouseGestureMap.Clear();
   myMouseGestureMap.Bind(Aspect_VKeyMouse_MiddleButton, AIS_MouseGesture_RotateOrbit);
   myMouseGestureMap.Bind(Aspect_VKeyMouse_MiddleButton | Aspect_VKeyFlags_CTRL, AIS_MouseGesture_Pan);
+  myMouseGestureMap.Bind(Aspect_VKeyMouse_MiddleButton | Aspect_VKeyFlags_SHIFT, AIS_MouseGesture_Zoom);
   myMouseGestureMap.Bind(Aspect_VKeyMouse_RightButton, AIS_MouseGesture_Pan);
   SetRotationMode(AIS_RotationMode_PickLast);
 
@@ -236,6 +237,10 @@ void Viewer::clickSelect(const QPointF& at, Qt::KeyboardModifiers mods) {
 }
 
 void Viewer::mouseDoubleClickEvent(QMouseEvent* e) {
+  if (e->button() == Qt::MiddleButton) {
+    fit();
+    return;
+  }
   if (e->button() == Qt::LeftButton && tool_ == "select" && !pickMode_.isEmpty()) {
     leftDown_ = false;
     return;
@@ -752,6 +757,7 @@ void Viewer::beginSketch(const cad::Frame& frame) {
   myMouseGestureMap.Clear();
   myMouseGestureMap.Bind(Aspect_VKeyMouse_MiddleButton, AIS_MouseGesture_Pan);
   myMouseGestureMap.Bind(Aspect_VKeyMouse_MiddleButton | Aspect_VKeyFlags_CTRL, AIS_MouseGesture_Pan);
+  myMouseGestureMap.Bind(Aspect_VKeyMouse_MiddleButton | Aspect_VKeyFlags_SHIFT, AIS_MouseGesture_Zoom);
   myMouseGestureMap.Bind(Aspect_VKeyMouse_RightButton, AIS_MouseGesture_Pan);
   if (hasBodyPresentation()) fit();
   else {
@@ -770,6 +776,7 @@ void Viewer::endSketch() {
   myMouseGestureMap.Clear();
   myMouseGestureMap.Bind(Aspect_VKeyMouse_MiddleButton, AIS_MouseGesture_RotateOrbit);
   myMouseGestureMap.Bind(Aspect_VKeyMouse_MiddleButton | Aspect_VKeyFlags_CTRL, AIS_MouseGesture_Pan);
+  myMouseGestureMap.Bind(Aspect_VKeyMouse_MiddleButton | Aspect_VKeyFlags_SHIFT, AIS_MouseGesture_Zoom);
   myMouseGestureMap.Bind(Aspect_VKeyMouse_RightButton, AIS_MouseGesture_Pan);
   if (!view_.IsNull()) { view_->Invalidate(); update(); }
   emit hintChanged(hint());

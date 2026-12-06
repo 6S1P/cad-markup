@@ -12,6 +12,7 @@
 #include "appmodel.h"
 
 class Viewer;
+class CommandBar;
 class SketchEditor;
 class FeatureTree;
 class PropertyPanel;
@@ -85,12 +86,23 @@ public:
 
 protected:
   void closeEvent(QCloseEvent* e) override;
+  bool eventFilter(QObject* watched, QEvent* event) override;
   void dragEnterEvent(QDragEnterEvent* e) override;
   void dropEvent(QDropEvent* e) override;
 
 private:
   void buildUi();
   QWidget* buildTopBar();
+  QWidget* buildCommandBar();
+  // SolidWorks-style commands (the command bar, S box, Enter to repeat): "extrude", "fillet",
+  // "sk-line", "measure", ...
+  void runCommand(const QString& id);
+  void insertFeature(const QString& command);
+  void showShortcutBox();
+  void showViewMenu();
+  void placeCorner();
+  void showLint();
+  void runFlexTest();
   QWidget* buildLeftPanel();
   QWidget* buildStage();
   QWidget* buildWelcome();
@@ -138,6 +150,10 @@ private:
   void restartForUpdate();
   void quitForUpdate();
 
+  CommandBar* commands_ = nullptr;
+  QWidget* corner_ = nullptr;   // confirmation corner: OK / Cancel over the 3D view
+  QString lastCommand_;         // Enter repeats it
+  QVector<int> queuedPicks_;    // edges / faces selected before Fillet, Chamfer, Shell: added one by one
   AppModel* model_;
   Markup* markup_;
   Viewer* viewer_;

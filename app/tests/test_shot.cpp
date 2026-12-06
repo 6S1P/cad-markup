@@ -603,6 +603,51 @@ int main(int argc, char** argv) {
     collapsed.sort();
     check(collapsed == QStringList({"box", "lid"}), "folder selection: every part starts collapsed when the file opens");
   }
+  // Command bar (SolidWorks style): Extruded Boss on a selected sketch opens the new feature's
+  // options in place of the tree with OK / Cancel over the view; OK keeps it, Cancel removes it;
+  // Fillet takes the edges selected before it.
+  auto commandRun = [&](const QString& name, const QString& file, const QString& commands) {
+    QString base = tmp.filePath("command-" + name);
+    QProcess p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-command-" + name));
+    env.insert("CAD_MARKUP_DEMO_COMMANDS", commands);
+    env.remove("CAD_MARKUP_DEMO_SEND");
+    p.setProcessEnvironment(env);
+    p.start(exe, {file, "--shot", base + ".png", "--light"});
+    bool done = p.waitForFinished(120000);
+    if (!done) p.kill();
+    check(done && p.exitCode() == 0, "command " + name + ": app ran and quit");
+    QFile rf(base + "-report.json");
+    return rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+  };
+  auto hasFeature = [](const QJsonObject& rep, const QString& name) {
+    for (const QJsonValue& f : rep["docFeatures"].toArray())
+      if (f.toObject()["name"].toString() == name) return true;
+    return false;
+  };
+  {
+    const QString folders = QDir(examples.filePath("../../app/tests")).absoluteFilePath("part_folders.cad.json");
+    QJsonObject open = commandRun("extrude-open", folders, "select=lid_sketch;extrude");
+    check(open["editing"].toString() == "extrude1" && hasFeature(open, "Boss-Extrude1"),
+          "command extrude: a Boss-Extrude1 on the selected sketch is open for editing");
+    check(open["statuses"].toObject()["extrude1"].toString() == "ok", "command extrude: the new extrude builds");
+    check(open["cornerVisible"].toBool() && !open["treeVisible"].toBool(),
+          "command extrude: options replace the tree, OK / Cancel over the view");
+    QJsonObject kept = commandRun("extrude-ok", folders, "select=lid_sketch;extrude;set=depth:4;accept");
+    check(kept["editing"].toString().isEmpty() && hasFeature(kept, "Boss-Extrude1") && kept["treeVisible"].toBool() &&
+              !kept["cornerVisible"].toBool(),
+          "command extrude: OK keeps the feature and brings the tree back");
+    QJsonObject dropped = commandRun("extrude-cancel", folders, "select=lid_sketch;extrude-cut;cancel");
+    check(dropped["editing"].toString().isEmpty() && !hasFeature(dropped, "Cut-Extrude1"),
+          "command extruded cut: Cancel removes the new feature");
+    QJsonObject nothing = commandRun("extrude-nosketch", folders, "extrude");
+    check(nothing["editing"].toString().isEmpty() && !hasFeature(nothing, "Boss-Extrude1"),
+          "command extrude: without a sketch selected nothing is added");
+    QJsonObject fillet = commandRun("fillet", examples.filePath("bracket.cad.json"), "pick=edge:0,2;fillet");
+    check(fillet["editing"].toString() == "fillet1" && fillet["statuses"].toObject()["fillet1"].toString() == "ok",
+          "command fillet: the edges selected before it are filleted");
+  }
   // Folder suppression includes nested folders and forms one undo step.
   for (const QString& action : {QString("suppressed"), QString("restored")}) {
     QString base = tmp.filePath("folder-suppress-" + action);

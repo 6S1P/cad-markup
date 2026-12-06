@@ -62,12 +62,15 @@ EditFeaturePanel::EditFeaturePanel(QWidget* parent) : QWidget(parent) {
   expressions_ = new QCheckBox("Expressions", this);
   expressions_->setObjectName("editExpressions");
   expressions_->setToolTip("Show and edit raw parameter expressions instead of evaluated numbers");
+  // PropertyManager header (SolidWorks): OK / Cancel, then the feature name on its own line.
   head->addWidget(accept);
   head->addWidget(cancel);
-  head->addSpacing(4);
-  head->addWidget(title_, 1);
+  head->addStretch(1);
   head->addWidget(expressions_);
   lay->addLayout(head);
+  title_->setWordWrap(true);
+  title_->setStyleSheet("font-weight: 600; font-size: 14px; padding: 2px 0;");
+  lay->addWidget(title_);
   connect(accept, &QPushButton::clicked, this, [this]() { flush(); emit accepted(); });
   connect(cancel, &QPushButton::clicked, this, [this]() { discardPending(); emit cancelled(); });
   connect(expressions_, &QCheckBox::toggled, this, [this](bool) {
@@ -184,7 +187,10 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
     ++number;
     if (f.value("id", "") == id_.toStdString()) break;
   }
-  title_->setText(QString("Edit %1 #%2").arg(pretty(type_)).arg(number));
+  const QString featureName = QString::fromStdString(feature_.value("name", std::string()));
+  title_->setText(featureName.isEmpty() ? QString("%1 #%2").arg(pretty(type_)).arg(number)
+                                        : QString("%1<br><span style=\"font-weight:400; font-size:11px;\">%2 #%3</span>")
+                                              .arg(featureName.toHtmlEscaped(), pretty(type_)).arg(number));
   error_->hide();
   fix_->hide();
   repair_->hide();
