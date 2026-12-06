@@ -12,7 +12,7 @@ App tests: windows are invisible in `--shot` runs (PR #65); never run them on sc
 ## Gaps (follow-ups of earlier PRs)
 - [x] Gap 2: STEP import content in the rebuild key -> #63 (base reference-import)
 - [x] Gap 3: lint mating values -> #64 (base model-lint)
-- [ ] Gap 1: sub-assembly parts nest in the tree -> branch subassembly-tree (base sub-assemblies)
+- [x] Gap 1: sub-assembly parts nest in the tree -> #66 (base sub-assemblies)
 
 ## M1. Shell
 - CommandManager: tab bar above the stage (Features / Sketch / Evaluate / Markup), big icon
