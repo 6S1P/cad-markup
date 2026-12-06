@@ -58,9 +58,8 @@ jobs:
           cmake -S app -B app/build -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build app/build
 
-      - name: App tests (not blocking yet)
+      - name: App tests
         id: apptests
-        continue-on-error: true
         shell: msys2 {0}
         env:
           CAD_MARKUP_PROFILE: ${{ runner.temp }}/cadmarkup-profile
