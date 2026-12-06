@@ -5,7 +5,6 @@
 
 #include <set>
 
-#include "expr.h"
 #include "model.h"
 
 #include <QContextMenuEvent>
@@ -53,16 +52,6 @@ cad::json parseTyped(const QString& text) {
   try {
     json v = json::parse(t.toStdString());
     if (!v.is_string()) return v;
-  } catch (...) {
-  }
-  // Plain math and units (10/2+3, 1in, 25mm + 2") become the number, as in SolidWorks number
-  // boxes; anything naming a parameter stays an expression.
-  try {
-    const std::string s = t.toStdString();
-    if (cad::exprNames(s).empty()) {
-      const double v = cad::evalExpr(s, nullptr);
-      if (std::isfinite(v)) return v;
-    }
   } catch (...) {
   }
   return t.toStdString();
