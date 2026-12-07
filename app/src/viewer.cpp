@@ -149,9 +149,6 @@ void Viewer::init() {
   ctx_->HighlightStyle(Prs3d_TypeOfHighlight_LocalSelected)->SetColor(kHighlight);
   ctx_->HighlightStyle(Prs3d_TypeOfHighlight_LocalDynamic)->SetColor(Quantity_Color(0.95, 0.75, 0.45, Quantity_TOC_sRGB));
   ctx_->AddFilter(new HiddenFaceFilter(&hiddenFaces_, &faceMap_, &edgeMap_));
-  // Edges are one pixel wide: pick them within a few pixels (scaled for high-DPI screens), as
-  // SolidWorks does, instead of needing a pixel-exact click.
-  ctx_->SetPixelTolerance(int(std::lround(5 * devicePixelRatioF())));
   view_ = viewer_->CreateView();
   Handle(WNT_Window) wnd = new WNT_Window((Aspect_Handle)winId());
   view_->SetWindow(wnd);
@@ -1772,6 +1769,9 @@ void Viewer::setEdges(bool on) { edges_ = on; restyle(); }
 
 void Viewer::setPickMode(const QString& kind) {
   pickMode_ = kind;
+  // Picking edges for a fillet / chamfer: edges are one pixel wide, so take them within a few
+  // pixels (scaled for high DPI). Elsewhere the default, so a click near an edge still gets the face.
+  if (!ctx_.IsNull()) ctx_->SetPixelTolerance(kind == "edge" ? int(std::lround(5 * devicePixelRatioF())) : 2);
   if (ctx_.IsNull() || !hasBodyPresentation()) return;
   ctx_->ClearSelected(false);
   for (const auto& shape : presentations()) {
