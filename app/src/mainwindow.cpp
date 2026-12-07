@@ -579,7 +579,8 @@ QWidget* MainWindow::buildCommandBar() {
   commands_->addCommand(S, C{"sk-construction", "centerline", "For\nConstruction", "The selected entity becomes reference geometry, or back"});
   commands_->addSeparator(S);
   commands_->addMenu(S, C{"sk-relations", "relations", "Add\nRelation", "Constrain sketch geometry"},
-                     {C{"sk-parallel", "relations", "Parallel", "Reference line, then the line to move"},
+                     {C{"sk-add-relation", "relations", "Add Relation", "Select entities or points (Ctrl-click for more): the relations that fit show next to them"},
+                      C{"sk-parallel", "relations", "Parallel", "Reference line, then the line to move"},
                       C{"sk-perpendicular", "relations", "Perpendicular", "Reference line, then the line to move"},
                       C{"sk-collinear", "relations", "Collinear", "Reference line, then the line to move"},
                       C{"sk-tangent", "relations", "Tangent / touch", "Two lines, circles, or a line and a circle"},
@@ -4184,6 +4185,11 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
           if (v.size() == 4) sketchEditor_->dragFromTo(v[0].toDouble(), v[1].toDouble(), v[2].toDouble(), v[3].toDouble());
         }
         else if (item == "skdelete") sketchEditor_->deleteSelected();  // the Delete key in the sketch
+        else if (item.startsWith("skadd=")) {  // skadd=x,y: a Ctrl-click in the sketch (adds to the selection)
+          sketchEditor_->clickAt(item.mid(6).section(',', 0, 0).toDouble(), item.mid(6).section(',', 1).toDouble(), Qt::ControlModifier);
+        }
+        else if (item.startsWith("skrelate=")) sketchEditor_->relateSelection(item.mid(9));  // a button of the relation bar
+        else if (item.startsWith("skvalue=")) sketchEditor_->enterValue(item.mid(8));  // typed in the dimension box, Enter
         else if (item.startsWith("rollbar="))  // drag the rollback bar below a feature, or to the end
           tree_->dropRollbackBarAt(item.mid(8) == "end" ? 100000 : tree_->rowCenterY(item.mid(8)) + 1);
         else if (item.startsWith("pickent=")) sketchEditor_->selectEntity(item.mid(8).toInt());
@@ -4522,6 +4528,12 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       report["editing"] = editId_.toStdString();
       report["editPicks"] = int(editSelectionIds_.size());
       report["sketchTool"] = sketchEditor_->tool().toStdString();
+      {
+        json offered = json::array();
+        for (const QString& r : sketchEditor_->selectionRelations()) offered.push_back(r.toStdString());
+        report["sketchRelationsOffered"] = offered;
+        report["sketchValueBox"] = sketchEditor_->valueBoxOpen();
+      }
       report["editMode"] = editMode_.toStdString();
       report["commandTab"] = commands_ ? commands_->currentTab().toStdString() : "";
       report["cornerVisible"] = corner_ && corner_->isVisible();

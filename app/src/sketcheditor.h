@@ -2,6 +2,7 @@
 // OpenCascade model visible; dimensions and relation tools edit the ordinary feature JSON.
 #pragma once
 
+#include <functional>
 #include <optional>
 #include <QWidget>
 
@@ -9,6 +10,7 @@
 #include "sketchanalysis.h"
 
 class Viewer;
+class QLineEdit;
 class QToolButton;
 
 class SketchEditor : public QWidget {
@@ -44,6 +46,15 @@ public:
   void setToolbarVisible(bool visible);
   // A left click at x, y (mm in the sketch plane), as the mouse would (with snapping).
   void clickAt(double x, double y);
+  void clickAt(double x, double y, Qt::KeyboardModifiers modifiers);  // Ctrl / Shift: add to the selection
+  // Select-then-relate, as in SolidWorks: the relations that fit the selected entities and points
+  // ("horizontal", "parallel", "coincident", "midpoint", ...), and adding one of them.
+  QStringList selectionRelations() const;
+  bool relateSelection(const QString& type);
+  int selectionCount() const { return int(multi_.size()); }
+  // The value box Smart Dimension opens at the dimension (instead of a dialog).
+  bool valueBoxOpen() const;
+  bool enterValue(const QString& text);  // types into it and presses Enter (tests)
   void clickScreen(QPointF viewerPx);  // a click of the tool at a point of the 3D view (tests)
   std::optional<QPointF> tangentAt(QPointF p) const;  // a line's direction out of its end at p
   // Ends the chain of lines being drawn (double-click or Esc): an open contour.
@@ -83,6 +94,7 @@ private:
   };
   struct Dimension {
     QRectF hit;
+    bool shown = true;  // false: a free (undimensioned) value, not drawn or clickable, as in SolidWorks
     QString path;
     double value = 0;
     int entity = -1;
@@ -164,6 +176,23 @@ private:
   void finishDimension();
   bool applyDimension(cad::json relation, const QString& value);
   void drawDimensionRelations(QPainter& painter);
+  QList<Ref> multi_;  // the selection (select tool): entities, sides and points
+  bool relateMode_ = false;  // Add Relation: every click adds to the selection (no Ctrl needed)
+  Ref hoverRef_;      // what the cursor is over (select, Smart Dimension and relation tools)
+  Qt::KeyboardModifiers pressMods_ = {};
+  QPointF lastPressPx_;
+  QLineEdit* valueBox_ = nullptr;
+  std::function<bool(const QString&)> valueApply_;
+  QWidget* relationBar_ = nullptr;
+  Ref pointRefAt(QPointF px) const;
+  QVector<QPointF> piecePoints(const Ref& ref) const;  // the piece in sketch mm (one point for a point)
+  void drawPiece(QPainter& painter, const Ref& ref, const QColor& color, double width);
+  void askValue(QPointF at, const QString& initial, std::function<bool(const QString&)> apply);
+  void closeValueBox();
+  void updateRelationBar();
+  // anchor >= 0: that entity stays where it is if the relation can hold that way (the first pick).
+  bool commitRelation(cad::json relation, const QString& label, int anchor = -1);
+  cad::json dimensionFor(const QList<Ref>& picks) const;  // a length / distance / angle relation, or null
   bool dragging_ = false, dragMoved_ = false;
   PointHandle drag_;
   cad::json dragBase_;

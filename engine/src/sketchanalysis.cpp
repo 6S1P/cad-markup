@@ -370,9 +370,40 @@ std::vector<double> relationRows(const Relation& relation, const Geometry& geome
     rows.push_back(type == "horizontal" ? d.y : d.x);
     return rows;
   }
-  if (type == "coincident") {  // two points in the same place
+  if (type == "coincident") {  // two points in the same place, or a point on a line / circle
+    const bool namedA = relation.a.pointIndex >= 0, namedB = relation.b.pointIndex >= 0;
     const auto pa = pointOf(geometry, relation.a), pb = pointOf(geometry, relation.b);
-    if (!pa || !pb) throw FeatureError("coincident needs two points");
+    // A named point and a whole line or circle (a circle alone counts as its edge here).
+    if (namedA != namedB) {
+      const Point p = namedA ? *pa : *pb;
+      const Ref other = namedA ? relation.b : relation.a;
+      if (const auto l = line(geometry, other)) {
+        rows.push_back(cross(unit(l->b - l->a), p - l->a));
+        return rows;
+      }
+      if (const auto c = circle(geometry, other)) {
+        rows.push_back(length(p - c->points[0]) - c->radius);
+        return rows;
+      }
+    }
+    if (!pa || !pb) throw FeatureError("coincident needs two points, or a point and a line or circle");
+    append(rows, {pb->x - pa->x, pb->y - pa->y});
+    return rows;
+  }
+  if (type == "midpoint") {  // a point at the middle of a line
+    const auto pa = pointOf(geometry, relation.a), pb = pointOf(geometry, relation.b);
+    const auto l = pa ? line(geometry, relation.b) : line(geometry, relation.a);
+    const auto p = pa ? pa : pb;
+    if (!p || !l) throw FeatureError("midpoint needs a point and a line");
+    const Point m = (l->a + l->b) * 0.5;
+    append(rows, {p->x - m.x, p->y - m.y});
+    return rows;
+  }
+  if (type == "concentric") {  // two circles (or a circle and a point) on one center
+    const auto ca = circle(geometry, relation.a), cb = circle(geometry, relation.b);
+    const auto pa = ca ? std::optional<Point>(ca->points[0]) : pointOf(geometry, relation.a);
+    const auto pb = cb ? std::optional<Point>(cb->points[0]) : pointOf(geometry, relation.b);
+    if (!pa || !pb || (!ca && !cb)) throw FeatureError("concentric needs two circles, or a circle and a point");
     append(rows, {pb->x - pa->x, pb->y - pa->y});
     return rows;
   }

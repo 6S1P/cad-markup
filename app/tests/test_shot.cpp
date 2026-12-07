@@ -680,6 +680,25 @@ int main(int argc, char** argv) {
       check(rest["type"].toString() == "path" && rest["segments"].toArray().size() == 3, "sketch: Delete on one rectangle side leaves the other three");
       const QJsonObject gone = commandRun("sk-delete-line", bracket, "sketch=XY;tool=line;at=0,0;at=20,0;endchain;tool=select;at=10,0;skdelete");
       check(gone["sketchEntities"].toArray().isEmpty(), "sketch: Delete removes a selected line");
+      // Smart Dimension: a value box at the dimension (no dialog), Enter sets it
+      const QString lineDim = "sketch=XY;tool=line;at=0,0;at=20,0;endchain;tool=dimension;at=10,0;at=10,10";
+      check(commandRun("sk-dim-box", bracket, lineDim)["sketchValueBox"].toBool(), "Smart Dimension: a line, then a click to place it, opens the value box");
+      const QJsonObject dim = only(commandRun("sk-dim-set", bracket, lineDim + ";skvalue=30"));
+      const QJsonArray seg = dim["segments"].toArray();
+      check(!seg.isEmpty() && std::abs(seg[0].toObject()["line"].toArray()[0].toDouble() - dim["start"].toArray()[0].toDouble() - 30) < 1e-6,
+            "Smart Dimension: typing 30 and Enter makes the line 30 mm");
+      // Select-then-relate: the relations that fit are offered; the first pick stays put
+      const QString two = "sketch=XY;tool=line;at=0,0;at=20,4;endchain;tool=line;at=0,10;at=20,18;endchain;tool=select;at=10,2;skadd=10,14";
+      const QJsonArray offered = commandRun("sk-offer", bracket, two)["sketchRelationsOffered"].toArray();
+      check(offered.contains("parallel") && offered.contains("perpendicular") && !offered.contains("midpoint"),
+            "relations: two lines offer parallel / perpendicular (not midpoint)");
+      const QJsonArray par = commandRun("sk-parallel", bracket, two + ";skrelate=parallel")["sketchEntities"].toArray();
+      check(par.size() == 2 && par[0].toObject()["segments"].toArray()[0].toObject()["line"].toArray()[1].toDouble() == 4,
+            "relations: Parallel turns the second line, the first stays");
+      const QJsonObject mid = commandRun("sk-midpoint", bracket, "sketch=XY;tool=line;at=0,0;at=20,0;endchain;tool=line;at=5,5;at=10,12;endchain;tool=select;at=5,5;skadd=12,0;skrelate=midpoint");
+      check(mid["sketchRelationTypes"].toArray().contains("midpoint"), "relations: a point and a line offer and take Midpoint");
+      const QJsonArray rel = commandRun("sk-relate-mode", bracket, "sketch=XY;tool=line;at=0,0;at=20,4;endchain;tool=line;at=0,10;at=20,18;endchain;tool=add-relation;at=10,2;at=10,14")["sketchRelationsOffered"].toArray();
+      check(rel.contains("parallel"), "Add Relation: plain clicks add to the selection");
     }
     auto partOfNew = [](const QJsonObject& rep) { const QJsonArray a = rep["docFeatures"].toArray(); return a.isEmpty() ? QString() : a.last().toObject()["part"].toString(); };
     check(partOfNew(commandRun("part-row", folders, "partclick=box;chamfer")) == "box", "assembly: a chamfer with the Box part row selected goes in Box (not the last part)");

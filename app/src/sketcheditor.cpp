@@ -1,6 +1,7 @@
 #include "sketcheditor.h"
 
 #include <QApplication>
+#include <QGuiApplication>
 #include <QCheckBox>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -14,6 +15,7 @@
 #include <QMap>
 #include <QPainterPath>
 #include <QSet>
+#include <QShortcut>
 #include <QToolButton>
 #include <QToolTip>
 #include <QVBoxLayout>
@@ -178,6 +180,8 @@ QString relationGlyph(const std::string& type) {
   if (type == "horizontal") return "—";
   if (type == "vertical") return "|";
   if (type == "coincident") return "●";
+  if (type == "midpoint") return "M";
+  if (type == "concentric") return "◎";
   return "?";
 }
 
@@ -250,7 +254,12 @@ void SketchEditor::setSketch(const json& feature, BuildPtr build) {
     drawing_.clear();
     picked_.clear();
     selected_ = {};
+    multi_.clear();
+    closeValueBox();
   }
+  // Pieces that are gone (an undo, a delete) leave the selection.
+  for (int k = int(multi_.size()) - 1; k >= 0; --k)
+    if (multi_[k].entity >= int(feature_.value("entities", json::array()).size())) multi_.removeAt(k);
   evaluate();
   syncGeometry();
   show();
@@ -268,6 +277,8 @@ void SketchEditor::clear() {
   definition_ = cad::SketchDefinition{};
   definitionValid_ = false;
   relationMarks_.clear();
+  multi_.clear();
+  closeValueBox();
   hide();
 }
 
@@ -341,9 +352,14 @@ QPointF SketchEditor::point(const json& value) const {
 }
 
 void SketchEditor::setTool(const QString& tool) {
-  tool_ = tool;
+  const bool addRelation = tool == "add-relation";  // Add Relation: select, then pick from the fitting ones
+  tool_ = addRelation ? QString("select") : tool;
+  relateMode_ = addRelation;
   drawing_.clear();
   picked_.clear();
+  closeValueBox();
+  if (tool_ != "select") multi_.clear();
+  updateRelationBar();
   for (QToolButton* button : bar_->findChildren<QToolButton*>()) {
     if (!button->property("sketchTool").isValid()) continue;
     button->setChecked(button->property("sketchTool").toString() == tool);
@@ -383,14 +399,22 @@ QString SketchEditor::hint() const {
   if (tool_ == "circle") return drawing_.isEmpty() ? "Click the circle center" : "Click a point on the circle";
   if (tool_ == "symmetric") return "Select source, target, then guide line";
   if (tool_ == "dimension")
-    return picked_.isEmpty() ? "Click a line, circle or point to dimension"
-                             : "Click a second line, circle or point, or empty space to dimension this one";
+    return picked_.isEmpty() ? "Smart Dimension: click a line, circle, arc or point"
+                             : "Click a second line, circle or point for a distance or angle, or click empty space to place this one";
   if (tool_ == "parallel" || tool_ == "perpendicular" || tool_ == "collinear" || tool_ == "tangent" || tool_ == "equal")
     return "Select the reference, then the entity to change";
-  return "Drag geometry to move or resize it · Delete removes the picked side (double-click: the whole shape) · click a dimension to change it";
+  if (relateMode_) return multi_.isEmpty() ? "Add Relation: click the entities or points to relate"
+                                            : "Click more to add (again to take out) · pick a relation next to them · Esc ends";
+  if (!multi_.isEmpty()) return "Ctrl-click adds to the selection · pick a relation next to it · Delete removes · Esc clears";
+  return "Drag geometry to move or resize it · click (Ctrl-click for more) to add relations · Delete removes the picked side (double-click: the whole shape) · click a dimension to change it";
 }
 
 void SketchEditor::drawDimension(QPainter& painter, QPointF anchor, const QString& text, Dimension dimension) {
+  if (!dimension.shown) {  // kept (Smart Dimension edits it), but a free value shows no number
+    dimension.hit = QRectF(anchor, QSizeF(1, 1));
+    dimensions_.push_back(std::move(dimension));
+    return;
+  }
   QFont font = painter.font();
   font.setPointSizeF(9);
   font.setWeight(QFont::DemiBold);
@@ -462,9 +486,18 @@ void SketchEditor::draw(QPainter& painter) {
   for (int i = 0; i < int(entities_.size()); ++i) {
     const json& e = entities_[i];
     const std::string type = e.value("type", "");
-    // A rectangle or chain with one side picked: only that side is drawn selected.
-    const bool onePiece = selected_.entity == i && selected_.segment >= 0 && (type == "rectangle" || type == "path");
-    const bool chosen = selected_.entity == i && !onePiece;
+    // The whole entity selected; a picked side or point is drawn over it below.
+    const bool onePiece = false;
+    const bool chosen = multi_.contains(Ref{i, -1, {}});
+    auto freeValue = [&e](const char* field) {
+      const auto it = e.find("free");
+      if (it == e.end()) return false;
+      if (it->is_boolean()) return it->get<bool>();
+      if (!it->is_array()) return false;
+      for (const json& item : *it)
+        if (item.is_string() && item.get<std::string>() == field) return true;
+      return false;
+    };
     painter.setBrush(Qt::NoBrush);
     painter.setPen(QPen(entityColor(i, -1, chosen), chosen ? 2.4 : 1.7,
                         e.value("construction", type == "line") ? Qt::DashDotLine : Qt::SolidLine,
@@ -476,9 +509,10 @@ void SketchEditor::draw(QPainter& painter) {
     } else if (type == "line") {
       const QPointF a = point(e["a"]), b = point(e["b"]);
       polyline(project({a, b}));
+      Dimension lineLength("", {}, length(b - a), i, -1, Dimension::Kind::Line);
+      lineLength.shown = !freeValue("a") && !freeValue("b");
       drawDimension(painter, screen({float((a.x() + b.x()) / 2), float((a.y() + b.y()) / 2)}) + QPointF(0, -15),
-                    QString::number(std::round((length(b - a)) * 100) / 100, 'g', 10) + " mm",
-                    {"", {}, length(b - a), i, -1, Dimension::Kind::Line});
+                    QString::number(std::round((length(b - a)) * 100) / 100, 'g', 10) + " mm", lineLength);
     } else if (type == "rectangle") {
       const double w = number(e, "width"), h = number(e, "height");
       QPointF c(0, 0);
@@ -487,14 +521,12 @@ void SketchEditor::draw(QPainter& painter) {
       const QPointF p[4] = {c + QPointF(-w / 2, -h / 2), c + QPointF(w / 2, -h / 2),
                             c + QPointF(w / 2, h / 2), c + QPointF(-w / 2, h / 2)};
       polyline(project({p[0], p[1], p[2], p[3], p[0]}));
-      if (onePiece && selected_.segment < 4) {
-        painter.setPen(QPen(selected, 2.6, Qt::SolidLine, Qt::RoundCap));
-        polyline(project({p[selected_.segment], p[(selected_.segment + 1) % 4]}));
-      }
-      drawDimension(painter, screen({c.x(), c.y() - h / 2}) + QPointF(0, 20), QString::number(std::round((w) * 100) / 100, 'g', 10) + " mm",
-                    {"entities." + QString::number(i) + ".width", {}, w, i, -1, Dimension::Kind::Field});
-      drawDimension(painter, screen({c.x() + w / 2, c.y()}) + QPointF(38, 0), QString::number(std::round((h) * 100) / 100, 'g', 10) + " mm",
-                    {"entities." + QString::number(i) + ".height", {}, h, i, -1, Dimension::Kind::Field});
+      Dimension width("entities." + QString::number(i) + ".width", {}, w, i, -1, Dimension::Kind::Field);
+      Dimension height("entities." + QString::number(i) + ".height", {}, h, i, -1, Dimension::Kind::Field);
+      width.shown = !freeValue("width");
+      height.shown = !freeValue("height");
+      drawDimension(painter, screen({c.x(), c.y() - h / 2}) + QPointF(0, 20), QString::number(std::round((w) * 100) / 100, 'g', 10) + " mm", width);
+      drawDimension(painter, screen({c.x() + w / 2, c.y()}) + QPointF(38, 0), QString::number(std::round((h) * 100) / 100, 'g', 10) + " mm", height);
     } else if (type == "circle") {
       const QPointF c = e.contains("center") ? point(e["center"]) : QPointF();
       const double r = e.contains("d") ? number(e, "d") / 2 : number(e, "r");
@@ -506,9 +538,10 @@ void SketchEditor::draw(QPainter& painter) {
       polyline(project(points));
       painter.drawLine(screen({c.x() - 1, c.y()}), screen({c.x() + 1, c.y()}));
       painter.drawLine(screen({c.x(), c.y() - 1}), screen({c.x(), c.y() + 1}));
+      Dimension diameter(e.contains("d") ? "entities." + QString::number(i) + ".d" : "", {}, 2 * r, i, -1, Dimension::Kind::Circle);
+      diameter.shown = !freeValue(e.contains("d") ? "d" : "r");
       drawDimension(painter, screen({c.x() + r * 0.7, c.y() + r * 0.7}) + QPointF(28, -12),
-                    "Ø " + QString::number(std::round((2 * r) * 100) / 100, 'g', 10) + " mm",
-                    {e.contains("d") ? "entities." + QString::number(i) + ".d" : "", {}, 2 * r, i, -1, Dimension::Kind::Circle});
+                    "Ø " + QString::number(std::round((2 * r) * 100) / 100, 'g', 10) + " mm", diameter);
     } else if (type == "polygon") {
       QVector<QPointF> points;
       for (const json& p : e["points"]) points << point(p);
@@ -535,6 +568,58 @@ void SketchEditor::draw(QPainter& painter) {
           a = b;
         }
       }
+    }
+  }
+
+  // Selected pieces (sides, points), what the cursor is over, and Smart Dimension's picks.
+  for (const Ref& ref : multi_)
+    if (ref.segment >= 0 || !ref.point.empty()) drawPiece(painter, ref, selected, 3);
+  for (const Ref& ref : picked_) drawPiece(painter, ref, selected, 3);
+  if (hoverRef_.entity >= 0 && !multi_.contains(hoverRef_) && !picked_.contains(hoverRef_) &&
+      (tool_ == "select" || tool_ == "dimension" || tool_ == "parallel" || tool_ == "perpendicular" || tool_ == "collinear" ||
+       tool_ == "tangent" || tool_ == "equal" || tool_ == "symmetric")) {
+    QColor glow = selected;
+    glow.setAlpha(130);
+    drawPiece(painter, hoverRef_, glow, 5);
+  }
+  // Smart Dimension: the value it will make follows the cursor.
+  if (tool_ == "dimension" && picked_.size() == 1 && hasHover_ && picked_[0].entity >= 0 && picked_[0].entity < int(entities_.size())) {
+    QList<Ref> picks = picked_;
+    if (hoverRef_.entity >= 0 && !(hoverRef_ == picked_[0])) picks << hoverRef_;
+    QString text;
+    const Ref a = picks[0];
+    const json& ea = entities_[size_t(a.entity)];
+    const std::string typeA = ea.value("type", "");
+    if (picks.size() == 1 && a.point.empty() && typeA == "circle") {
+      text = "Ø " + QString::number(std::round((ea.contains("d") ? number(ea, "d") : 2 * number(ea, "r")) * 100) / 100, 'g', 10);
+    } else if (picks.size() == 1 && a.point.empty() && typeA == "rectangle" && a.segment >= 0) {
+      text = QString::number(std::round(number(ea, a.segment % 2 ? "height" : "width") * 100) / 100, 'g', 10);
+    } else {
+      const json relation = dimensionFor(picks);
+      if (!relation.is_null()) {
+        try {
+          const double v = cad::measureSketch(entities_, relation, build_ ? build_->paramsOf(feature_.value("id", std::string())) : cad::Params{});
+          text = QString::number(std::round(v * 100) / 100, 'g', 10) + (relation["type"] == "angle" ? QString::fromUtf8("\u00b0") : QString());
+        } catch (const std::exception&) {
+        }
+      }
+    }
+    if (!text.isEmpty()) {
+      const QPointF cursor = screen({hover_.x(), hover_.y()});
+      const QPointF from = relationAnchor(picks[0]), to = picks.size() > 1 ? relationAnchor(picks[1]) : from;
+      painter.setPen(QPen(selected, 1, Qt::DashLine));
+      painter.drawLine((from + to) * 0.5, cursor);
+      QFont font = painter.font();
+      font.setPointSizeF(9);
+      font.setWeight(QFont::DemiBold);
+      painter.setFont(font);
+      QRectF box = QFontMetricsF(font).boundingRect(text).adjusted(-6, -3, 6, 3);
+      box.moveCenter(cursor + QPointF(0, -16));
+      painter.setPen(QPen(selected, 1));
+      painter.setBrush(QColor(28, 29, 32, 225));
+      painter.drawRoundedRect(box, 4, 4);
+      painter.drawText(box, Qt::AlignCenter, text);
+      painter.setBrush(Qt::NoBrush);
     }
   }
 
@@ -779,7 +864,7 @@ bool SketchEditor::eventFilter(QObject* watched, QEvent* event) {
 
 int SketchEditor::dimensionAt(QPointF px) const {
   for (int i = 0; i < int(dimensions_.size()); ++i)
-    if (dimensions_[size_t(i)].hit.contains(px)) return i;
+    if (dimensions_[size_t(i)].shown && dimensions_[size_t(i)].hit.contains(px)) return i;
   return -1;
 }
 
@@ -843,7 +928,17 @@ void SketchEditor::mousePressEvent(QMouseEvent* event) {
     return;
   }
   if (event->button() != Qt::LeftButton) return;
+  // The keyboard asked directly too: this tool window is not always the active one, and then a
+  // click's own modifiers can miss a held Ctrl.
+  pressMods_ = event->modifiers() | QGuiApplication::queryKeyboardModifiers();
   pressAt(event->position());
+  pressMods_ = {};
+}
+
+void SketchEditor::clickAt(double x, double y, Qt::KeyboardModifiers modifiers) {
+  pressMods_ = modifiers;
+  clickAt(x, y);
+  pressMods_ = {};
 }
 
 void SketchEditor::clickAt(double x, double y) {
@@ -892,6 +987,8 @@ SketchEditor::Snap SketchEditor::snap(QPointF px) const {
 }
 
 void SketchEditor::pressAt(QPointF px) {
+  lastPressPx_ = px;
+  if (valueBox_ && valueBox_->isVisible()) closeValueBox();  // a click elsewhere: as Esc
   static const QSet<QString> drawingTools = {"line", "centerline", "rectangle", "center-rectangle", "circle",
                                              "arc", "slot", "polygon", "point", "tangent-arc"};
   if (drawingTools.contains(tool_)) {
@@ -932,13 +1029,32 @@ void SketchEditor::pressAt(QPointF px) {
   if (tool_ == "select") {
     const int dimension = dimensionAt(px);
     if (dimension >= 0) { editDimension(dimension); return; }
-    // A free point under the cursor starts a drag (a dimensioned one just selects).
-    // A rectangle's other corners resize it (the point handles only hold its anchor corner).
-    if (startBodyDrag(px)) { update(); return; }
-    for (const PointHandle& handle : pointHandles()) {
-      if (length(screen({handle.mm.x(), handle.mm.y()}) - px) <= 8 && startDrag(handle)) return;
+    Ref hit = pointRefAt(px);
+    if (hit.entity < 0) hit = entityAt(px);
+    if (relateMode_ || (pressMods_ & (Qt::ControlModifier | Qt::ShiftModifier))) {  // add to (or take out of) the selection
+      if (hit.entity >= 0) {
+        if (multi_.contains(hit)) multi_.removeAll(hit);
+        else multi_ << hit;
+      }
+      selected_ = multi_.isEmpty() ? Ref{} : multi_.last();
+      notice_ = hint();
+      updateRelationBar();
+      update();
+      return;
     }
-    selected_ = entityAt(px);
+    multi_.clear();
+    if (hit.entity >= 0) multi_ << hit;
+    selected_ = hit;
+    // A rectangle's other corners resize it (the point handles only hold its anchor corner).
+    if (startBodyDrag(px)) {
+      if (!hit.point.empty()) selected_ = hit;
+      multi_ = {selected_};
+    } else {
+      for (const PointHandle& handle : pointHandles())
+        if (length(screen({handle.mm.x(), handle.mm.y()}) - px) <= 8 && startDrag(handle)) break;
+    }
+    notice_ = hint();
+    updateRelationBar();
     update();
     return;
   }
@@ -978,6 +1094,10 @@ void SketchEditor::mouseMoveEvent(QMouseEvent* event) {
   hover_ = local(event->position());
   hasHover_ = true;
   hoverSnap_ = tool_ == "select" ? Snap{hover_, ""} : snap(event->position());
+  if (!(event->buttons() & Qt::LeftButton)) {
+    hoverRef_ = pointRefAt(event->position());
+    if (hoverRef_.entity < 0) hoverRef_ = entityAt(event->position());
+  }
   if (bodyArmed_ && !bodyDrag_ && (event->buttons() & Qt::LeftButton) && length(event->position() - pressPx_) > 3) {
     bodyDrag_ = true;
     dragMoved_ = false;
@@ -1184,6 +1304,44 @@ void SketchEditor::dragFromTo(double x0, double y0, double x1, double y1) {
 }
 
 bool SketchEditor::deleteSelected() {
+  if (multi_.size() > 1) {
+    // Several picked: each whole entity goes (from the last, so the earlier numbers hold).
+    std::set<int> gone;
+    for (const Ref& r : multi_)
+      if (r.entity >= 0 && r.entity < int(entities_.size())) gone.insert(r.entity);
+    multi_.clear();
+    selected_ = {};
+    updateRelationBar();
+    if (gone.empty()) return false;
+    json next = feature_;
+    ensureEntityIds(next);
+    const bool hasRelations = next.contains("relations") && next["relations"].is_array();
+    if (hasRelations) upgradeRelationRefs(next);
+    json kept = json::array();
+    std::set<std::string> ids;
+    for (int i = 0; i < int(next["entities"].size()); ++i)
+      if (!gone.count(i)) {
+        kept.push_back(next["entities"][size_t(i)]);
+        ids.insert(next["entities"][size_t(i)].value("id", ""));
+      }
+    next["entities"] = kept;
+    json ops = json::array({{{"op", "set"}, {"id", feature_.value("id", "")}, {"path", "entities"}, {"value", kept}}});
+    if (hasRelations) {  // relations that named what went go with it
+      json relations = json::array();
+      for (const json& relation : next["relations"]) {
+        bool ok = true;
+        for (const char* key : {"a", "b", "guide"})
+          if (relation.contains(key) && relation[key].is_object() && relation[key].value("entity", json()).is_string())
+            ok = ok && ids.count(relation[key]["entity"].get<std::string>());
+        if (ok) relations.push_back(relation);
+      }
+      next["relations"] = relations;
+      ops.push_back({{"op", "set"}, {"id", feature_.value("id", "")}, {"path", "relations"}, {"value", relations}});
+    }
+    emitFeature(next, ops, "Delete sketch geometry");
+    notice_ = hint();
+    return true;
+  }
   if (selected_.entity < 0 || selected_.entity >= int(entities_.size())) return false;
   const json& e = entities_[size_t(selected_.entity)];
   const std::string type = e.value("type", "");
@@ -1326,7 +1484,6 @@ void SketchEditor::finishDimension() {
   const Ref a = picks[0];
   const json& ea = entities_[size_t(a.entity)];
   const std::string typeA = ea.value("type", "");
-  json relation;
   if (picks.size() == 1) {
     // One pick: a circle's diameter or a rectangle's side are values of the entity itself.
     if (a.point.empty() && (typeA == "circle" || typeA == "rectangle")) {
@@ -1340,24 +1497,9 @@ void SketchEditor::finishDimension() {
       return;
     }
     if (!a.point.empty()) { notice_ = "A point needs a second pick to measure to"; update(); return; }
-    relation = {{"type", "length"}, {"a", relationRef(feature_, a)}};
-  } else {
-    const Ref b = picks[1];
-    relation = {{"type", "distance"}, {"a", relationRef(feature_, a)}, {"b", relationRef(feature_, b)}};
-    // Two lines that are not parallel make an angle.
-    const json& eb = entities_[size_t(b.entity)];
-    auto lineDir = [&](const json& e, const Ref& r) -> QPointF {
-      if (!r.point.empty()) return {};
-      if (e.value("type", "") == "line") return point(e["b"]) - point(e["a"]);
-      if (e.value("type", "") == "rectangle" && r.segment >= 0) return r.segment % 2 ? QPointF(0, 1) : QPointF(1, 0);
-      return {};
-    };
-    const QPointF da = lineDir(ea, a), db = lineDir(eb, b);
-    if (length(da) > 1e-9 && length(db) > 1e-9) {
-      const double sine = std::abs(da.x() * db.y() - da.y() * db.x()) / (length(da) * length(db));
-      if (sine > 0.02) relation["type"] = "angle";
-    }
   }
+  const json relation = dimensionFor(picks);
+  if (relation.is_null()) { notice_ = "That cannot be dimensioned"; update(); return; }
   double current = 0;
   try {
     current = cad::measureSketch(entities_, relation, build_ ? build_->paramsOf(feature_.value("id", std::string())) : cad::Params{});
@@ -1366,11 +1508,41 @@ void SketchEditor::finishDimension() {
     update();
     return;
   }
-  const bool angle = relation["type"] == "angle";
-  bool ok = false;
-  const QString value = QInputDialog::getText(this, "Smart Dimension", angle ? "Angle (degrees, or an expression):" : "Value (mm, or an expression):",
-                                              QLineEdit::Normal, QString::number(current, 'g', 8), &ok);
-  if (ok) applyDimension(relation, value);
+  // As in SolidWorks: the value box opens where the dimension is placed; Enter sets it.
+  askValue(lastPressPx_, QString::number(std::round(current * 1e4) / 1e4, 'g', 10),
+           [this, relation](const QString& text) { return applyDimension(relation, text); });
+}
+
+json SketchEditor::dimensionFor(const QList<Ref>& picks) const {
+  if (picks.isEmpty() || picks[0].entity < 0 || picks[0].entity >= int(entities_.size())) return nullptr;
+  const Ref a = picks[0];
+  const json& ea = entities_[size_t(a.entity)];
+  if (picks.size() == 1) {
+    if (!a.point.empty()) return nullptr;
+    return {{"type", "length"}, {"a", relationRef(feature_, a)}};
+  }
+  const Ref b = picks[1];
+  if (b.entity < 0 || b.entity >= int(entities_.size())) return nullptr;
+  json relation = {{"type", "distance"}, {"a", relationRef(feature_, a)}, {"b", relationRef(feature_, b)}};
+  // Two lines that are not parallel make an angle.
+  const json& eb = entities_[size_t(b.entity)];
+  auto lineDir = [&](const json& e, const Ref& r) -> QPointF {
+    if (!r.point.empty()) return {};
+    const std::string type = e.value("type", "");
+    if (type == "line") return point(e["b"]) - point(e["a"]);
+    if (type == "rectangle" && r.segment >= 0) return r.segment % 2 ? QPointF(0, 1) : QPointF(1, 0);
+    if (type == "path" && r.segment >= 0) {
+      const QVector<QPointF> ends = piecePoints(r);
+      if (ends.size() == 2) return ends[1] - ends[0];
+    }
+    return {};
+  };
+  const QPointF da = lineDir(ea, a), db = lineDir(eb, b);
+  if (length(da) > 1e-9 && length(db) > 1e-9) {
+    const double sine = std::abs(da.x() * db.y() - da.y() * db.x()) / (length(da) * length(db));
+    if (sine > 0.02) relation["type"] = "angle";
+  }
+  return relation;
 }
 
 // Adds a dimension relation with `value` (a number, else an expression); refused if the
@@ -1456,6 +1628,13 @@ void SketchEditor::keyPressEvent(QKeyEvent* event) {
     else if (!drawing_.isEmpty() || !picked_.isEmpty()) {
       drawing_.clear();
       picked_.clear();
+      notice_ = hint();
+      update();
+    } else if (tool_ == "select" && (!multi_.isEmpty() || relateMode_)) {
+      if (multi_.isEmpty()) relateMode_ = false;  // a second Esc ends Add Relation
+      multi_.clear();
+      selected_ = {};
+      updateRelationBar();
       notice_ = hint();
       update();
     } else setTool("select");
@@ -1766,6 +1945,8 @@ bool SketchEditor::toggleConstruction() {
 
 void SketchEditor::selectEntity(int index) {
   selected_ = index >= 0 && index < int(entities_.size()) ? Ref{index, -1, {}} : Ref{};
+  multi_.clear();
+  if (selected_.entity >= 0) multi_ << selected_;
   update();
 }
 
@@ -1795,7 +1976,7 @@ bool SketchEditor::filletCorner(int index, const QString& field, double r, bool 
 void SketchEditor::editDimension(int index) {
   if (index < 0 || index >= int(dimensions_.size())) return;
   const Dimension& dimension = dimensions_[size_t(index)];
-  const QString number = QString::number(dimension.value, 'g', 12);
+  const QString number = QString::number(std::round(dimension.value * 1e4) / 1e4, 'g', 12);
   QString expression = number;
   if (dimension.kind == Dimension::Kind::Relation) {
     const json& original = feature_["relations"][dimension.path.section('.', 1, 1).toInt()]["value"];
@@ -1805,29 +1986,307 @@ void SketchEditor::editDimension(int index) {
     if (original.is_string()) expression = QString::fromStdString(original.get<std::string>());
   }
 
-  QDialog dialog(this);
-  dialog.setWindowTitle("Sketch dimension");
-  auto* layout = new QVBoxLayout(&dialog);
-  auto* label = new QLabel("Value (mm):", &dialog);
-  auto* input = new QLineEdit(number, &dialog);
-  input->setObjectName("dimensionValue");
-  input->selectAll();
-  auto* advanced = new QCheckBox("Use expression", &dialog);
-  advanced->setObjectName("dimensionExpression");
-  advanced->setToolTip("Edit the raw parameter expression instead of replacing this dimension with a number");
-  auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-  layout->addWidget(label);
-  layout->addWidget(input);
-  layout->addWidget(advanced);
-  layout->addWidget(buttons);
-  connect(advanced, &QCheckBox::toggled, &dialog, [&](bool on) {
-    label->setText(on ? "Expression (mm):" : "Value (mm):");
-    input->setText(on ? expression : number);
-    input->selectAll();
+  // The value box at the dimension (SolidWorks' Modify box): a number, or an expression such as
+  // w/2 (anything that is not a plain number is kept as an expression).
+  const QPointF at = dimension.shown ? dimension.hit.center() : lastPressPx_;
+  askValue(at, expression, [this, index](const QString& text) {
+    bool isNumber = false;
+    text.trimmed().toDouble(&isNumber);
+    return setDimensionText(index, text, !isNumber);
   });
-  connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-  connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-  if (dialog.exec() == QDialog::Accepted) setDimensionText(index, input->text(), advanced->isChecked());
+}
+
+SketchEditor::Ref SketchEditor::pointRefAt(QPointF px) const {
+  Ref best;
+  double distance = 8;
+  for (const PointHandle& handle : pointHandles()) {
+    if (handle.field.find(".through") != std::string::npos) continue;
+    const double d = length(screen({handle.mm.x(), handle.mm.y()}) - px);
+    if (d <= distance) {
+      distance = d;
+      best = {handle.entity, -1, handle.field};
+    }
+  }
+  return best;
+}
+
+QVector<QPointF> SketchEditor::piecePoints(const Ref& ref) const {
+  if (ref.entity < 0 || ref.entity >= int(entities_.size())) return {};
+  if (!ref.point.empty()) {
+    for (const PointHandle& handle : pointHandles())
+      if (handle.entity == ref.entity && handle.field == ref.point) return {handle.mm};
+    return {};
+  }
+  const json& e = entities_[size_t(ref.entity)];
+  const std::string type = e.value("type", "");
+  try {
+    if (type == "line") return {point(e["a"]), point(e["b"])};
+    if (type == "point") return {point(e["at"])};
+    if (type == "rectangle") {
+      const double w = number(e, "width"), h = number(e, "height");
+      const QPointF lo = e.contains("center") ? point(e["center"]) - QPointF(w / 2, h / 2) : point(e["corner"]);
+      const QPointF p[4] = {lo, lo + QPointF(w, 0), lo + QPointF(w, h), lo + QPointF(0, h)};
+      if (ref.segment >= 0 && ref.segment < 4) return {p[ref.segment], p[(ref.segment + 1) % 4]};
+      return {p[0], p[1], p[2], p[3], p[0]};
+    }
+    if (type == "circle") {
+      const QPointF c = e.contains("center") ? point(e["center"]) : QPointF();
+      const double r = e.contains("d") ? number(e, "d") / 2 : number(e, "r");
+      QVector<QPointF> out;
+      for (int k = 0; k <= 64; ++k) out << c + QPointF(std::cos(2 * M_PI * k / 64), std::sin(2 * M_PI * k / 64)) * r;
+      return out;
+    }
+    if (type == "polygon") {
+      QVector<QPointF> out;
+      for (const json& p : e["points"]) out << point(p);
+      if (!out.isEmpty()) out << out.first();
+      return out;
+    }
+    if (type == "path") {
+      QVector<QPointF> out;
+      QPointF a = point(e["start"]);
+      for (int s = 0; s < int(e["segments"].size()); ++s) {
+        const json& segment = e["segments"][size_t(s)];
+        const bool straight = segment.contains("line");
+        const QPointF b = point(straight ? segment["line"] : segment["arc"]["to"]);
+        QVector<QPointF> piece = straight ? QVector<QPointF>{a, b} : arcPoints(a, point(segment["arc"]["through"]), b);
+        if (ref.segment == s) return piece;
+        if (ref.segment < 0) out += piece;
+        a = b;
+      }
+      return out;
+    }
+  } catch (const std::exception&) {
+  }
+  return {};
+}
+
+void SketchEditor::drawPiece(QPainter& painter, const Ref& ref, const QColor& color, double width) {
+  const QVector<QPointF> mm = piecePoints(ref);
+  if (mm.isEmpty()) return;
+  painter.setBrush(Qt::NoBrush);
+  if (mm.size() == 1) {  // a point: a ring around it
+    painter.setPen(QPen(color, 2));
+    painter.setBrush(color);
+    painter.drawEllipse(screen({mm[0].x(), mm[0].y()}), width + 1, width + 1);
+    painter.setBrush(Qt::NoBrush);
+    return;
+  }
+  QPainterPath path;
+  for (int k = 0; k < mm.size(); ++k) {
+    const QPointF p = screen({mm[k].x(), mm[k].y()});
+    if (k == 0) path.moveTo(p);
+    else path.lineTo(p);
+  }
+  painter.setPen(QPen(color, width, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+  painter.drawPath(path);
+}
+
+void SketchEditor::askValue(QPointF at, const QString& initial, std::function<bool(const QString&)> apply) {
+  if (!valueBox_) {
+    valueBox_ = new QLineEdit(this);
+    valueBox_->setObjectName("dimensionValue");
+    valueBox_->setToolTip("A number, or an expression such as w/2 · Enter sets it · Esc cancels");
+    valueBox_->setStyleSheet(QString("QLineEdit { background: #fffdf8; color: #15181c; border: 2px solid %1; border-radius: 4px;"
+                                     " padding: 2px 6px; font-weight: 600; }").arg(theme::t().accent.name()));
+    connect(valueBox_, &QLineEdit::returnPressed, this, [this]() {
+      if (!valueApply_) { closeValueBox(); return; }
+      const auto apply = valueApply_;
+      if (apply(valueBox_->text())) closeValueBox();
+      else valueBox_->selectAll();  // refused: the reason is in the hint line; try another value
+    });
+    auto* escape = new QShortcut(QKeySequence(Qt::Key_Escape), valueBox_, nullptr, nullptr, Qt::WidgetShortcut);
+    connect(escape, &QShortcut::activated, this, [this]() { closeValueBox(); });
+  }
+  valueApply_ = std::move(apply);
+  valueBox_->setText(initial);
+  valueBox_->resize(120, 28);
+  QPointF place = at + QPointF(12, -36);
+  place.setX(std::clamp(place.x(), 4.0, double(width() - valueBox_->width() - 4)));
+  place.setY(std::clamp(place.y(), 4.0, double(height() - valueBox_->height() - 4)));
+  valueBox_->move(place.toPoint());
+  valueBox_->show();
+  valueBox_->raise();
+  valueBox_->setFocus();
+  valueBox_->selectAll();
+  notice_ = "Type the value (or an expression) and press Enter · Esc cancels";
+  update();
+}
+
+void SketchEditor::closeValueBox() {
+  valueApply_ = nullptr;
+  if (!valueBox_ || !valueBox_->isVisible()) return;
+  valueBox_->hide();
+  setFocus();
+  notice_ = hint();
+  update();
+}
+
+bool SketchEditor::valueBoxOpen() const { return valueBox_ && valueBox_->isVisible(); }
+
+bool SketchEditor::enterValue(const QString& text) {
+  if (!valueBoxOpen()) return false;
+  valueBox_->setText(text);
+  emit valueBox_->returnPressed();
+  return !valueBoxOpen();
+}
+
+namespace {
+enum class PieceKind { None, Point, Line, Circle };
+}  // namespace
+
+QStringList SketchEditor::selectionRelations() const {
+  auto kindOf = [this](const Ref& r) {
+    if (r.entity < 0 || r.entity >= int(entities_.size())) return PieceKind::None;
+    if (!r.point.empty()) return PieceKind::Point;
+    const json& e = entities_[size_t(r.entity)];
+    const std::string type = e.value("type", "");
+    if (type == "line") return PieceKind::Line;
+    if (type == "circle") return PieceKind::Circle;
+    if (type == "rectangle" && r.segment >= 0) return PieceKind::Line;
+    if (type == "path" && r.segment >= 0 && r.segment < int(e["segments"].size()) && e["segments"][size_t(r.segment)].contains("line"))
+      return PieceKind::Line;
+    return PieceKind::None;
+  };
+  QList<PieceKind> kinds;
+  for (const Ref& r : multi_) kinds << kindOf(r);
+  if (kinds.contains(PieceKind::None)) return {};
+  const auto count = [&kinds](PieceKind k) { return int(std::count(kinds.begin(), kinds.end(), k)); };
+  const int lines = count(PieceKind::Line), points = count(PieceKind::Point), circles = count(PieceKind::Circle);
+  if (kinds.size() == 1) return lines ? QStringList{"horizontal", "vertical"} : QStringList{};
+  if (kinds.size() == 2) {
+    if (lines == 2) return {"parallel", "perpendicular", "collinear", "equal"};
+    if (points == 2) return {"coincident", "horizontal", "vertical"};
+    if (points == 1 && lines == 1) return {"coincident", "midpoint"};
+    if (points == 1 && circles == 1) return {"coincident", "concentric"};
+    if (circles == 2) return {"equal", "concentric", "tangent"};
+    if (lines == 1 && circles == 1) return {"tangent"};
+    return {};
+  }
+  if (kinds.size() == 3 && lines >= 1) {
+    // Two of a kind about a line: symmetric (whole lines or circles, about the last line picked).
+    const Ref& guide = multi_.last();
+    if (kindOf(guide) != PieceKind::Line) return {};
+    const json& a = entities_[size_t(multi_[0].entity)];
+    const json& b = entities_[size_t(multi_[1].entity)];
+    const std::string ta = a.value("type", ""), tb = b.value("type", "");
+    if (ta == tb && (ta == "line" || ta == "circle") && multi_[0].point.empty() && multi_[1].point.empty()) return {"symmetric"};
+  }
+  return {};
+}
+
+bool SketchEditor::relateSelection(const QString& type) {
+  if (!selectionRelations().contains(type)) { notice_ = "That relation does not fit the selection"; update(); return false; }
+  json next = feature_;
+  ensureEntityIds(next);
+  upgradeRelationRefs(next);
+  json relation = {{"type", type.toStdString()}};
+  if (multi_.size() == 1) {
+    relation["a"] = relationRef(next, multi_[0]);
+  } else {
+    relation["a"] = relationRef(next, multi_[0]);
+    relation["b"] = relationRef(next, multi_[1]);
+    if (type == "symmetric") relation["guide"] = relationRef(next, multi_[2]);
+  }
+  if (next["entities"] != feature_["entities"]) feature_ = next;  // ids first, so references hold
+  QString label = type;
+  label[0] = label[0].toUpper();
+  // As in SolidWorks, the first pick stays put and the others move to it.
+  int anchor = multi_.size() > 1 ? multi_[0].entity : -1;
+  for (int k = 1; k < int(multi_.size()); ++k)
+    if (multi_[k].entity == anchor) anchor = -1;
+  const bool ok = commitRelation(relation, "Add " + type + " relation", anchor);
+  if (ok) {
+    multi_.clear();
+    selected_ = {};
+    updateRelationBar();
+    notice_ = label + " added";
+    update();
+  }
+  return ok;
+}
+
+void SketchEditor::updateRelationBar() {
+  const QStringList fits = tool_ == "select" ? selectionRelations() : QStringList();
+  if (fits.isEmpty()) {
+    if (relationBar_) relationBar_->hide();
+    return;
+  }
+  if (!relationBar_) {
+    relationBar_ = new QWidget(this);
+    relationBar_->setObjectName("relationBar");
+    relationBar_->setAttribute(Qt::WA_StyledBackground);
+    relationBar_->setStyleSheet("QWidget#relationBar { background: rgba(28,29,32,235); border-radius: 6px; }"
+                                "QToolButton { color: #f0f0ee; border: 0; padding: 4px 8px; font-weight: 600; }"
+                                "QToolButton:hover { background: #a95835; border-radius: 4px; }");
+    auto* layout = new QHBoxLayout(relationBar_);
+    layout->setContentsMargins(4, 3, 4, 3);
+    layout->setSpacing(2);
+  }
+  auto* layout = static_cast<QHBoxLayout*>(relationBar_->layout());
+  while (QLayoutItem* item = layout->takeAt(0)) {
+    delete item->widget();
+    delete item;
+  }
+  for (const QString& type : fits) {
+    auto* button = new QToolButton(relationBar_);
+    QString name = type;
+    name[0] = name[0].toUpper();
+    button->setText(relationGlyph(type.toStdString()) + " " + name);
+    button->setToolTip("Add a " + type + " relation");
+    button->setProperty("relation", type);
+    connect(button, &QToolButton::clicked, this, [this, type]() { relateSelection(type); });
+    layout->addWidget(button);
+    button->show();  // added to a bar that may already be showing
+  }
+  relationBar_->adjustSize();
+  QPointF place = lastPressPx_ + QPointF(18, 18);
+  place.setX(std::clamp(place.x(), 4.0, double(width() - relationBar_->width() - 4)));
+  place.setY(std::clamp(place.y(), 4.0, double(height() - relationBar_->height() - 70)));
+  relationBar_->move(place.toPoint());
+  relationBar_->show();
+  relationBar_->raise();
+}
+
+bool SketchEditor::commitRelation(json relation, const QString& label, int anchor) {
+  json next = feature_;
+  ensureEntityIds(next);
+  upgradeRelationRefs(next);
+  next["relations"].push_back(relation);
+  const cad::Params params = build_ ? build_->paramsOf(feature_.value("id", std::string())) : cad::Params{};
+  json test = next["entities"];
+  bool solved = false;
+  if (anchor >= 0 && anchor < int(test.size()) && test[size_t(anchor)].contains("free")) {
+    json pinned = test;  // the anchor's values held for this solve, then marked free again
+    const json free = pinned[size_t(anchor)]["free"];
+    pinned[size_t(anchor)].erase("free");
+    try {
+      if (cad::applySketchRelations(pinned, next["relations"], params).empty()) {
+        pinned[size_t(anchor)]["free"] = free;
+        test = pinned;
+        solved = true;
+      }
+    } catch (const std::exception&) {
+    }
+  }
+  try {
+    if (!solved) {
+      const std::string conflict = cad::applySketchRelations(test, next["relations"], params);
+      if (!conflict.empty()) throw std::runtime_error(conflict);
+    }
+  } catch (const std::exception& e) {
+    notice_ = e.what();
+    update();
+    return false;
+  }
+  next["entities"] = test;  // the free geometry where the relation put it
+  json ops = json::array({{{"op", "set"}, {"id", feature_.value("id", "")}, {"path", "relations"}, {"value", next["relations"]}}});
+  if (next["entities"] != feature_["entities"]) {
+    json entitiesOp = {{"op", "set"}, {"id", feature_.value("id", "")}, {"path", "entities"}, {"value", next["entities"]}};
+    ops.insert(ops.begin(), entitiesOp);
+  }
+  emitFeature(next, ops, label);
+  return true;
 }
 
 bool SketchEditor::setDimensionText(int index, const QString& text, bool expressionMode) {
