@@ -792,6 +792,11 @@ int main(int argc, char** argv) {
       check(dwg["drawing"].toObject()["error"].toString().isEmpty() && dwg["drawing"].toObject()["visible"].toInt() > 50 &&
                 dwg["drawing"].toObject()["hidden"].toInt() > 0,
             "Drawing: four views with visible and hidden lines, exported to DXF");
+      const QJsonObject more = commandRun("drawing-more", bracket, "drawingviews=section,detail;drawing=" + out + "/test-drawing-more.png");
+      QStringList texts;
+      for (const QJsonValue& t : more["drawing"].toObject()["texts"].toArray()) texts << t.toString();
+      check(texts.contains("SECTION A-A") && !texts.filter("DETAIL B").isEmpty() && !texts.filter("Ø").isEmpty(),
+            "Drawing: section A-A, detail B and hole diameters (" + texts.join(" | ") + ")");
       check(dwg["customKeys"].toObject()["draft-analysis"].toString() == "Ctrl+Alt+D" && dwg["draftAnalysis"].toArray().size() == 3,
             "a custom keyboard shortcut runs its command");
       check(dwg["progress"].toArray()[1].toInt() == 8, "rebuild progress counts the features");
@@ -803,6 +808,29 @@ int main(int argc, char** argv) {
             "opening another model shows only that model (nothing of the last one stays)");
       check(panel["panelGroups"].toArray().size() == 2 && panel["panelRows"].toInt() < open["panelRows"].toInt(),
             "edit panel: group boxes fold away");
+      // Analyses, textures, Move Body triad, 3D sketch by hand, Instant3D on a fillet
+      const QJsonObject thick = commandRun("thickness", bracket, "thickness=1");
+      check(thick["analysis"].toObject()["kind"].toString() == "thickness" && thick["faceColors"].toInt() > 10 &&
+                thick["analysis"].toObject()["min"].toDouble() > 0 && thick["analysis"].toObject()["min"].toDouble() <= 5 + 1e-6,
+            "Thickness Analysis colors the faces; the bracket's thinnest wall is at most its 5 mm plate");
+      const QString uc = QDir(examples.filePath("../../app/tests")).absoluteFilePath("undercut.cad.json");
+      const QJsonObject under = commandRun("undercut", uc, "undercut");
+      check(under["analysis"].toObject()["trapped"].toInt() == 2 && under["faceColors"].toInt() == 2,
+            "Undercut Analysis: the two plates' inner faces are trapped along Z");
+      check(commandRun("texture", bracket, "texture=:wood;wait=500")["texturedParts"].toInt() == 1, "Texture: wood on the whole part");
+      const double vol = commandRun("plain-volume", bracket, "")["volume"].toDouble();
+      const QJsonObject moved = commandRun("move-body", bracket, "triad=#body:0:10;wait=1500;triad=#body:2:90:rotate;wait=1500");
+      check(hasFeature(moved, "Body-Move1") && moved["statuses"].toObject()["move_body1"].toString() == "ok" &&
+                std::abs(moved["volume"].toDouble() - vol) < 1e-6 && moved["docFeatures"].toArray().size() == 9,
+            "Move with Triad on a single part: one Move Body feature holds the move and the turn");
+      const QJsonObject drawn = commandRun("draw3d", bracket, "draw3d;draw3d=0,0,40/20,0,40/20,20,40;draw3d");
+      check(drawn["statuses"].toObject()["sketch3d1"].toString() == "ok" && hasFeature(drawn, "3DSketch1"),
+            "3D Sketch drawn by hand: three clicks make a 3D sketch");
+      const QJsonObject inst = commandRun("instant3d-fillet", bracket, "pickfeature=bend");
+      check(inst["handleKey"].toString() == "r" && std::abs(inst["depthHandleValue"].toDouble() - 2) < 1e-9,
+            "Instant3D: a picked fillet face shows a radius arrow (r 2)");
+      const QJsonObject bigger = commandRun("instant3d-fillet-drag", bracket, "pickfeature=corners;depthdrag=3;wait=1500");
+      check(std::abs(bigger["volume"].toDouble() - vol) > 1, "Instant3D: dragging the fillet's arrow changes its radius (corner r 5 to 3)");
       const QJsonObject trimmed = commandRun("trim", bracket, "trim;set=offset:3;accept");
       check(trimmed["statuses"].toObject()["trim1"].toString() == "ok" && std::abs(trimmed["volume"].toDouble() - 7113.33) < 1,
             "Surface Trim cuts the bracket at z = 3 (only the base plate stays)");

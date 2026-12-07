@@ -11,6 +11,8 @@
 #include <QTimer>
 
 #include "appmodel.h"
+#include "drawing.h"
+#include "markup.h"
 
 class Viewer;
 class CommandBar;
@@ -164,6 +166,7 @@ private:
   void moveWithTriad(const QString& part, int axis, double amount, bool rotate);
   void runMotion(const QString& part, bool animate);
   cad::json lastMotion_;
+  DrawingOptions drawingOptions_;  // test runs: views for the next drawing
   QTimer* motionTimer_ = nullptr;
   void saveDisplayState(const QString& name);
   void applyDisplayState(const QString& name);
@@ -215,7 +218,20 @@ private:
   // Edit Part in context (SolidWorks): new sketches and features go into this part; the others
   // are faded but can still be picked and referenced (Convert Entities, up-to-surface).
   QString activePart_;
-  QString instantId_;  // Instant3D: the extrude whose end face is selected (its arrow drags its depth)
+  QString instantId_;
+  QString handleKey_ = "depth";  // the field Instant3D's arrow drags: extrude depth, fillet r, chamfer d, shell thickness
+  // Thickness (faces thinner than `minT` red, up to twice it yellow) and Undercut (trapped faces
+  // red, along the selected flat face's normal or +Z) analyses; counts for tests.
+  void thicknessAnalysis(double minT);
+  void undercutAnalysis();
+  cad::json lastAnalysis_;
+  void setTexture(const QString& part, const QString& name);  // "" name = none
+  void applyTextures();
+  // 3D sketch drawn by hand: clicks on the model (or in space) add points; finishing makes the sketch3d.
+  void toggleDraw3d();
+  void addDraw3dPoint(const P3& p);
+  std::vector<P3> draw3d_;
+  bool drawing3d_ = false;  // Instant3D: the extrude whose end face is selected (its arrow drags its depth)
   QSet<QString> fadedForContext_;
   void setEditDepth(double depth);
   void closeEditForExternal(const QString& reason);

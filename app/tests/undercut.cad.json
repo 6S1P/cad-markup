@@ -1,0 +1,8 @@
+{"version": 1, "units": "mm", "parameters": {}, "features": [
+  {"id": "a", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 40, "height": 40}]},
+  {"id": "base", "type": "extrude", "sketch": "a", "depth": 5},
+  {"id": "b", "type": "sketch", "plane": "XY", "offset": 5, "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+  {"id": "post", "type": "extrude", "sketch": "b", "depth": 5},
+  {"id": "c", "type": "sketch", "plane": "XY", "offset": 10, "entities": [{"type": "rectangle", "width": 40, "height": 40}]},
+  {"id": "top", "type": "extrude", "sketch": "c", "depth": 5}
+]}

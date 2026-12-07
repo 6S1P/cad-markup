@@ -52,6 +52,10 @@
 #include <BRepGProp_Face.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepOffsetAPI_MakeThickSolid.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
+#include <GeomAPI_ProjectPointOnSurf.hxx>
+#include <IntCurvesFace_ShapeIntersector.hxx>
+#include <gp_Lin.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepOffsetAPI_DraftAngle.hxx>
@@ -1217,6 +1221,109 @@ public:
       }
       return v;
     });
+  }
+
+  // A point well inside face i and its outward normal there.
+  static bool faceSample(const TopoDS_Face& f, gp_Pnt& p, gp_Dir& n) {
+    if (!pointInside(f, p)) return false;
+    BRepAdaptor_Surface ad(f);
+    double u0, u1, v0, v1;
+    BRepTools::UVBounds(f, u0, u1, v0, v1);
+    // pointInside gives the 3D point; find its uv again by projecting (cheap enough per face).
+    GeomAPI_ProjectPointOnSurf proj(p, BRep_Tool::Surface(f));
+    if (!proj.NbPoints()) return false;
+    double u = 0, v = 0;
+    proj.LowerDistanceParameters(u, v);
+    BRepLProp_SLProps props(ad, u, v, 1, 1e-7);
+    if (!props.IsNormalDefined()) return false;
+    n = props.Normal();
+    if (f.Orientation() == TopAbs_REVERSED) n.Reverse();
+    return true;
+  }
+  // Distance along the ray to the first hit beyond `skip`, or -1.
+  static double firstHit(IntCurvesFace_ShapeIntersector& inter, const gp_Pnt& from, const gp_Dir& d, double skip) {
+    inter.Perform(gp_Lin(from, d), skip, 1e12);
+    double best = -1;
+    if (inter.IsDone())
+      for (int i = 1; i <= inter.NbPnt(); ++i)
+        if (inter.WParameter(i) > skip && (best < 0 || inter.WParameter(i) < best)) best = inter.WParameter(i);
+    return best;
+  }
+
+  std::vector<double> faceThickness(const Shape& s) override {
+    return guarded("thickness analysis", [&] {
+      const ShapeData& in = data(s);
+      in.index();
+      IntCurvesFace_ShapeIntersector inter;
+      inter.Load(occ(s), 1e-7);
+      std::vector<double> out;
+      for (int i = 1; i <= in.faceMap.Extent(); ++i) {
+        gp_Pnt p;
+        gp_Dir n;
+        if (!faceSample(TopoDS::Face(in.faceMap(i)), p, n)) { out.push_back(-1); continue; }
+        out.push_back(firstHit(inter, p, n.Reversed(), 1e-5));
+      }
+      return out;
+    });
+  }
+
+  std::vector<int> undercutFaces(const Shape& s, Vec3 pull) override {
+    return guarded("undercut analysis", [&] {
+      const ShapeData& in = data(s);
+      in.index();
+      IntCurvesFace_ShapeIntersector inter;
+      inter.Load(occ(s), 1e-7);
+      const gp_Dir up(pull.x, pull.y, pull.z);
+      std::vector<int> out;
+      for (int i = 1; i <= in.faceMap.Extent(); ++i) {
+        gp_Pnt p;
+        gp_Dir n;
+        int blocked = 0;
+        if (faceSample(TopoDS::Face(in.faceMap(i)), p, n)) {
+          const double c = n.Dot(up);
+          if (std::abs(c) > 1e-3) blocked = firstHit(inter, p, c > 0 ? up : up.Reversed(), 1e-5) > 0;
+        }
+        out.push_back(blocked);
+      }
+      return out;
+    });
+  }
+
+  View2D sectionView(const Shape& s, Vec3 o, Vec3 dir, Vec3 xdir, bool withHidden) override {
+    const auto parts = guarded("section view", [&] {
+      Bnd_Box box;
+      BRepBndLib::Add(occ(s), box);
+      if (box.IsVoid()) throw KernelError("nothing to cut");
+      const double size = std::sqrt(box.SquareExtent()) * 2 + 10;
+      const gp_Dir z(dir.x, dir.y, dir.z), x(xdir.x, xdir.y, xdir.z);
+      const gp_Dir y = z.Crossed(x);
+      const gp_Pnt corner = P(o).Translated(gp_Vec(x) * -size + gp_Vec(y) * -size);
+      const TopoDS_Shape half = BRepPrimAPI_MakeBox(gp_Ax2(corner, z, x), 2 * size, 2 * size, size).Shape();
+      BRepAlgoAPI_Cut rest(occ(s), half);
+      if (!rest.IsDone()) throw KernelError("the section cut failed");
+      const TopoDS_Face plane = BRepBuilderAPI_MakeFace(gp_Pln(P(o), z), -size, size, -size, size).Face();
+      BRepAlgoAPI_Common face(occ(s), plane);
+      std::vector<std::vector<std::array<double, 2>>> cut;
+      if (face.IsDone())
+        for (TopExp_Explorer e(face.Shape(), TopAbs_EDGE); e.More(); e.Next()) {
+          BRepAdaptor_Curve curve(TopoDS::Edge(e.Current()));
+          std::vector<std::array<double, 2>> line;
+          auto add = [&](const gp_Pnt& p) { line.push_back({gp_Vec(p.XYZ()).Dot(gp_Vec(x)), gp_Vec(p.XYZ()).Dot(gp_Vec(y))}); };
+          if (curve.GetType() == GeomAbs_Line) {
+            add(curve.Value(curve.FirstParameter()));
+            add(curve.Value(curve.LastParameter()));
+          } else {
+            GCPnts_QuasiUniformDeflection pts(curve, 0.02);
+            if (!pts.IsDone()) continue;
+            for (int i = 1; i <= pts.NbPoints(); ++i) add(pts.Value(i));
+          }
+          if (line.size() >= 2) cut.push_back(std::move(line));
+        }
+      return std::make_pair(wrap(rest.Shape()), cut);
+    });
+    View2D v = project(parts.first, dir, xdir, withHidden);
+    v.cut = parts.second;
+    return v;
   }
 
   double volume(const Shape& s) override {

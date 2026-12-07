@@ -86,6 +86,19 @@ public:
   int shownObjects() const;  // everything in the 3D view that holds model shapes (tests)
   // Appearances (SolidWorks): a color per feature or per part ("#rrggbb"); a feature's wins.
   void setAppearances(const QHash<QString, QColor>& features, const QHash<QString, QColor>& parts);
+  // Textures (appearances): a pattern ("brushed", "wood", "carbon", "checker") per part, "" for a
+  // single-part model. texturedParts() counts the presentations wearing one.
+  void setTextures(const QHash<QString, QString>& partTextures);
+  int texturedParts() const { return texturedParts_; }
+  // Thickness / undercut analysis: faces (build face indices) in these colors; empty = off. A new
+  // model build turns it off (its faces are not the same).
+  void setFaceColors(const QHash<int, QColor>& colors);
+  int faceColorCount() const { return int(faceColors_.size()); }
+  // 3D sketch drawn by hand: in point mode a click gives the model point under it (or, off the
+  // model, on the view plane through the last point) instead of selecting.
+  void setPointPickMode(bool on);
+  bool pointAtScreen(const QPointF& p, P3& out);
+  void setPolylinePreview(const std::vector<P3>& points);
   int coloredFaces() const { return coloredFaces_; }
   std::array<int, 3> draftCounts() const { return draftCounts_; }  // positive, negative, needs draft  // origin, normal of the cut (tests)
   void setEdges(bool on);
@@ -145,6 +158,7 @@ public:
   // Triad (SolidWorks Move with Triad): three arrows (x red, y green, z blue) on a part. Dragging
   // an arrow tip moves the part along it; Ctrl + drag turns it about that axis. triadMoved says
   // how far (mm or degrees); the caller writes the placement when finished.
+  // ("#body": the whole body of a single-part model.)
   void setTriad(const QString& part, const P3& center, double size);
   void clearTriad();
   QString triadPart() const { return triadPart_; }
@@ -200,6 +214,7 @@ signals:
   void depthDragged(double depth, bool finished);
   void depthEditRequested();
   void triadMoved(const QString& part, int axis, double amount, bool rotate, bool finished);
+  void pointPicked(const P3& point);
   void hintChanged(const QString& hint);
   void viewChanged();
 
@@ -263,6 +278,14 @@ private:
   qint64 lastWheelMs_ = 0;
   QHash<QString, cad::Vec3> explode_;
   QHash<QString, gp_Trsf> motion_;
+  QHash<QString, QString> textures_;
+  int texturedParts_ = 0;
+  QHash<int, QColor> faceColors_;
+  void applyFaceColors();
+  bool pointMode_ = false;
+  P3 lastPoint_{};
+  bool hasLastPoint_ = false;
+  std::vector<Handle(AIS_InteractiveObject)> polyObjs_;
   bool clearMotionOnResult_ = false;
   void applyExplode();
   void locatePart(const QString& id);

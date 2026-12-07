@@ -265,6 +265,7 @@ void MainWindow::buildUi() {
   connect(viewer_, &Viewer::triadMoved, this, [this](const QString& part, int axis, double amount, bool rotate, bool finished) {
     if (finished) moveWithTriad(part, axis, amount, rotate);
   });
+  connect(viewer_, &Viewer::pointPicked, this, [this](const P3& p) { addDraw3dPoint(p); });
   connect(viewer_, &Viewer::depthEditRequested, this, [this]() {
     bool ok = false;
     const double depth = QInputDialog::getDouble(this, "Depth", "Depth (mm):", viewer_->depthHandleDepth(), 0.01, 1e6, 3, &ok);
@@ -523,6 +524,7 @@ QWidget* MainWindow::buildCommandBar() {
   commands_->addCommand(S, C{"sketch", "sketch", "Sketch",
                              "New sketch on a plane or the selected flat face; edit the selected sketch; or close the open one"});
   commands_->addCommand(S, C{"sk-dimension", "dimension", "Smart\nDimension", "Dimension a line, circle, distance or angle"});
+  commands_->addCommand(S, C{"sketch3d-draw", "sketch", "3D\nSketch", "Draw a 3D sketch by hand: click points on the model or in space; click again to finish"});
   commands_->addSeparator(S);
   commands_->addCommand(S, C{"sk-line", "line", "Line", "Chain of lines: click the start again to close a profile (L)"});
   commands_->addCommand(S, C{"sk-centerline", "centerline", "Centerline", "Reference line: guides relations and mirrors, not part of the profile"});
@@ -561,6 +563,10 @@ QWidget* MainWindow::buildCommandBar() {
   commands_->addCommand(E, C{"xray", "xray", "X-ray", "See through the model"});
   commands_->addSeparator(E);
   commands_->addCommand(E, C{"appearance", "appearance", "Appearance", "Color the selected features (or the faces' features, or the part)"});
+  commands_->addMenu(E, C{"texture", "appearance", "Texture", "A texture on the selected part (or the whole model)"},
+                     {C{"texture-brushed", "appearance", "Brushed metal", ""}, C{"texture-wood", "appearance", "Wood", ""},
+                      C{"texture-carbon", "appearance", "Carbon fiber", ""}, C{"texture-checker", "appearance", "Checker", ""},
+                      C{"texture-none", "appearance", "No texture", ""}});
   commands_->addCommand(E, C{"pack-and-go", "packandgo", "Pack\nand Go", "Copy the model and every file it references (STEP, KiCad, STL, images) into one folder"});
   commands_->addCommand(E, C{"drawing", "drawing", "Make\nDrawing", "A drawing sheet: front, top, right and isometric views with dimensions; export PDF or DXF"});
   commands_->addCommand(E, C{"customize-keys", "keyboard", "Customize\nKeys", "Give any command a keyboard shortcut"});
@@ -568,6 +574,8 @@ QWidget* MainWindow::buildCommandBar() {
   commands_->addCommand(E, C{"equations", "equations", "Equations", "Parameters and equations: names, expressions (w/2 + 3), values, where each is used"});
   commands_->addCommand(E, C{"mass-properties", "mass", "Mass\nProperties", "Material, mass, center of gravity and moments of inertia"});
   commands_->addCommand(E, C{"draft-analysis", "draft", "Draft\nAnalysis", "Color faces by draft along the pull direction (a selected flat face, else Top)"});
+  commands_->addCommand(E, C{"thickness-analysis", "shell", "Thickness\nAnalysis", "Color faces by wall thickness: red under 1 mm, yellow under 2 mm (click again to turn off)"});
+  commands_->addCommand(E, C{"undercut-analysis", "draft", "Undercut\nAnalysis", "Color the faces a mold could not pull out along the selected flat face's normal (else Top) red"});
   commands_->addCommand(E, C{"interference", "interference", "Interference\nDetection", "Parts that overlap, and the clearance between the others"});
   commands_->addCommand(E, C{"whats-wrong", "error", "What's\nWrong", "Every rebuild error and warning, and how to fix it"});
   commands_->addCommand(E, C{"check", "lint", "Check\nModel", "Modeling-practice hints: unnamed features, fillets mid-tree, sizes that should match"});
@@ -630,6 +638,10 @@ void MainWindow::runCommand(const QString& id) {
   if (id == "move-part") { toggleTriad(selectedPart()); return; }
   if (id == "motion") { runMotion(selectedPart(), true); return; }
   if (id == "display-states") { displayStatesMenu(); return; }
+  if (id == "thickness-analysis") { thicknessAnalysis(1.0); return; }
+  if (id == "undercut-analysis") { undercutAnalysis(); return; }
+  if (id.startsWith("texture-")) { setTexture(selectedPart(), id.mid(8) == "none" ? QString() : id.mid(8)); return; }
+  if (id == "sketch3d-draw") { toggleDraw3d(); return; }
   if (id == "interference") { checkInterference(true); return; }
   if (id == "mass-properties") { massProperties(true); return; }
   if (id == "configurations") { showConfigurations(); return; }
@@ -1615,6 +1627,125 @@ void MainWindow::checkInterference(bool showDialog) {
   });
 }
 
+void MainWindow::thicknessAnalysis(double minT) {
+  if (viewer_->faceColorCount() && lastAnalysis_.value("kind", "") == "thickness") {
+    viewer_->setFaceColors({});
+    lastAnalysis_ = json();
+    noteStatus("Thickness analysis off");
+    return;
+  }
+  lastAnalysis_ = json();
+  model_->onKernel<std::vector<double>>([](cad::Kernel& k, BuildPtr r) {
+    return r && r->body ? k.faceThickness(r->body) : std::vector<double>();
+  }).then(this, [this, minT](const std::vector<double>& t) {
+    QHash<int, QColor> colors;
+    int thin = 0, close = 0, ok = 0;
+    double least = 1e300;
+    for (size_t i = 0; i < t.size(); ++i) {
+      if (t[i] < 0) continue;
+      least = std::min(least, t[i]);
+      if (t[i] < minT) { colors[int(i)] = QColor(225, 70, 60); ++thin; }
+      else if (t[i] < 2 * minT) { colors[int(i)] = QColor(245, 205, 60); ++close; }
+      else { colors[int(i)] = QColor(80, 180, 105); ++ok; }
+    }
+    viewer_->setFaceColors(colors);
+    lastAnalysis_ = {{"kind", "thickness"}, {"thin", thin}, {"near", close}, {"ok", ok}, {"min", least < 1e300 ? least : 0}};
+    noteStatus(QString("Thickness analysis: %1 faces under %2 mm (red), %3 under %4 mm (yellow), %5 thicker; thinnest %6 mm. Click again to turn off")
+                   .arg(thin).arg(minT).arg(close).arg(2 * minT).arg(ok).arg(least < 1e300 ? least : 0, 0, 'f', 2));
+  });
+}
+
+void MainWindow::undercutAnalysis() {
+  if (viewer_->faceColorCount() && lastAnalysis_.value("kind", "") == "undercut") {
+    viewer_->setFaceColors({});
+    lastAnalysis_ = json();
+    noteStatus("Undercut analysis off");
+    return;
+  }
+  lastAnalysis_ = json();
+  int face = -1;
+  for (const Pick& p : viewer_->picks())
+    if (p.kind == "face" && p.index >= 0) { face = p.index; break; }
+  model_->onKernel<std::pair<cad::Vec3, std::vector<int>>>([face](cad::Kernel& k, BuildPtr r) {
+    cad::Vec3 pull{0, 0, 1};
+    if (!r || !r->body) return std::make_pair(pull, std::vector<int>());
+    const auto& all = k.faces(r->body);
+    if (face >= 0 && face < int(all.size()) && all[size_t(face)].kind == cad::SurfaceKind::Plane) pull = all[size_t(face)].normal;
+    return std::make_pair(pull, k.undercutFaces(r->body, pull));
+  }).then(this, [this](const std::pair<cad::Vec3, std::vector<int>>& got) {
+    QHash<int, QColor> colors;
+    int trapped = 0;
+    for (size_t i = 0; i < got.second.size(); ++i)
+      if (got.second[i]) { colors[int(i)] = QColor(225, 70, 60); ++trapped; }
+    viewer_->setFaceColors(colors);
+    lastAnalysis_ = {{"kind", "undercut"}, {"trapped", trapped}, {"pull", {got.first.x, got.first.y, got.first.z}}};
+    noteStatus(QString("Undercut analysis (pull %1, %2, %3): %4 faces trapped (red)%5")
+                   .arg(got.first.x).arg(got.first.y).arg(got.first.z).arg(trapped).arg(trapped ? "" : ": none, the part pulls out cleanly"));
+  });
+}
+
+void MainWindow::setTexture(const QString& part, const QString& name) {
+  json a = model_->doc().value("appearance", json::object());
+  if (!a.is_object()) a = json::object();
+  if (!a.contains("textures") || !a["textures"].is_object()) a["textures"] = json::object();
+  const std::string key = part.toStdString();  // "" = the whole model (a single part)
+  if (name.isEmpty()) a["textures"].erase(key);
+  else a["textures"][key] = name.toStdString();
+  const QString err = edit({{{"op", "meta"}, {"key", "appearance"}, {"value", a}}}, "Texture " + (name.isEmpty() ? QString("off") : name));
+  if (!err.isEmpty()) noteStatus(err);
+  applyTextures();
+}
+
+void MainWindow::applyTextures() {
+  QHash<QString, QString> t;
+  const json a = model_->doc().value("appearance", json::object());
+  const bool parts = model_->doc().contains("parts") && model_->doc()["parts"].is_array() && !model_->doc()["parts"].empty();
+  if (a.is_object() && a.contains("textures") && a["textures"].is_object())
+    for (auto it = a["textures"].begin(); it != a["textures"].end(); ++it)
+      if (it.value().is_string()) {
+        const QString key = QString::fromStdString(it.key());
+        if (key.isEmpty() && parts)  // the whole model: every part
+          for (const auto& p : model_->doc()["parts"]) t[QString::fromStdString(p.value("id", ""))] = QString::fromStdString(it.value().get<std::string>());
+        else t[key] = QString::fromStdString(it.value().get<std::string>());
+      }
+  viewer_->setTextures(t);
+}
+
+void MainWindow::toggleDraw3d() {
+  if (drawing3d_) {  // finish: the points become a 3D sketch
+    drawing3d_ = false;
+    viewer_->setPointPickMode(false);
+    if (draw3d_.size() < 2) { draw3d_.clear(); noteStatus("3D sketch: needs two or more points; nothing made"); return; }
+    json pts = json::array();
+    for (const P3& p : draw3d_) pts.push_back({p[0], p[1], p[2]});
+    draw3d_.clear();
+    QSet<QString> ids;
+    for (const auto& g : model_->doc().value("features", json::array())) ids.insert(QString::fromStdString(g.value("id", "")));
+    int n = 1;
+    while (ids.contains(QString("sketch3d%1").arg(n))) ++n;
+    json f = {{"id", QString("sketch3d%1").arg(n).toStdString()}, {"type", "sketch3d"}, {"name", QString("3DSketch%1").arg(n).toStdString()}, {"points", pts}};
+    const std::string part = targetPart({});
+    if (!part.empty()) f["part"] = part;
+    const json features = model_->doc().value("features", json::array());
+    json op = {{"op", "insert"}, {"feature", f}};
+    if (!features.empty()) op["after"] = features.back().value("id", "");
+    const QString err = edit({op}, "3D sketch");
+    noteStatus(err.isEmpty() ? QString("3D sketch made from %1 points (use it as a sweep path)").arg(pts.size()) : err);
+    return;
+  }
+  drawing3d_ = true;
+  draw3d_.clear();
+  viewer_->setPointPickMode(true);
+  noteStatus("3D sketch: click points on the model (or in space, on the view plane through the last point); click 3D Sketch again to finish");
+}
+
+void MainWindow::addDraw3dPoint(const P3& p) {
+  if (!drawing3d_) return;
+  draw3d_.push_back(p);
+  viewer_->setPolylinePreview(draw3d_);
+  noteStatus(QString("3D sketch: point %1 at (%2, %3, %4); click 3D Sketch again to finish").arg(draw3d_.size()).arg(p[0]).arg(p[1]).arg(p[2]));
+}
+
 QString MainWindow::selectedPart() const {
   const BuildPtr b = model_->last();
   if (!b) return {};
@@ -1640,6 +1771,12 @@ void MainWindow::toggleTriad(const QString& part) {
     return;
   }
   const BuildPtr b = model_->last();
+  if (b && b->parts.empty() && b->body) {  // a single-part model: the triad moves the whole body (Move Body)
+    const cad::Vec3 c = (b->bbox[0] + b->bbox[1]) * 0.5, span = b->bbox[1] - b->bbox[0];
+    viewer_->setTriad("#body", {c.x, c.y, c.z}, std::max(5.0, 0.6 * std::max({span.x, span.y, span.z})));
+    noteStatus("Drag an arrow tip to move the body along it; Ctrl + drag to turn it (a Move Body feature). Click Move with Triad again to finish");
+    return;
+  }
   const cad::PartResult* pr = nullptr;
   if (b)
     for (const auto& q : b->parts)
@@ -1654,6 +1791,76 @@ void MainWindow::toggleTriad(const QString& part) {
 // new rotation is the turn after the old one (one axis-angle) and "at" turns about the center too.
 void MainWindow::moveWithTriad(const QString& part, int axis, double amount, bool rotate) {
   if (std::abs(amount) < 1e-9) return;
+  if (part == "#body") {  // a single body: the last feature becomes / stays a Move Body holding the total
+    const BuildPtr b = model_->last();
+    if (!b) return;
+    const cad::Vec3 center = (b->bbox[0] + b->bbox[1]) * 0.5;
+    const json features = model_->doc().value("features", json::array());
+    json last = features.empty() ? json() : features.back();
+    const bool reuse = last.is_object() && last.value("type", "") == "move_body";
+    gp_Trsf old;
+    if (reuse) {
+      try {
+        const auto& params = b->paramsOf(last.value("id", ""));
+        if (last.contains("rotate") && last["rotate"].is_object()) {
+          const json& r = last["rotate"];
+          const json ax = r.value("axis", json::array({0, 0, 1})), pt = r.value("point", json::array({0, 0, 0}));
+          gp_Trsf rt;
+          rt.SetRotation(gp_Ax1(gp_Pnt(cad::evalValue(pt[0], params, "point"), cad::evalValue(pt[1], params, "point"), cad::evalValue(pt[2], params, "point")),
+                                gp_Dir(cad::evalValue(ax[0], params, "axis"), cad::evalValue(ax[1], params, "axis"), cad::evalValue(ax[2], params, "axis"))),
+                         cad::evalValue(r.value("angle", json(0)), params, "angle") * M_PI / 180);
+          old = rt;
+        }
+        if (last.contains("translate") && last["translate"].is_array()) {
+          const json& t = last["translate"];
+          gp_Trsf tt;
+          tt.SetTranslation(gp_Vec(cad::evalValue(t[0], params, "translate"), cad::evalValue(t[1], params, "translate"), cad::evalValue(t[2], params, "translate")));
+          old = tt * old;
+        }
+      } catch (const std::exception&) {
+      }
+    }
+    // The body shown now already has `old` applied: its center is where the turn happens.
+    const gp_Dir d(axis == 0, axis == 1, axis == 2);
+    gp_Trsf step;
+    if (rotate) step.SetRotation(gp_Ax1(gp_Pnt(center.x, center.y, center.z), d), amount * M_PI / 180);
+    else step.SetTranslation(gp_Vec(d) * amount);
+    const gp_Trsf total = step * old;
+    const gp_Quaternion q = total.GetRotation();
+    gp_Vec ax;
+    double angle = 0;
+    q.GetVectorAndAngle(ax, angle);
+    const gp_XYZ t = total.TranslationPart();
+    auto r4 = [](double v) { return std::round(v * 1e4) / 1e4; };
+    json f = reuse ? last : json{{"type", "move_body"}};
+    f.erase("rotate");
+    if (std::abs(angle) > 1e-9)
+      f["rotate"] = {{"axis", json::array({r4(ax.X()), r4(ax.Y()), r4(ax.Z())})}, {"angle", r4(angle * 180 / M_PI)}, {"point", json::array({0, 0, 0})}};
+    f["translate"] = json::array({r4(t.X()), r4(t.Y()), r4(t.Z())});
+    QString err;
+    if (reuse) err = edit({{{"op", "set"}, {"id", f.value("id", "")}, {"path", "rotate"}, {"value", f.value("rotate", json())}},
+                           {{"op", "set"}, {"id", f.value("id", "")}, {"path", "translate"}, {"value", f["translate"]}}}, "Move Body");
+    else {
+      QSet<QString> ids;
+      for (const auto& g : features) ids.insert(QString::fromStdString(g.value("id", "")));
+      int n = 1;
+      while (ids.contains(QString("move_body%1").arg(n))) ++n;
+      f["id"] = QString("move_body%1").arg(n).toStdString();
+      f["name"] = QString("Body-Move%1").arg(n).toStdString();
+      json op = {{"op", "insert"}, {"feature", f}};
+      if (!features.empty()) op["after"] = features.back().value("id", "");
+      err = edit({op}, "Move Body");
+    }
+    if (!err.isEmpty()) { noteStatus(err); return; }
+    if (!rotate) {
+      cad::Vec3 c = center;
+      (axis == 0 ? c.x : axis == 1 ? c.y : c.z) += amount;
+      const cad::Vec3 span = b->bbox[1] - b->bbox[0];
+      viewer_->setTriad("#body", {c.x, c.y, c.z}, std::max(5.0, 0.6 * std::max({span.x, span.y, span.z})));
+    }
+    noteStatus(QString(rotate ? "Turned the body %1° about %2" : "Moved the body %1 mm along %2").arg(amount).arg(QString("XYZ")[axis]));
+    return;
+  }
   json parts = model_->doc().value("parts", json::array());
   const BuildPtr b = model_->last();
   cad::Vec3 center{};
@@ -2712,6 +2919,7 @@ void MainWindow::onRebuilt(BuildPtr r) {
     viewer_->setPartMap(partOf);
   }
   applyAppearances();
+  applyTextures();
   const bool pickingPreBody = !editId_.isEmpty() && editPrePick_ && !editPanel_->pickKind().isEmpty();
   if (!pickingPreBody) viewer_->showResult(r);
   else qInfo().noquote() << QString("[perf] onRebuilt version=%1 full display deferred during pre-feature picking").arg(r->version);
@@ -2999,6 +3207,42 @@ void MainWindow::updateDepthHandle() {
   if (!target.isEmpty())
     for (const auto& g : model_->doc().value("features", json::array()))
       if (g.value("id", "") == target.toStdString()) f = g;
+  handleKey_ = "depth";
+  // Instant3D on a fillet, chamfer or shell face: an arrow out of the picked face, as long as the
+  // radius / distance / thickness; dragging it sets that.
+  static const QMap<QString, QString> sizeKeys = {{"fillet", "r"}, {"chamfer", "d"}, {"shell", "thickness"}};
+  const QString ftype = f.is_object() ? QString::fromStdString(f.value("type", "")) : QString();
+  if (r && r->body && sizeKeys.contains(ftype) && editId_.isEmpty()) {
+    const QString key = sizeKeys.value(ftype);
+    double value = 0;
+    const json v = f.value(key.toStdString(), json());
+    if (v.is_number()) value = v.get<double>();
+    else if (v.is_string() && r->paramsOf(target.toStdString()).count(v.get<std::string>())) value = r->paramsOf(target.toStdString()).at(v.get<std::string>());
+    int face = -1;
+    for (const Pick& p : viewer_->picks())
+      if (p.kind == "face" && p.index >= 0) face = p.index;
+    if (value > 0 && face >= 0) {
+      const auto at = model_->onKernel<std::pair<cad::Vec3, cad::Vec3>>([face](cad::Kernel& k, BuildPtr b) {
+        const auto& all = k.faces(b->body);
+        if (face >= int(all.size())) return std::make_pair(cad::Vec3{}, cad::Vec3{});
+        const cad::FaceInfo& i = all[size_t(face)];
+        cad::Vec3 n = i.normal;
+        if (i.kind == cad::SurfaceKind::Cylinder || i.kind == cad::SurfaceKind::Torus || i.kind == cad::SurfaceKind::Sphere || dot(n, n) < 1e-12) {
+          const cad::Vec3 mid = (i.bounds[0] + i.bounds[1]) * 0.5;  // roughly out of the round face
+          cad::Vec3 v2 = mid - i.center;
+          if (i.kind == cad::SurfaceKind::Cylinder) v2 = v2 - cad::normalized(i.axis) * cad::dot(v2, cad::normalized(i.axis));
+          n = dot(v2, v2) > 1e-12 ? cad::normalized(v2) : cad::Vec3{0, 0, 1};
+          return std::make_pair(i.center + n * i.radius + (mid - i.center - n * dot(mid - i.center, n)), n);
+        }
+        return std::make_pair(i.centroid, n);
+      }).result();
+      if (dot(at.second, at.second) > 0) {
+        handleKey_ = key;
+        viewer_->setDepthHandle(true, {at.first.x, at.first.y, at.first.z}, {at.second.x, at.second.y, at.second.z}, value);
+        return;
+      }
+    }
+  }
   if (!r || !f.is_object() || f.value("type", "") != "extrude" || f.value("through_all", false) || !f.contains("sketch") ||
       !f["sketch"].is_string() || !r->sketchFrames.count(f["sketch"].get<std::string>())) {
     viewer_->setDepthHandle(false);
@@ -3048,10 +3292,11 @@ void MainWindow::setEditDepth(double depth) {
   if (!f.is_object()) return;
   const BuildPtr r = model_->last();
   const QString label = (editId_.isEmpty() ? "Instant3D: " : "Edit ") + ownerLabel(id);
-  if (f.contains("depth") && f["depth"].is_string() && r && r->paramsOf(id.toStdString()).count(f["depth"].get<std::string>()))
-    edit({{{"op", "param"}, {"name", f["depth"].get<std::string>()}, {"value", depth}}}, label, editGroup_);
+  const std::string key = (editId_.isEmpty() ? handleKey_ : QString("depth")).toStdString();
+  if (f.contains(key) && f[key].is_string() && r && r->paramsOf(id.toStdString()).count(f[key].get<std::string>()))
+    edit({{{"op", "param"}, {"name", f[key].get<std::string>()}, {"value", depth}}}, label, editGroup_);
   else
-    edit({{{"op", "set"}, {"id", id.toStdString()}, {"path", "depth"}, {"value", depth}}}, label, editGroup_);
+    edit({{{"op", "set"}, {"id", id.toStdString()}, {"path", key}, {"value", depth}}}, label, editGroup_);
   if (editId_.isEmpty()) { updateDepthHandle(); return; }
   for (const auto& g : model_->doc().value("features", json::array()))  // the panel shows the new depth
     if (g.value("id", "") == editId_.toStdString()) editPanel_->showFeature(g, model_->doc(), model_->last());
@@ -3812,6 +4057,7 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
           const QString path = item.mid(8);
           auto* d = new DrawingDialog(model_, "Test", this);
           d->setAttribute(Qt::WA_DontShowOnScreen);
+          d->options_ = drawingOptions_;
           d->rebuild([this, d, path]() {
             QString err;
             if (path.endsWith(".png", Qt::CaseInsensitive)) {  // a picture of the sheet (tests)
@@ -3824,13 +4070,48 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
               err = path.endsWith(".dxf", Qt::CaseInsensitive) ? writeDxf(d->sheet(), path) : writePdf(d->sheet(), path);
             }
             int vis = 0, hid = 0;
-            for (const auto& it : d->sheet().items) { vis += it.kind == SheetItem::Visible; hid += it.kind == SheetItem::Hidden; }
-            lastDrawing_ = {{"error", err.toStdString()}, {"scale", d->sheet().scale}, {"visible", vis}, {"hidden", hid}, {"bytes", QFileInfo(path).size()}};
+            json texts = json::array();
+            for (const auto& it : d->sheet().items) {
+              vis += it.kind == SheetItem::Visible;
+              hid += it.kind == SheetItem::Hidden;
+              if (!it.text.isEmpty()) texts.push_back(it.text.toStdString());
+            }
+            lastDrawing_ = {{"error", err.toStdString()}, {"scale", d->sheet().scale}, {"visible", vis}, {"hidden", hid}, {"bytes", QFileInfo(path).size()}, {"texts", texts}};
             d->deleteLater();
           });
           QElapsedTimer w;
           w.start();
           while (lastDrawing_.is_null() && w.elapsed() < 60000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+        }
+        else if (item.startsWith("thickness=") || item == "undercut") {
+          lastAnalysis_ = json();
+          if (item == "undercut") undercutAnalysis();
+          else thicknessAnalysis(item.mid(10).toDouble());
+          QElapsedTimer w;
+          w.start();
+          while (lastAnalysis_.is_null() && w.elapsed() < 60000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+        }
+        else if (item.startsWith("texture=")) setTexture(item.mid(8).section(':', 0, 0), item.mid(8).section(':', 1));
+        else if (item == "draw3d") toggleDraw3d();
+        else if (item.startsWith("pickfeature=")) {  // pickfeature=id: click the first face that feature made
+          if (const BuildPtr b = model_->last())
+            for (size_t i = 0; i < b->faceOwner.size(); ++i)
+              if (b->faceOwner[i] == item.mid(12).toStdString()) {
+                viewer_->setPicks({Pick{"face", int(i), item.mid(12)}});
+                if (editId_.isEmpty()) updateDepthHandle();
+                break;
+              }
+        }
+        else if (item.startsWith("draw3d=")) {  // draw3d=x,y,z/x,y,z: clicks at those model points' screen positions
+          for (const QString& q : item.mid(7).split('/', Qt::SkipEmptyParts)) {
+            const QStringList c = q.split(',');
+            P3 at;
+            if (c.size() == 3 && viewer_->pointAtScreen(viewer_->toScreenPublic({c[0].toDouble(), c[1].toDouble(), c[2].toDouble()}), at)) addDraw3dPoint(at);
+          }
+        }
+        else if (item.startsWith("drawingviews=")) {  // drawingviews=section,detail: the next drawing= has them
+          drawingOptions_.section = item.contains("section");
+          drawingOptions_.detail = item.contains("detail");
         }
         else if (item.startsWith("shortcut=")) setCustomShortcut(item.mid(9).section(':', 0, 0), QKeySequence(item.mid(9).section(':', 1)));
         else if (item.startsWith("key=")) {  // key=Ctrl+Alt+M: press it in the window
@@ -4051,6 +4332,11 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       if (viewer_->draftAnalysis()) { const auto c = viewer_->draftCounts(); report["draftAnalysis"] = {c[0], c[1], c[2]}; }
       report["exploded"] = viewer_->explodedParts();
       report["triadPart"] = viewer_->triadPart().toStdString();
+      report["analysis"] = lastAnalysis_;
+      report["faceColors"] = viewer_->faceColorCount();
+      report["texturedParts"] = viewer_->texturedParts();
+      report["handleKey"] = handleKey_.toStdString();
+      report["depthHandleValue"] = viewer_->depthHandleShown() ? viewer_->depthHandleDepth() : 0.0;
       report["motion"] = lastMotion_;
       report["displayState"] = displayState_.toStdString();
       report["docParts"] = model_->doc().value("parts", json::array());

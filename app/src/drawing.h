@@ -26,6 +26,13 @@ struct SheetData {
 
 // Builds the sheet from the four projected views (front, top, right, iso) of a model.
 SheetData makeSheet(const cad::View2D views[4], const QString& title, const QString& material, double massG, bool hidden);
+// With more views: views[4] a section through the middle (sectionView, front to back at model
+// y = sectionAt), and a detail view of the busiest spot of the front view at twice the scale.
+struct DrawingOptions {
+  bool hidden = true, section = false, detail = false;
+  double sectionAt = 0;
+};
+SheetData makeSheet(const cad::View2D views[6], const QString& title, const QString& material, double massG, const DrawingOptions& options);
 
 class DrawingSheetView : public QWidget {
 public:
@@ -56,4 +63,7 @@ private:
   QString title_;
   DrawingSheetView* view_;
   bool hidden_ = true;
+
+public:
+  DrawingOptions options_;  // section / detail (set before rebuild())
 };

@@ -31,6 +31,10 @@
 #include <OpenGl_GraphicDriver.hxx>
 #include <Prs3d_LineAspect.hxx>
 #include <Prs3d_ShadingAspect.hxx>
+#include <BRepBuilderAPI_MakeVertex.hxx>
+#include <Graphic3d_AspectFillArea3d.hxx>
+#include <Graphic3d_Texture2D.hxx>
+#include <algorithm>
 #include <StdSelect_BRepOwner.hxx>
 #include <SelectMgr_Filter.hxx>
 #include <AIS_ColoredDrawer.hxx>
@@ -355,6 +359,12 @@ void Viewer::mouseReleaseEvent(QMouseEvent* e) {
   }
   if (e->button() == Qt::LeftButton && tool_ != "select") { markupRelease(e); return; }
   if (e->button() == Qt::LeftButton) {
+    if (leftDown_ && pointMode_ && QLineF(leftFrom_, e->position()).length() < 5) {
+      P3 at;
+      if (pointAtScreen(e->position(), at)) emit pointPicked(at);
+      leftDown_ = false;
+      return;
+    }
     if (leftDown_ && QLineF(leftFrom_, e->position()).length() < 5) clickSelect(e->position(), e->modifiers());
     leftDown_ = false;
     return;
@@ -700,6 +710,7 @@ void Viewer::showResult(BuildPtr result) {
   const bool sameShape = result && result_ && result->body == result_->body &&
                          result->faceOwner == result_->faceOwner && result->faceLook == result_->faceLook &&
                          partMap_ == displayedPartMap_;
+  if (!sameShape) faceColors_.clear();  // an analysis of the old faces
   result_ = result;
   if (sameShape && hasBodyPresentation()) {
     ++skippedDisplayCount_;
@@ -975,7 +986,163 @@ void Viewer::setAppearances(const QHash<QString, QColor>& features, const QHash<
   update();
 }
 
+void Viewer::setTextures(const QHash<QString, QString>& partTextures) {
+  if (partTextures == textures_) return;
+  textures_ = partTextures;
+  if (ctx_.IsNull()) return;
+  restyle();
+  ctx_->UpdateCurrentViewer();
+  update();
+}
+
+namespace {
+// A small seamless pattern (RGB) for a texture name; null for an unknown one.
+Handle(Image_PixMap) texturePixmap(const QString& name) {
+  const int n = 256;
+  Handle(Image_PixMap) pix = new Image_PixMap();
+  if (!pix->InitZero(Image_Format_RGB, n, n)) return {};
+  auto put = [&](int x, int y, double r, double g, double b) {
+    Standard_Byte* px = pix->ChangeRawValue(size_t(y), size_t(x));
+    px[0] = Standard_Byte(std::clamp(r, 0.0, 1.0) * 255);
+    px[1] = Standard_Byte(std::clamp(g, 0.0, 1.0) * 255);
+    px[2] = Standard_Byte(std::clamp(b, 0.0, 1.0) * 255);
+  };
+  auto noise = [](int x, int y) {  // repeatable hash noise in 0..1
+    unsigned h = unsigned(x) * 374761393u + unsigned(y) * 668265263u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    return double(h & 0xffff) / 65535.0;
+  };
+  for (int y = 0; y < n; ++y)
+    for (int x = 0; x < n; ++x) {
+      if (name == "brushed") {  // fine streaks along x
+        const double s = 0.78 + 0.12 * noise(x / 64, y) + 0.05 * noise(x, y);
+        put(x, y, s, s, s * 1.02);
+      } else if (name == "wood") {  // rings, a little wavy
+        const double d = std::sqrt(double((x - n / 2) * (x - n / 2)) * 0.15 + double(y) * 2.0);
+        const double ring = 0.5 + 0.5 * std::sin(d * 0.6 + 3 * std::sin(x * 2 * M_PI / n));
+        put(x, y, 0.55 + 0.2 * ring, 0.36 + 0.13 * ring, 0.18 + 0.06 * ring);
+      } else if (name == "carbon") {  // a 2 x 2 twill weave
+        const int cx = (x / 16) % 2, cy = (y / 16) % 2, along = cx == cy;
+        const double t = along ? 0.5 + 0.5 * std::sin((x % 16) * M_PI / 16) : 0.5 + 0.5 * std::sin((y % 16) * M_PI / 16);
+        const double v = 0.08 + 0.18 * t;
+        put(x, y, v, v, v * 1.1);
+      } else if (name == "checker") {
+        const double v = ((x / 32) + (y / 32)) % 2 ? 0.92 : 0.35;
+        put(x, y, v, v, v);
+      } else {
+        return {};
+      }
+    }
+  return pix;
+}
+}  // namespace
+
+void Viewer::setFaceColors(const QHash<int, QColor>& colors) {
+  if (colors.isEmpty() && faceColors_.isEmpty()) return;
+  faceColors_ = colors;
+  if (ctx_.IsNull()) return;
+  restyle();
+  ctx_->UpdateCurrentViewer();
+  update();
+}
+
+void Viewer::applyFaceColors() {
+  if (faceColors_.isEmpty() || ctx_.IsNull() || !hasBodyPresentation() || !result_) return;
+  QList<Handle(AIS_ColoredShape)> changed;
+  for (auto it = faceColors_.cbegin(); it != faceColors_.cend(); ++it) {
+    const int i = it.key();
+    if (i < 0 || i >= faceMap_.Extent()) continue;
+    const QString owner = i < int(result_->faceOwner.size()) ? QString::fromStdString(result_->faceOwner[size_t(i)]) : QString();
+    const QString part = partMap_.value(owner);
+    if (lightMeshes_.contains(part)) continue;
+    Handle(AIS_ColoredShape) shape = partShapes_.isEmpty() ? shape_ : partPresentation(part);
+    if (shape.IsNull()) continue;
+    const QColor c = it.value();
+    shape->SetCustomColor(faceMap_(i + 1), Quantity_Color(c.redF(), c.greenF(), c.blueF(), Quantity_TOC_sRGB));
+    if (!changed.contains(shape)) changed.push_back(shape);
+  }
+  for (const auto& shape : changed) ctx_->Redisplay(shape, false);
+  view_->Invalidate();
+}
+
+void Viewer::setPointPickMode(bool on) {
+  pointMode_ = on;
+  hasLastPoint_ = false;
+  setCursor(on ? Qt::CrossCursor : Qt::ArrowCursor);
+  if (!on) setPolylinePreview({});
+}
+
+bool Viewer::pointAtScreen(const QPointF& p, P3& out) {
+  Hit h;
+  gp_Pnt q;
+  if (surfaceAt(p, h)) q = h.point;
+  else {
+    const P3 c = hasLastPoint_ ? lastPoint_ : P3{0, 0, 0};
+    q = onViewPlane(p, gp_Pnt(c[0], c[1], c[2]));
+  }
+  auto r = [](double v) { return std::round(v * 100) / 100; };
+  out = {r(q.X()), r(q.Y()), r(q.Z())};
+  lastPoint_ = out;
+  hasLastPoint_ = true;
+  return true;
+}
+
+void Viewer::setPolylinePreview(const std::vector<P3>& pts) {
+  if (ctx_.IsNull()) return;
+  for (const auto& o : polyObjs_) ctx_->Remove(o, false);
+  polyObjs_.clear();
+  for (size_t i = 0; i < pts.size(); ++i) {
+    const gp_Pnt a(pts[i][0], pts[i][1], pts[i][2]);
+    TopoDS_Shape shape;
+    if (i + 1 < pts.size()) {
+      const gp_Pnt b(pts[i + 1][0], pts[i + 1][1], pts[i + 1][2]);
+      if (a.Distance(b) < 1e-9) continue;
+      shape = BRepBuilderAPI_MakeEdge(a, b).Edge();
+    } else {
+      shape = BRepBuilderAPI_MakeVertex(a).Vertex();
+    }
+    Handle(AIS_Shape) s = new AIS_Shape(shape);
+    s->SetColor(kHighlight);
+    s->SetWidth(3);
+    ctx_->Display(s, AIS_WireFrame, -1, false);
+    ctx_->SetZLayer(s, Graphic3d_ZLayerId_Topmost);
+    ctx_->Deactivate(s);
+    polyObjs_.push_back(s);
+  }
+  if (!view_.IsNull()) view_->Invalidate();
+  update();
+}
+
 void Viewer::applyAppearances() {
+  texturedParts_ = 0;
+  if (!ctx_.IsNull() && hasBodyPresentation()) {  // textures: a pattern on the whole presentation
+    QList<QPair<QString, Handle(AIS_ColoredShape)>> all;
+    if (partShapes_.isEmpty()) all.push_back({QString(), shape_});
+    for (auto it = partShapes_.cbegin(); it != partShapes_.cend(); ++it) all.push_back({it.key(), it.value()});
+    for (const auto& [id, shape] : all) {
+      if (shape.IsNull()) continue;
+      const QString name = textures_.value(id);
+      const Handle(Image_PixMap) pix = name.isEmpty() ? Handle(Image_PixMap)() : texturePixmap(name);
+      Handle(Prs3d_Drawer) dr = shape->Attributes();
+      const bool had = dr->HasOwnShadingAspect() && dr->ShadingAspect()->Aspect()->ToMapTexture();
+      if (pix.IsNull() && !had) continue;
+      dr->SetupOwnShadingAspect();
+      const Handle(Graphic3d_AspectFillArea3d)& asp = dr->ShadingAspect()->Aspect();
+      if (pix.IsNull()) {
+        asp->SetTextureMapOff();
+        asp->SetTextureMap(Handle(Graphic3d_TextureMap)());
+      } else {
+        Handle(Graphic3d_Texture2D) tex = new Graphic3d_Texture2D(pix);
+        tex->EnableModulate();
+        tex->EnableRepeat();
+        asp->SetTextureMap(tex);
+        asp->SetTextureMapOn();
+        shape->SetTextureRepeatUV(gp_Pnt2d(3, 3));
+        ++texturedParts_;
+      }
+      ctx_->Redisplay(shape, false);
+    }
+  }
   coloredFaces_ = 0;
   if ((featureColors_.isEmpty() && partColors_.isEmpty()) || ctx_.IsNull() || !hasBodyPresentation() || !result_) return;
   QList<Handle(AIS_ColoredShape)> changed;
@@ -1086,7 +1253,7 @@ void Viewer::restyle() {
   if (!hasBodyPresentation()) return;
   struct AfterRestyle {
     Viewer* v;
-    ~AfterRestyle() { v->applyAppearances(); v->applyPreview(); v->applyDraftAnalysis(); }
+    ~AfterRestyle() { v->applyAppearances(); v->applyPreview(); v->applyDraftAnalysis(); v->applyFaceColors(); }
   } after{this};
   keptPartsLast_ = reusedParts_.size();
   keptPartsTotal_ += reusedParts_.size();
@@ -1388,6 +1555,7 @@ void Viewer::locatePart(const QString& id) {
   gp_Trsf t;
   t.SetTranslation(gp_Vec(v.x, v.y, v.z));
   if (motion_.contains(id)) t = t * motion_[id];
+  if (id == "#body" && partShapes_.isEmpty() && !shape_.IsNull()) ctx_->SetLocation(shape_, TopLoc_Location(t));  // a single-part model
   if (partShapes_.contains(id)) ctx_->SetLocation(partShapes_[id], TopLoc_Location(t));
   if (lightMeshes_.contains(id)) ctx_->SetLocation(lightMeshes_[id], TopLoc_Location(t));
 }

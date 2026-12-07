@@ -112,6 +112,7 @@ inline double densityOf(const std::string& material) {
 struct View2D {
   std::vector<std::vector<std::array<double, 2>>> visible, hidden;
   std::array<double, 4> box{};  // xmin, ymin, xmax, ymax of the visible lines
+  std::vector<std::vector<std::array<double, 2>>> cut;  // section views: the cut face's edges (to hatch)
 };
 
 struct Mesh {
@@ -221,6 +222,19 @@ public:
   virtual Shape scale(const Shape& s, Vec3 center, double factor) { (void)s; (void)center; (void)factor; throw KernelError("this kernel cannot scale"); }
   // Hidden-line projection: looking along -dir (dir points at the viewer), x along xdir.
   virtual View2D project(const Shape& s, Vec3 dir, Vec3 xdir, bool withHidden) { (void)s; (void)dir; (void)xdir; (void)withHidden; throw KernelError("this kernel cannot make drawings"); }
+  // Thickness analysis: per face, the wall thickness straight in from a point inside the face
+  // (along its inward normal to the other side of the solid; -1 when it cannot tell).
+  virtual std::vector<double> faceThickness(const Shape& s) { (void)s; throw KernelError("this kernel cannot measure thickness"); }
+  // Undercut analysis: per face, 1 when the solid blocks it from being pulled out along +pull
+  // (faces facing +pull) or -pull (faces facing -pull); 0 otherwise (also side faces).
+  virtual std::vector<int> undercutFaces(const Shape& s, Vec3 pull) { (void)s; (void)pull; throw KernelError("this kernel cannot find undercuts"); }
+  // Section view: the part of the solid behind the plane through `origin` (dir points at the
+  // viewer, so the half on that side is cut away), projected as project() does, with the outline
+  // of the cut face in `cut`.
+  virtual View2D sectionView(const Shape& s, Vec3 origin, Vec3 dir, Vec3 xdir, bool withHidden) {
+    (void)s; (void)origin; (void)dir; (void)xdir; (void)withHidden;
+    throw KernelError("this kernel cannot make section views");
+  }
   // Section properties: the area and centroid of the solid's cut by a plane (SolidWorks' Section
   // Properties). centroid is the area's center; area 0 when the plane misses.
   virtual MassProps sectionProps(const Shape& s, Vec3 origin, Vec3 normal) { (void)s; (void)origin; (void)normal; throw KernelError("this kernel cannot cut sections"); }

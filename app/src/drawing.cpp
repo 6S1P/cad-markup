@@ -69,8 +69,85 @@ void dimension(SheetData& d, QPointF a, QPointF b, QPointF off, const QString& v
 }
 }  // namespace
 
+namespace {
+using Poly = QList<QPointF>;
+
+// The parts of segment p-q inside the circle (c, r), as 0..1 parameters (empty when outside).
+bool clipToCircle(QPointF p, QPointF q, QPointF c, double r, double& t0, double& t1) {
+  const QPointF d = q - p, f = p - c;
+  const double A = d.x() * d.x() + d.y() * d.y(), B = 2 * (f.x() * d.x() + f.y() * d.y()), C = f.x() * f.x() + f.y() * f.y() - r * r;
+  if (A < 1e-18) return C <= 0 && (t0 = 0, t1 = 1, true);
+  const double disc = B * B - 4 * A * C;
+  if (disc <= 0) return false;
+  const double sq = std::sqrt(disc);
+  t0 = std::max(0.0, (-B - sq) / (2 * A));
+  t1 = std::min(1.0, (-B + sq) / (2 * A));
+  return t1 > t0;
+}
+
+// 45 degree hatch lines (spacing mm) filling the region the segments bound (even-odd).
+QList<Poly> hatch(const QList<Poly>& outline, double spacing) {
+  // Rotate by -45 degrees so the hatch lines are horizontal, scan, rotate back.
+  const double k = std::sqrt(0.5);
+  auto rot = [k](QPointF p) { return QPointF(k * (p.x() + p.y()), k * (p.y() - p.x())); };
+  auto back = [k](QPointF p) { return QPointF(k * (p.x() - p.y()), k * (p.x() + p.y())); };
+  QList<QPair<QPointF, QPointF>> segs;
+  double lo = 1e300, hi = -1e300;
+  for (const Poly& l : outline)
+    for (int i = 1; i < l.size(); ++i) {
+      const QPointF a = rot(l[i - 1]), b = rot(l[i]);
+      segs.push_back({a, b});
+      lo = std::min({lo, a.y(), b.y()});
+      hi = std::max({hi, a.y(), b.y()});
+    }
+  QList<Poly> out;
+  for (double y = std::ceil(lo / spacing) * spacing + spacing / 2; y < hi; y += spacing) {
+    std::vector<double> xs;
+    for (const auto& s : segs) {
+      const QPointF a = s.first, b = s.second;
+      if ((a.y() > y) == (b.y() > y)) continue;
+      xs.push_back(a.x() + (y - a.y()) / (b.y() - a.y()) * (b.x() - a.x()));
+    }
+    std::sort(xs.begin(), xs.end());
+    for (size_t i = 0; i + 1 < xs.size(); i += 2) out.push_back({back(QPointF(xs[i], y)), back(QPointF(xs[i + 1], y))});
+  }
+  return out;
+}
+
+// A polyline that closes on itself and keeps one distance from its middle: a circle (center, r).
+bool asCircle(const std::vector<std::array<double, 2>>& l, QPointF& c, double& r) {
+  if (l.size() < 8) return false;
+  const auto& f = l.front();
+  const auto& e = l.back();
+  if (std::hypot(f[0] - e[0], f[1] - e[1]) > 1e-3) return false;
+  double cx = 0, cy = 0;
+  for (size_t i = 0; i + 1 < l.size(); ++i) { cx += l[i][0]; cy += l[i][1]; }
+  cx /= double(l.size() - 1);
+  cy /= double(l.size() - 1);
+  double mn = 1e300, mx = 0;
+  for (const auto& p : l) {
+    const double d = std::hypot(p[0] - cx, p[1] - cy);
+    mn = std::min(mn, d);
+    mx = std::max(mx, d);
+  }
+  if (mx < 1e-6 || (mx - mn) > 0.01 * mx) return false;
+  c = QPointF(cx, cy);
+  r = (mn + mx) / 2;
+  return true;
+}
+}  // namespace
+
 SheetData makeSheet(const cad::View2D views[4], const QString& title, const QString& material, double massG, bool hidden) {
+  cad::View2D all[6];
+  for (int i = 0; i < 4; ++i) all[i] = views[i];
+  DrawingOptions o;
+  o.hidden = hidden;
+  return makeSheet(all, title, material, massG, o);
+}
+
+SheetData makeSheet(const cad::View2D views[6], const QString& title, const QString& material, double massG, const DrawingOptions& opt) {
   SheetData d;
+  const bool hidden = opt.hidden;
   const double W = d.width, H = d.height, m = 10;
   // Border and title block (bottom right).
   line(d, SheetItem::Frame, {{m, m}, {W - m, m}, {W - m, H - m}, {m, H - m}, {m, m}});
@@ -79,11 +156,16 @@ SheetData makeSheet(const cad::View2D views[4], const QString& title, const QStr
   line(d, SheetItem::Frame, {{tx, ty + 14}, {W - m, ty + 14}});
   line(d, SheetItem::Frame, {{tx, ty + 25}, {W - m, ty + 25}});
   line(d, SheetItem::Frame, {{tx + 85, ty + 14}, {tx + 85, H - m}});
-  // Two by two cells above the title block: top | iso over front | right.
-  const double gx = m + 8, gy = m + 8, cw = (W - 2 * gx) / 2, ch = (ty - 6 - gy) / 2;
-  const QRectF cells[4] = {QRectF(gx, gy + ch, cw, ch), QRectF(gx, gy, cw, ch), QRectF(gx + cw, gy + ch, cw, ch), QRectF(gx + cw, gy, cw, ch)};
+  // Cells above the title block: top | iso over front | right; with a section or detail view a
+  // third column: detail over section.
+  const bool extra = opt.section || opt.detail;
+  const int cols = extra ? 3 : 2;
+  const double gx = m + 8, gy = m + 8, cw = (W - 2 * gx) / cols, ch = (ty - 6 - gy) / 2;
+  QRectF cells[6] = {QRectF(gx, gy + ch, cw, ch), QRectF(gx, gy, cw, ch), QRectF(gx + cw, gy + ch, cw, ch), QRectF(gx + cw, gy, cw, ch),
+                     QRectF(gx + 2 * cw, gy + ch, cw, ch), QRectF(gx + 2 * cw, gy, cw, ch)};
+  const int count = opt.section ? 5 : 4;
   double s = 1e9;
-  for (int i = 0; i < 4; ++i) {
+  for (int i = 0; i < count; ++i) {
     const double w = views[i].box[2] - views[i].box[0], h = views[i].box[3] - views[i].box[1];
     if (w > 1e-9) s = std::min(s, (cells[i].width() - 30) / w);
     if (h > 1e-9) s = std::min(s, (cells[i].height() - 26) / h);
@@ -91,31 +173,113 @@ SheetData makeSheet(const cad::View2D views[4], const QString& title, const QStr
   if (s > 1e8) s = 1;
   s = standardScale(s);
   d.scale = s;
-  for (int i = 0; i < 4; ++i) {
+  auto mapper = [&](int i, double scale) {
     const cad::View2D& v = views[i];
     const QPointF mid((v.box[0] + v.box[2]) / 2, (v.box[1] + v.box[3]) / 2);
     const QPointF c = cells[i].center();
-    auto at = [&](const std::array<double, 2>& p) { return QPointF(c.x() + (p[0] - mid.x()) * s, c.y() - (p[1] - mid.y()) * s); };
+    return [c, mid, scale](const std::array<double, 2>& p) { return QPointF(c.x() + (p[0] - mid.x()) * scale, c.y() - (p[1] - mid.y()) * scale); };
+  };
+  for (int i = 0; i < count; ++i) {
+    const cad::View2D& v = views[i];
+    const auto at = mapper(i, s);
+    const QPointF c = cells[i].center();
     for (const auto& l : v.visible) {
       QList<QPointF> pts;
       for (const auto& p : l) pts << at(p);
       line(d, SheetItem::Visible, pts);
     }
-    if (hidden && i < 3)
+    if (hidden && i != 3)
       for (const auto& l : v.hidden) {
         QList<QPointF> pts;
         for (const auto& p : l) pts << at(p);
         line(d, SheetItem::Hidden, pts);
       }
     const QPointF lo = at({v.box[0], v.box[1]}), hi = at({v.box[2], v.box[3]});  // lo: bottom left on the sheet
-    text(d, QPointF(c.x(), lo.y() + 14), kViewNames[i], 3);
+    text(d, QPointF(c.x(), lo.y() + 14), i == 4 ? "SECTION A-A" : kViewNames[i], 3);
     const double w = v.box[2] - v.box[0], h = v.box[3] - v.box[1];
     if (i == 0) {  // front: overall width below, height on the left
       dimension(d, lo, QPointF(hi.x(), lo.y()), QPointF(0, 7), num(w));
       dimension(d, lo, QPointF(lo.x(), hi.y()), QPointF(-7, 0), num(h));
     } else if (i == 2) {  // right: the depth below
       dimension(d, lo, QPointF(hi.x(), lo.y()), QPointF(0, 7), num(w));
+    } else if (i == 1) {  // top: width above and depth on the left, then every hole's diameter
+      dimension(d, QPointF(lo.x(), hi.y()), hi, QPointF(0, -7), num(w));
+      dimension(d, lo, QPointF(lo.x(), hi.y()), QPointF(-7, 0), num(h));
+      QList<double> done;
+      for (const auto& l : v.visible) {
+        QPointF cc;
+        double r = 0;
+        if (!asCircle(l, cc, r) || done.size() >= 6) continue;
+        bool seen = false;
+        for (double x : done) seen = seen || std::abs(x - r) < 1e-3;
+        if (seen || 2 * r > 0.9 * std::min(w, h)) continue;  // one label per size; not the outline
+        done << r;
+        const QPointF ctr = at({cc.x(), cc.y()});
+        const QPointF edge = ctr + QPointF(r * s, -r * s) * std::sqrt(0.5), knee = edge + QPointF(6, -6);
+        line(d, SheetItem::Dim, {edge, knee, knee + QPointF(10, 0)});
+        arrow(d, knee, edge);
+        text(d, knee + QPointF(5, -2.2), "Ø" + num(2 * r), 3.5, SheetItem::Dim);
+      }
+      if (opt.section) {  // the cutting line A-A across the top view, through the section's plane
+        const double y = at({0, opt.sectionAt}).y();
+        line(d, SheetItem::Dim, {QPointF(lo.x() - 6, y), QPointF(hi.x() + 6, y)});
+        for (double x : {lo.x() - 6, hi.x() + 6}) {
+          arrow(d, QPointF(x, y), QPointF(x, y + 6));  // looking toward the back (the arrows point the way it is seen)
+          text(d, QPointF(x, y + 9), "A", 4, SheetItem::Dim);
+        }
+      }
+    } else if (i == 4) {
+      QList<Poly> outline;
+      for (const auto& l : v.cut) {
+        Poly pts;
+        for (const auto& p : l) pts << at(p);
+        outline << pts;
+        line(d, SheetItem::Visible, pts);
+      }
+      for (const Poly& h : hatch(outline, 2.5)) line(d, SheetItem::Dim, h);
+      dimension(d, lo, QPointF(hi.x(), lo.y()), QPointF(0, 7), num(w));
     }
+  }
+  if (opt.detail) {  // detail B: the busiest spot of the front view, twice the sheet scale
+    const cad::View2D& v = views[0];
+    const double w = v.box[2] - v.box[0], h = v.box[3] - v.box[1];
+    const double r = 0.2 * std::max(w, h);
+    std::vector<std::array<double, 2>> pts;
+    for (const auto& l : v.visible)
+      for (const auto& p : l) pts.push_back(p);
+    std::array<double, 2> best{v.box[0] + 0.25 * w, v.box[1] + 0.25 * h};
+    int most = -1;
+    for (size_t i = 0; i < pts.size(); i += std::max<size_t>(1, pts.size() / 400)) {
+      int n = 0;
+      for (const auto& q : pts) n += std::hypot(q[0] - pts[i][0], q[1] - pts[i][1]) < r;
+      if (n > most) { most = n; best = pts[i]; }
+    }
+    const auto at = mapper(0, s);
+    const QPointF bc = at(best);
+    Poly ring, ring2;
+    const double ds = std::min(standardScale(2 * s), (std::min(cells[5].width(), cells[5].height()) - 30) / (2 * r));
+    const QPointF dc = cells[5].center();
+    for (int i = 0; i <= 48; ++i) {
+      const double a = 2 * M_PI * i / 48;
+      ring << bc + QPointF(std::cos(a), std::sin(a)) * r * s;
+      ring2 << dc + QPointF(std::cos(a), std::sin(a)) * r * ds;
+    }
+    line(d, SheetItem::Dim, ring);
+    text(d, bc + QPointF(r * s * 0.75 + 3, -r * s * 0.75 - 3), "B", 4, SheetItem::Dim);
+    line(d, SheetItem::Frame, ring2);
+    auto clipped = [&](const std::vector<std::vector<std::array<double, 2>>>& lines, SheetItem::Kind kind) {
+      for (const auto& l : lines)
+        for (size_t i = 1; i < l.size(); ++i) {
+          const QPointF p(l[i - 1][0], l[i - 1][1]), q(l[i][0], l[i][1]);
+          double t0, t1;
+          if (!clipToCircle(p, q, QPointF(best[0], best[1]), r, t0, t1)) continue;
+          auto put = [&](QPointF x) { return dc + QPointF(x.x() - best[0], -(x.y() - best[1])) * ds; };
+          line(d, kind, {put(p + (q - p) * t0), put(p + (q - p) * t1)});
+        }
+    };
+    clipped(v.visible, SheetItem::Visible);
+    if (hidden) clipped(v.hidden, SheetItem::Hidden);
+    text(d, QPointF(dc.x(), dc.y() + r * ds + 8), "DETAIL B  " + scaleText(ds), 3);
   }
   text(d, QPointF(tx + 85, ty + 7), title.isEmpty() ? "Part" : title, 6);
   text(d, QPointF(tx + 42.5, ty + 19.5), "Material: " + (material.isEmpty() ? "-" : material), 3);
@@ -236,6 +400,12 @@ DrawingDialog::DrawingDialog(AppModel* model, const QString& title, QWidget* par
   hidden->setChecked(true);
   connect(hidden, &QCheckBox::toggled, this, [this](bool on) { hidden_ = on; rebuild(); });
   row->addWidget(hidden);
+  auto* section = new QCheckBox("Section A-A", this);
+  connect(section, &QCheckBox::toggled, this, [this](bool on) { options_.section = on; rebuild(); });
+  row->addWidget(section);
+  auto* detail = new QCheckBox("Detail view", this);
+  connect(detail, &QCheckBox::toggled, this, [this](bool on) { options_.detail = on; rebuild(); });
+  row->addWidget(detail);
   row->addStretch();
   auto* pdf = new QPushButton("Export PDF…", this);
   auto* dxf = new QPushButton("Export DXF…", this);
@@ -263,17 +433,24 @@ void DrawingDialog::rebuild(std::function<void()> done) {
   const QString material = QString::fromStdString(doc.value("material", ""));
   const double density = cad::densityOf(material.toStdString());
   struct Out {
-    cad::View2D v[4];
+    cad::View2D v[6];
+    double sectionAt = 0;
     double mass = 0;
     QString error;
   };
   QPointer<DrawingDialog> self(this);
-  model_->onKernel<std::shared_ptr<Out>>([hidden, density](cad::Kernel& k, BuildPtr r) {
+  const bool section = options_.section;
+  model_->onKernel<std::shared_ptr<Out>>([hidden, density, section](cad::Kernel& k, BuildPtr r) {
     auto o = std::make_shared<Out>();
     if (!r || !r->body) { o->error = "Build a solid first"; return o; }
     try {
       const cad::Vec3 dirs[4][2] = {{{0, -1, 0}, {1, 0, 0}}, {{0, 0, 1}, {1, 0, 0}}, {{1, 0, 0}, {0, 1, 0}}, {{1, -1, 1}, {1, 1, 0}}};
       for (int i = 0; i < 4; ++i) o->v[i] = k.project(r->body, dirs[i][0], dirs[i][1], hidden && i < 3);
+      if (section) {  // A-A: cut through the middle front to back, seen from the front
+        const auto b = k.bounds(r->body);
+        o->sectionAt = (b[0].y + b[1].y) / 2;
+        o->v[4] = k.sectionView(r->body, (b[0] + b[1]) * 0.5, {0, -1, 0}, {1, 0, 0}, hidden);
+      }
       if (density > 0) o->mass = k.volume(r->body) * density / 1000;
     } catch (const std::exception& e) {
       o->error = e.what();
@@ -282,7 +459,10 @@ void DrawingDialog::rebuild(std::function<void()> done) {
   }).then(this, [self, material, done](const std::shared_ptr<Out>& o) {
     if (!self) return;
     if (!o->error.isEmpty()) { self->setWindowTitle("Drawing: " + o->error); if (done) done(); return; }
-    self->view_->setSheet(makeSheet(o->v, self->title_, material, o->mass, self->hidden_));
+    DrawingOptions opt = self->options_;
+    opt.hidden = self->hidden_;
+    opt.sectionAt = o->sectionAt;
+    self->view_->setSheet(makeSheet(o->v, self->title_, material, o->mass, opt));
     if (done) done();
   });
 }

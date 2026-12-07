@@ -20,8 +20,8 @@ Status: todo / doing / PR #n.
 13. Rebuild-error icons in the tree + "What's wrong" list - PR #77
 
 ## Big quality gaps
-14. Triad / drag handles (section plane, bodies) - PR #78 (section plane arrow; Instant3D depth arrow; free triad for bodies later)
-15. Instant3D: drag faces, dimensions in the 3D view - PR #78 (pick an extrude face: drag its arrow; more dimension types later)
+14. Triad / drag handles (section plane, bodies) - PR #78 (section plane arrow; Instant3D depth arrow); free triad on assembly parts PR #81, on a single body (a Move Body feature) PR #NC
+15. Instant3D: drag faces, dimensions in the 3D view - PR #78 (pick an extrude face: drag its arrow); fillet radius, chamfer distance and shell thickness arrows PR #NC
 16. Select Other - PR #78
 17. Preselection highlight on hover - already there
 18. View selector cube, Normal To, view history back / forward - PR #78 (view cube, Previous / Next View; Normal To already there)
@@ -32,10 +32,10 @@ Status: todo / doing / PR #n.
 23. Edit Part in context (others faded, reference their geometry) - PR #78
 24. Flexible sub-assemblies (motion) - PR #78 (sub-assembly mates through its parts); Motion Study PR #81 (a motor turns a part about its round face's axis, stops at the first collision; gravity / springs not planned)
 25. Reference planes: normal to curve, midplane; coordinate systems; reference points - PR #78
-26. 3D sketch - PR #78 (3D polyline with rounded corners as a sweep path; drawing it by hand later)
+26. 3D sketch - PR #78 (3D polyline with rounded corners as a sweep path); drawing it by hand (click points on the model or in space) PR #NC
 27. Measure: XYZ deltas, min / max distance, face area / perimeter, history - PR #78 (XYZ deltas, face area / perimeter, min distance; history = the Marks list)
 28. Mass properties (material, mass, center of gravity, moments) - PR #78
-29. Section properties, draft / undercut / thickness analysis - PR #78 (section area / center, draft analysis; thickness and undercut later)
+29. Section properties, draft / undercut / thickness analysis - PR #78 (section area / center, draft analysis); thickness and undercut analysis PR #NC
 
 ## Workflow and feel
 30. Configurations / design tables - PR #79 (named configurations: parameter values + suppressed features, edited as a design table)
@@ -44,8 +44,8 @@ Status: todo / doing / PR #n.
 33. Right-click context toolbar on faces - PR #79 (icon row at the top of the right-click menu)
 34. Mouse gestures - PR #79 (Shift + right-drag flick: 8 directions pick a view)
 35. Customizable keyboard shortcuts - PR #79
-36. Appearances / textures - PR #79 (colors per feature or part; textures later)
-37. Drawings (2D views, dimensions, PDF / DXF) - PR #79 (front / top / right / iso views, hidden lines, overall dimensions, title block, PDF and DXF; detail views and more dimensions later)
+36. Appearances / textures - PR #79 (colors per feature or part); textures PR #NC (brushed metal, wood, carbon fiber, checker; image files not planned)
+37. Drawings (2D views, dimensions, PDF / DXF) - PR #79 (front / top / right / iso views, hidden lines, overall dimensions, title block, PDF and DXF); section view A-A with hatching, detail view at twice the scale, top view sizes and hole diameters PR #NC (picking where the section / detail goes is not planned: through the middle / the busiest spot)
 38. Sheet metal, weldments, mold tools, surfacing (knit, trim, thicken) - PR #79 (base and edge flange with bend radius, structural member tubes, mold core / cavity with shrinkage, Thicken); flat pattern with K-factor, mitered tube corners, Knit (sketch regions as surface patches) and Trim (by a plane) PR #80 (flat pattern ignores cuts made after the flanges; trim by a curved surface not planned)
 39. Pack and Go / file references - PR #79
 

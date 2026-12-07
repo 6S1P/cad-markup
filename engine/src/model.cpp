@@ -14,7 +14,7 @@ const std::vector<std::string>& knownFeatureTypes() {
   static const std::vector<std::string> types = {"sketch", "extrude", "revolve", "fillet",
                                                  "chamfer", "shell", "hole", "import",
                                                  "linear_pattern", "circular_pattern", "mirror", "plane", "axis",
-                                                 "sweep", "loft", "draft", "rib", "wrap", "coordinate_system", "point", "sketch3d", "thicken", "cavity", "base_flange", "edge_flange", "structural_member", "flat_pattern", "knit", "trim"};
+                                                 "sweep", "loft", "draft", "rib", "wrap", "coordinate_system", "point", "sketch3d", "thicken", "cavity", "base_flange", "edge_flange", "structural_member", "flat_pattern", "knit", "trim", "move_body"};
   return types;
 }
 

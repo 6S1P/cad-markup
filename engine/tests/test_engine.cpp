@@ -1240,3 +1240,62 @@ TEST_CASE("later items: flat pattern, miters, knit, trim, up to next, twisted sw
     {"id": "w", "type": "wrap", "sketch": "s2", "face": {"type": "cylinder"}, "depth": 1, "kind": "emboss"}])"));
   CHECK(kernel().volume(lw.body) - base == doctest::Approx(4 * 2.5 * (121 - 100)).epsilon(1e-3));
 }
+
+TEST_CASE("drawing section view: the far half, with the cut outline") {
+  Engine e(kernel());
+  // A 40 x 20 x 10 block with a 4 mm hole through it, cut on y = 0 and seen from the front.
+  auto r = build(e, doc(R"([{"id": "s", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 40, "height": 20}]},
+    {"id": "x", "type": "extrude", "sketch": "s", "depth": 10},
+    {"id": "hs", "type": "sketch", "plane": "XY", "entities": [{"type": "circle", "center": [0, 0], "r": 4}]},
+    {"id": "hole", "type": "extrude", "sketch": "hs", "op": "cut", "through_all": true}])"));
+  const View2D v = kernel().sectionView(r.body, {0, 0, 0}, {0, -1, 0}, {1, 0, 0}, false);
+  CHECK(v.box[2] - v.box[0] == doctest::Approx(40));
+  CHECK(v.box[3] - v.box[1] == doctest::Approx(10));
+  // The cut face is two 16 x 10 rectangles (the hole splits it): 8 straight edges, x from -20 to 20.
+  CHECK(v.cut.size() == 8);
+  double lo = 1e9, hi = -1e9;
+  for (const auto& l : v.cut)
+    for (const auto& p : l) { lo = std::min(lo, p[0]); hi = std::max(hi, p[0]); }
+  CHECK(lo == doctest::Approx(-20));
+  CHECK(hi == doctest::Approx(20));
+}
+
+TEST_CASE("thickness and undercut analysis") {
+  Engine e(kernel());
+  // Two 40 x 40 x 5 plates joined by a 10 x 10 post: z 0..5, post 5..10, plate 10..15.
+  auto r = build(e, doc(R"([{"id": "a", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 40, "height": 40}]},
+    {"id": "base", "type": "extrude", "sketch": "a", "depth": 5},
+    {"id": "b", "type": "sketch", "plane": "XY", "offset": 5, "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+    {"id": "post", "type": "extrude", "sketch": "b", "depth": 5},
+    {"id": "c", "type": "sketch", "plane": "XY", "offset": 10, "entities": [{"type": "rectangle", "width": 40, "height": 40}]},
+    {"id": "top", "type": "extrude", "sketch": "c", "depth": 5}])"));
+  const auto& faces = kernel().faces(r.body);
+  const std::vector<double> t = kernel().faceThickness(r.body);
+  REQUIRE(t.size() == faces.size());
+  for (size_t i = 0; i < faces.size(); ++i)
+    if (faces[i].kind == SurfaceKind::Plane && std::abs(faces[i].normal.z) > 0.9 && faces[i].area > 1000 && faces[i].area < 1599)
+      CHECK(t[i] == doctest::Approx(5));  // the plates' inner (ring) faces: one plate thick
+  // Pulled along z, the plates' inner faces (base top, plate underside) are trapped.
+  const std::vector<int> u = kernel().undercutFaces(r.body, {0, 0, 1});
+  int trapped = 0;
+  for (size_t i = 0; i < u.size(); ++i)
+    if (u[i]) {
+      ++trapped;
+      CHECK(std::abs(faces[i].centroid.z - (faces[i].normal.z > 0 ? 5 : 10)) < 1e-6);
+    }
+  CHECK(trapped == 2);
+}
+
+TEST_CASE("move body: turn about a point, then move") {
+  Engine e(kernel());
+  // A 10 x 20 x 5 block (x -5..5, y -10..10) turned 90 degrees about z through the origin
+  // (now 20 wide in x), then moved 100 along x.
+  auto r = build(e, doc(R"([{"id": "s", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 10, "height": 20}]},
+    {"id": "x", "type": "extrude", "sketch": "s", "depth": 5},
+    {"id": "m", "type": "move_body", "rotate": {"axis": [0, 0, 1], "angle": 90, "point": [0, 0, 0]}, "translate": [100, 0, 0]}])"));
+  const auto b = kernel().bounds(r.body);
+  CHECK(b[0].x == doctest::Approx(90));
+  CHECK(b[1].x == doctest::Approx(110));
+  CHECK(b[1].y == doctest::Approx(5));
+  CHECK(r.faceOwner.size() == 6);
+}

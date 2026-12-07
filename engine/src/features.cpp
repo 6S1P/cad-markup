@@ -949,6 +949,27 @@ std::string trim(Kernel& k, const Feature& f, const Params& p, State& st) {
   return applyOp(k, st, block(k, at - u * (big / 2) - v * (big / 2), u * big, v * big, m * big), "cut", f.id);
 }
 
+// {"type": "move_body", "rotate": {"axis": [x, y, z], "angle": degrees, "point": [x, y, z]},
+//  "translate": [x, y, z]}: SolidWorks Move/Copy Body (the free triad on a single-part model):
+//  the body turned about the point, then moved. Faces keep their features.
+std::string moveBody(Kernel& k, const Feature& f, const Params& p, State& st) {
+  if (!st.body) throw FeatureError("move body needs a body before it");
+  if (f.data.contains("rotate") && !f.data["rotate"].is_null()) {
+    const json& r = f.data["rotate"];
+    if (!r.is_object()) throw FeatureError("move body \"rotate\" must be {\"axis\", \"angle\", \"point\"}");
+    const double angle = numOr(r, "angle", 0, p, "move body angle");
+    const Vec3 axis = r.contains("axis") ? vec3(r["axis"], p, "move body axis") : Vec3{0, 0, 1};
+    const Vec3 at = r.contains("point") ? vec3(r["point"], p, "move body point") : Vec3{0, 0, 0};
+    if (dot(axis, axis) < 1e-12) throw FeatureError("move body axis must not be [0, 0, 0]");
+    if (angle != 0) st.body = k.rotate(st.body, at, normalized(axis), angle);
+  }
+  if (f.data.contains("translate")) {
+    const Vec3 by = vec3(f.data["translate"], p, "move body translate");
+    if (dot(by, by) > 0) st.body = k.translate(st.body, by);
+  }
+  return "";
+}
+
 // {"type": "wrap", "sketch": closed profile on a plane parallel to the axis, "face": a cylinder face,
 //  "depth", "kind": "emboss" | "deboss", "method": "unroll" | "project"}. Unroll (default) rolls the
 // sketch onto the cylinder (distance across the axis becomes arc length); project shoots it straight
@@ -1554,6 +1575,7 @@ std::string runFeature(Kernel& k, const Feature& f, const Params& p, State& st) 
   if (f.type == "flat_pattern") return flatPattern(k, f, p, st);
   if (f.type == "knit") return knit(k, f, p, st);
   if (f.type == "trim") return trim(k, f, p, st);
+  if (f.type == "move_body") return moveBody(k, f, p, st);
   if (f.type == "loft") return loft(k, f, p, st);
   if (f.type == "fillet") {
     if (!st.body) throw FeatureError("there is no body to fillet yet");
