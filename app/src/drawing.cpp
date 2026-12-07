@@ -1,6 +1,9 @@
 #include "drawing.h"
 
 #include <QCheckBox>
+#include <QComboBox>
+#include <QDoubleSpinBox>
+#include <QSignalBlocker>
 #include <QDate>
 #include <QDialogButtonBox>
 #include <QFile>
@@ -137,6 +140,23 @@ bool asCircle(const std::vector<std::array<double, 2>>& l, QPointF& c, double& r
 }
 }  // namespace
 
+double autoSectionY(const cad::View2D& top, double lo, double hi) {
+  std::vector<double> ys;
+  for (const auto& l : top.visible) {
+    QPointF c;
+    double r = 0;
+    if (asCircle(l, c, r) && 2 * r < 0.9 * (hi - lo)) ys.push_back(c.y());
+  }
+  double best = (lo + hi) / 2;
+  int most = 0;
+  for (double y : ys) {
+    int n = 0;
+    for (double z : ys) n += std::abs(z - y) < 0.05;
+    if (n > most) { most = n; best = y; }
+  }
+  return best;
+}
+
 SheetData makeSheet(const cad::View2D views[4], const QString& title, const QString& material, double massG, bool hidden) {
   cad::View2D all[6];
   for (int i = 0; i < 4; ++i) all[i] = views[i];
@@ -173,6 +193,7 @@ SheetData makeSheet(const cad::View2D views[6], const QString& title, const QStr
   if (s > 1e8) s = 1;
   s = standardScale(s);
   d.scale = s;
+  d.sectionAt = opt.sectionAt;
   auto mapper = [&](int i, double scale) {
     const cad::View2D& v = views[i];
     const QPointF mid((v.box[0] + v.box[2]) / 2, (v.box[1] + v.box[3]) / 2);
@@ -204,7 +225,10 @@ SheetData makeSheet(const cad::View2D views[6], const QString& title, const QStr
       dimension(d, lo, QPointF(hi.x(), lo.y()), QPointF(0, 7), num(w));
     } else if (i == 1) {  // top: width above and depth on the left, then every hole's diameter
       dimension(d, QPointF(lo.x(), hi.y()), hi, QPointF(0, -7), num(w));
-      dimension(d, lo, QPointF(lo.x(), hi.y()), QPointF(-7, 0), num(h));
+      // The depth: on the left, or on the right when the cut line's label would sit on its number.
+      const bool cutNearMiddle = opt.section && std::abs(at({0, opt.sectionAt}).y() - (lo.y() + hi.y()) / 2) < 8;
+      if (cutNearMiddle) dimension(d, QPointF(hi.x(), lo.y()), hi, QPointF(12, 0), num(h));
+      else dimension(d, lo, QPointF(lo.x(), hi.y()), QPointF(-7, 0), num(h));
       QList<double> done;
       for (const auto& l : v.visible) {
         QPointF cc;
@@ -222,8 +246,8 @@ SheetData makeSheet(const cad::View2D views[6], const QString& title, const QStr
       }
       if (opt.section) {  // the cutting line A-A across the top view, through the section's plane
         const double y = at({0, opt.sectionAt}).y();
-        line(d, SheetItem::Dim, {QPointF(lo.x() - 6, y), QPointF(hi.x() + 6, y)});
-        for (double x : {lo.x() - 6, hi.x() + 6}) {
+        line(d, SheetItem::Dim, {QPointF(lo.x() - 3.5, y), QPointF(hi.x() + 3.5, y)});  // inside the dimension lines (7 out)
+        for (double x : {lo.x() - 3.5, hi.x() + 3.5}) {
           arrow(d, QPointF(x, y), QPointF(x, y + 6));  // looking toward the back (the arrows point the way it is seen)
           text(d, QPointF(x, y + 9), "A", 4, SheetItem::Dim);
         }
@@ -247,17 +271,33 @@ SheetData makeSheet(const cad::View2D views[6], const QString& title, const QStr
     std::vector<std::array<double, 2>> pts;
     for (const auto& l : v.visible)
       for (const auto& p : l) pts.push_back(p);
-    std::array<double, 2> best{v.box[0] + 0.25 * w, v.box[1] + 0.25 * h};
-    int most = -1;
-    for (size_t i = 0; i < pts.size(); i += std::max<size_t>(1, pts.size() / 400)) {
+    // Score a spot by how many separate lines (visible and hidden) pass inside the circle: corners
+    // where many edges meet, hole outlines, steps. Up to 5 spots, each clear of the ones before.
+    auto score = [&](const std::array<double, 2>& c) {
       int n = 0;
-      for (const auto& q : pts) n += std::hypot(q[0] - pts[i][0], q[1] - pts[i][1]) < r;
-      if (n > most) { most = n; best = pts[i]; }
+      for (const auto* set : {&v.visible, &v.hidden})
+        for (const auto& l : *set)
+          for (const auto& p : l)
+            if (std::hypot(p[0] - c[0], p[1] - c[1]) < r) { ++n; break; }
+      return n;
+    };
+    std::vector<std::pair<int, std::array<double, 2>>> scored;
+    for (size_t i = 0; i < pts.size(); i += std::max<size_t>(1, pts.size() / 400)) scored.push_back({score(pts[i]), pts[i]});
+    std::stable_sort(scored.begin(), scored.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    std::vector<std::array<double, 2>> spots;
+    for (const auto& sp : scored) {
+      bool clear = true;
+      for (const auto& q : spots) clear = clear && std::hypot(q[0] - sp.second[0], q[1] - sp.second[1]) > 1.5 * r;
+      if (clear) spots.push_back(sp.second);
+      if (spots.size() >= 5) break;
     }
+    std::array<double, 2> best{v.box[0] + 0.25 * w, v.box[1] + 0.25 * h};
+    if (!spots.empty()) best = spots[size_t(std::max(0, opt.detailSpot)) % spots.size()];
     const auto at = mapper(0, s);
     const QPointF bc = at(best);
     Poly ring, ring2;
-    const double ds = std::min(standardScale(2 * s), (std::min(cells[5].width(), cells[5].height()) - 30) / (2 * r));
+    const double fit = (std::min(cells[5].width(), cells[5].height()) - 30) / (2 * r);
+    const double ds = opt.detailScale > 0 ? std::min(opt.detailScale * s, fit) : std::min(standardScale(2 * s), fit);
     const QPointF dc = cells[5].center();
     for (int i = 0; i <= 48; ++i) {
       const double a = 2 * M_PI * i / 48;
@@ -403,9 +443,51 @@ DrawingDialog::DrawingDialog(AppModel* model, const QString& title, QWidget* par
   auto* section = new QCheckBox("Section A-A", this);
   connect(section, &QCheckBox::toggled, this, [this](bool on) { options_.section = on; rebuild(); });
   row->addWidget(section);
+  // Where A-A cuts: Auto (through the row with the most holes) or a typed model Y.
+  cutAt_ = new QDoubleSpinBox(this);
+  cutAt_->setRange(-1e5, 1e5);
+  cutAt_->setDecimals(1);
+  cutAt_->setPrefix("at Y ");
+  cutAt_->setSuffix(" mm");
+  cutAt_->setToolTip("Where Section A-A cuts (model Y). Untick Auto to type it; Auto cuts through the row with the most holes");
+  cutAt_->setEnabled(false);
+  auto* cutAuto = new QCheckBox("Auto", this);
+  cutAuto->setChecked(true);
+  cutAuto->setEnabled(false);
+  connect(section, &QCheckBox::toggled, this, [this, cutAuto](bool on) { cutAuto->setEnabled(on); cutAt_->setEnabled(on && !cutAuto->isChecked()); });
+  connect(cutAuto, &QCheckBox::toggled, this, [this](bool on) {
+    options_.sectionAuto = on;
+    cutAt_->setEnabled(!on && options_.section);
+    if (!on) options_.sectionY = cutAt_->value();
+    rebuild();
+  });
+  connect(cutAt_, &QDoubleSpinBox::editingFinished, this, [this] {
+    if (options_.sectionAuto) return;
+    options_.sectionY = cutAt_->value();
+    rebuild();
+  });
+  row->addWidget(cutAuto);
+  row->addWidget(cutAt_);
   auto* detail = new QCheckBox("Detail view", this);
-  connect(detail, &QCheckBox::toggled, this, [this](bool on) { options_.detail = on; rebuild(); });
   row->addWidget(detail);
+  auto* spot = new QComboBox(this);
+  for (int i = 1; i <= 5; ++i) spot->addItem(QString("spot %1").arg(i));
+  spot->setToolTip("Which busy spot of the front view the detail circle shows (spot 1 is the busiest)");
+  spot->setEnabled(false);
+  auto* dscale = new QComboBox(this);
+  dscale->addItems({"2:1", "3:1", "4:1", "5:1"});
+  dscale->setToolTip("The detail view's scale, relative to the sheet");
+  dscale->setEnabled(false);
+  connect(detail, &QCheckBox::toggled, this, [this, spot, dscale](bool on) {
+    options_.detail = on;
+    spot->setEnabled(on);
+    dscale->setEnabled(on);
+    rebuild();
+  });
+  connect(spot, &QComboBox::currentIndexChanged, this, [this](int i) { options_.detailSpot = i; rebuild(); });
+  connect(dscale, &QComboBox::currentIndexChanged, this, [this](int i) { options_.detailScale = i + 2; rebuild(); });
+  row->addWidget(spot);
+  row->addWidget(dscale);
   row->addStretch();
   auto* pdf = new QPushButton("Export PDF…", this);
   auto* dxf = new QPushButton("Export DXF…", this);
@@ -434,22 +516,27 @@ void DrawingDialog::rebuild(std::function<void()> done) {
   const double density = cad::densityOf(material.toStdString());
   struct Out {
     cad::View2D v[6];
-    double sectionAt = 0;
+    double sectionAt = 0, lo = 0, hi = 0;
     double mass = 0;
     QString error;
   };
   QPointer<DrawingDialog> self(this);
-  const bool section = options_.section;
-  model_->onKernel<std::shared_ptr<Out>>([hidden, density, section](cad::Kernel& k, BuildPtr r) {
+  const bool section = options_.section, sectionAuto = options_.sectionAuto;
+  const double sectionY = options_.sectionY;
+  model_->onKernel<std::shared_ptr<Out>>([hidden, density, section, sectionAuto, sectionY](cad::Kernel& k, BuildPtr r) {
     auto o = std::make_shared<Out>();
     if (!r || !r->body) { o->error = "Build a solid first"; return o; }
     try {
       const cad::Vec3 dirs[4][2] = {{{0, -1, 0}, {1, 0, 0}}, {{0, 0, 1}, {1, 0, 0}}, {{1, 0, 0}, {0, 1, 0}}, {{1, -1, 1}, {1, 1, 0}}};
       for (int i = 0; i < 4; ++i) o->v[i] = k.project(r->body, dirs[i][0], dirs[i][1], hidden && i < 3);
-      if (section) {  // A-A: cut through the middle front to back, seen from the front
+      if (section) {  // A-A: a cut front to back at sectionAt, seen from the front
         const auto b = k.bounds(r->body);
-        o->sectionAt = (b[0].y + b[1].y) / 2;
-        o->v[4] = k.sectionView(r->body, (b[0] + b[1]) * 0.5, {0, -1, 0}, {1, 0, 0}, hidden);
+        o->lo = b[0].y;
+        o->hi = b[1].y;
+        o->sectionAt = sectionAuto ? autoSectionY(o->v[1], b[0].y, b[1].y) : std::clamp(sectionY, b[0].y + 1e-3, b[1].y - 1e-3);
+        cad::Vec3 at = (b[0] + b[1]) * 0.5;
+        at.y = o->sectionAt;
+        o->v[4] = k.sectionView(r->body, at, {0, -1, 0}, {1, 0, 0}, hidden);
       }
       if (density > 0) o->mass = k.volume(r->body) * density / 1000;
     } catch (const std::exception& e) {
@@ -462,6 +549,13 @@ void DrawingDialog::rebuild(std::function<void()> done) {
     DrawingOptions opt = self->options_;
     opt.hidden = self->hidden_;
     opt.sectionAt = o->sectionAt;
+    self->sectionLo_ = o->lo;
+    self->sectionHi_ = o->hi;
+    if (self->cutAt_ && opt.section) {
+      const QSignalBlocker block(self->cutAt_);
+      self->cutAt_->setRange(o->lo, o->hi);
+      self->cutAt_->setValue(o->sectionAt);
+    }
     self->view_->setSheet(makeSheet(o->v, self->title_, material, o->mass, opt));
     if (done) done();
   });

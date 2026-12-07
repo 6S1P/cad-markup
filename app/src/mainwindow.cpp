@@ -6,6 +6,8 @@
 #include <QActionGroup>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QFrame>
+#include <QSlider>
 #include <QLabel>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -45,6 +47,7 @@
 #include <QTableWidget>
 #include <QStyle>
 #include <QRegularExpression>
+#include <QTextDocumentFragment>
 #include <QScreen>
 #include <QSettings>
 #include <QSplitter>
@@ -265,10 +268,29 @@ void MainWindow::buildUi() {
   connect(viewer_, &Viewer::triadMoved, this, [this](const QString& part, int axis, double amount, bool rotate, bool finished) {
     if (finished) moveWithTriad(part, axis, amount, rotate);
   });
+  connect(viewer_, &Viewer::triadTypeRequested, this, [this](const QString& part, int axis, bool rotate) {
+    bool ok = false;
+    const QString a = QString("XYZ")[axis];
+    const double v = rotate ? QInputDialog::getDouble(this, "Move with Triad", "Turn about " + a + " (degrees):", 90, -360, 360, 2, &ok)
+                            : QInputDialog::getDouble(this, "Move with Triad", "Move along " + a + " (mm):", 10, -1e6, 1e6, 3, &ok);
+    if (ok) moveWithTriad(part, axis, v, rotate);
+  });
   connect(viewer_, &Viewer::pointPicked, this, [this](const P3& p) { addDraw3dPoint(p); });
+  connect(viewer_, &Viewer::pointTypeRequested, this, [this]() {  // "x, y, z", or "@dx, dy, dz" from the last point
+    bool ok = false;
+    const QString t = QInputDialog::getText(this, "3D sketch point", "Point x, y, z in mm (start with @ for a step from the last point):", QLineEdit::Normal, draw3d_.empty() ? "0, 0, 0" : "@10, 0, 0", &ok).trimmed();
+    if (!ok || t.isEmpty()) return;
+    const bool rel = t.startsWith('@');
+    const QStringList c = t.mid(rel ? 1 : 0).split(QRegularExpression("[,\s]+"), Qt::SkipEmptyParts);
+    if (c.size() != 3) { noteStatus("3D sketch: type three numbers, x, y, z"); return; }
+    P3 p{c[0].toDouble(), c[1].toDouble(), c[2].toDouble()};
+    if (rel && !draw3d_.empty()) for (int i = 0; i < 3; ++i) p[size_t(i)] += draw3d_.back()[size_t(i)];
+    addDraw3dPoint(p);
+  });
   connect(viewer_, &Viewer::depthEditRequested, this, [this]() {
     bool ok = false;
-    const double depth = QInputDialog::getDouble(this, "Depth", "Depth (mm):", viewer_->depthHandleDepth(), 0.01, 1e6, 3, &ok);
+    const QString label = viewer_->depthHandleLabel();
+    const double depth = QInputDialog::getDouble(this, label, label + " (mm):", viewer_->depthHandleDepth(), 0.01, 1e6, 3, &ok);
     if (ok) setEditDepth(depth);
   });
   connect(editPanel_, &EditFeaturePanel::faceSelectorRequested, this, [this](const QString& path) {
@@ -638,8 +660,33 @@ void MainWindow::runCommand(const QString& id) {
   if (id == "move-part") { toggleTriad(selectedPart()); return; }
   if (id == "motion") { runMotion(selectedPart(), true); return; }
   if (id == "display-states") { displayStatesMenu(); return; }
-  if (id == "thickness-analysis") { thicknessAnalysis(1.0); return; }
-  if (id == "undercut-analysis") { undercutAnalysis(); return; }
+  if (id == "thickness-analysis") {  // asks for the limit (the hook passes it instead)
+    if (!(viewer_->faceColorCount() && lastAnalysis_.value("kind", "") == "thickness")) {
+      bool ok = false;
+      const double t = QInputDialog::getDouble(this, "Thickness Analysis", "Flag walls thinner than (mm); twice that shows yellow:", thicknessMin_, 0.01, 1000, 2, &ok);
+      if (!ok) return;
+      thicknessMin_ = t;
+    }
+    thicknessAnalysis(thicknessMin_);
+    return;
+  }
+  if (id == "undercut-analysis") {  // pull along the selected flat face's normal, else ask
+    bool face = false;
+    for (const Pick& p : viewer_->picks()) face = face || (p.kind == "face" && p.index >= 0);
+    if (!face && !(viewer_->faceColorCount() && lastAnalysis_.value("kind", "") == "undercut")) {
+      bool ok = false;
+      const QStringList dirs = {"+Z (up)", "-Z (down)", "+X", "-X", "+Y", "-Y"};
+      const QString d = QInputDialog::getItem(this, "Undercut Analysis", "Pull the part out of the mold along (or select a flat face first):", dirs, 0, false, &ok);
+      if (!ok) return;
+      const int i = int(dirs.indexOf(d)), ax = i / 2 == 0 ? 2 : i / 2 == 1 ? 0 : 1;
+      cad::Vec3 pull{0, 0, 0};
+      (ax == 0 ? pull.x : ax == 1 ? pull.y : pull.z) = i % 2 ? -1 : 1;
+      undercutAnalysis(pull);
+      return;
+    }
+    undercutAnalysis();
+    return;
+  }
   if (id.startsWith("texture-")) { setTexture(selectedPart(), id.mid(8) == "none" ? QString() : id.mid(8)); return; }
   if (id == "sketch3d-draw") { toggleDraw3d(); return; }
   if (id == "interference") { checkInterference(true); return; }
@@ -797,6 +844,13 @@ void MainWindow::insertFeature(const QString& command) {
     f["thickness"] = 2;
   } else if (type == "flat_pattern") {
     f["k_factor"] = 0.44;
+    bool sheet = false;  // only a sheet metal part unfolds: say so instead of adding a broken feature
+    for (const auto& g : model_->doc().value("features", json::array()))
+      sheet = sheet || (g.value("type", "") == "base_flange" && (f.value("part", "").empty() || g.value("part", "") == f.value("part", "")));
+    if (!sheet) {
+      noteStatus("Flat Pattern unfolds sheet metal: make the part with Base Flange (and Edge Flange) first");
+      return;
+    }
   } else if (type == "trim") {
     f["plane"] = "XY";
     f["offset"] = 0;
@@ -1631,6 +1685,7 @@ void MainWindow::thicknessAnalysis(double minT) {
   if (viewer_->faceColorCount() && lastAnalysis_.value("kind", "") == "thickness") {
     viewer_->setFaceColors({});
     lastAnalysis_ = json();
+    showLegend({});
     noteStatus("Thickness analysis off");
     return;
   }
@@ -1649,16 +1704,20 @@ void MainWindow::thicknessAnalysis(double minT) {
       else { colors[int(i)] = QColor(80, 180, 105); ++ok; }
     }
     viewer_->setFaceColors(colors);
+    showLegend({{QColor(225, 70, 60), QString("under %1 mm (%2 faces)").arg(minT).arg(thin)},
+                {QColor(245, 205, 60), QString("%1 to %2 mm (%3)").arg(minT).arg(2 * minT).arg(close)},
+                {QColor(80, 180, 105), QString("%1 mm or more (%2)").arg(2 * minT).arg(ok)}});
     lastAnalysis_ = {{"kind", "thickness"}, {"thin", thin}, {"near", close}, {"ok", ok}, {"min", least < 1e300 ? least : 0}};
     noteStatus(QString("Thickness analysis: %1 faces under %2 mm (red), %3 under %4 mm (yellow), %5 thicker; thinnest %6 mm. Click again to turn off")
                    .arg(thin).arg(minT).arg(close).arg(2 * minT).arg(ok).arg(least < 1e300 ? least : 0, 0, 'f', 2));
   });
 }
 
-void MainWindow::undercutAnalysis() {
+void MainWindow::undercutAnalysis(cad::Vec3 given) {
   if (viewer_->faceColorCount() && lastAnalysis_.value("kind", "") == "undercut") {
     viewer_->setFaceColors({});
     lastAnalysis_ = json();
+    showLegend({});
     noteStatus("Undercut analysis off");
     return;
   }
@@ -1666,11 +1725,12 @@ void MainWindow::undercutAnalysis() {
   int face = -1;
   for (const Pick& p : viewer_->picks())
     if (p.kind == "face" && p.index >= 0) { face = p.index; break; }
-  model_->onKernel<std::pair<cad::Vec3, std::vector<int>>>([face](cad::Kernel& k, BuildPtr r) {
+  model_->onKernel<std::pair<cad::Vec3, std::vector<int>>>([face, given](cad::Kernel& k, BuildPtr r) {
     cad::Vec3 pull{0, 0, 1};
     if (!r || !r->body) return std::make_pair(pull, std::vector<int>());
     const auto& all = k.faces(r->body);
-    if (face >= 0 && face < int(all.size()) && all[size_t(face)].kind == cad::SurfaceKind::Plane) pull = all[size_t(face)].normal;
+    if (dot(given, given) > 0) pull = given;
+    else if (face >= 0 && face < int(all.size()) && all[size_t(face)].kind == cad::SurfaceKind::Plane) pull = all[size_t(face)].normal;
     return std::make_pair(pull, k.undercutFaces(r->body, pull));
   }).then(this, [this](const std::pair<cad::Vec3, std::vector<int>>& got) {
     QHash<int, QColor> colors;
@@ -1678,10 +1738,29 @@ void MainWindow::undercutAnalysis() {
     for (size_t i = 0; i < got.second.size(); ++i)
       if (got.second[i]) { colors[int(i)] = QColor(225, 70, 60); ++trapped; }
     viewer_->setFaceColors(colors);
+    showLegend({{QColor(225, 70, 60), QString("trapped: %1 faces").arg(trapped)},
+                {QColor(160, 160, 165), QString("pulls out along (%1, %2, %3)").arg(got.first.x).arg(got.first.y).arg(got.first.z)}});
     lastAnalysis_ = {{"kind", "undercut"}, {"trapped", trapped}, {"pull", {got.first.x, got.first.y, got.first.z}}};
     noteStatus(QString("Undercut analysis (pull %1, %2, %3): %4 faces trapped (red)%5")
                    .arg(got.first.x).arg(got.first.y).arg(got.first.z).arg(trapped).arg(trapped ? "" : ": none, the part pulls out cleanly"));
   });
+}
+
+void MainWindow::showLegend(const QList<QPair<QColor, QString>>& rows) {
+  if (!legend_) {
+    legend_ = new QLabel(viewer_);
+    legend_->setAttribute(Qt::WA_TransparentForMouseEvents);
+    legend_->setStyleSheet("background: rgba(255,255,255,220); border: 1px solid #ccc; border-radius: 4px; padding: 6px; color: #222;");
+  }
+  if (rows.isEmpty()) { legend_->hide(); return; }
+  QString html;
+  for (const auto& r : rows)
+    html += QString("<div><span style='color:%1; font-size:14px'>&#9632;</span> %2</div>").arg(r.first.name(), r.second.toHtmlEscaped());
+  legend_->setText(html);
+  legend_->adjustSize();
+  legend_->move(12, 12);
+  legend_->show();
+  legend_->raise();
 }
 
 void MainWindow::setTexture(const QString& part, const QString& name) {
@@ -1773,7 +1852,7 @@ void MainWindow::toggleTriad(const QString& part) {
   const BuildPtr b = model_->last();
   if (b && b->parts.empty() && b->body) {  // a single-part model: the triad moves the whole body (Move Body)
     const cad::Vec3 c = (b->bbox[0] + b->bbox[1]) * 0.5, span = b->bbox[1] - b->bbox[0];
-    viewer_->setTriad("#body", {c.x, c.y, c.z}, std::max(5.0, 0.6 * std::max({span.x, span.y, span.z})));
+    viewer_->setTriad("#body", {c.x, c.y, c.z}, std::max(5.0, 0.4 * std::max({span.x, span.y, span.z})));
     noteStatus("Drag an arrow tip to move the body along it; Ctrl + drag to turn it (a Move Body feature). Click Move with Triad again to finish");
     return;
   }
@@ -1783,7 +1862,7 @@ void MainWindow::toggleTriad(const QString& part) {
       if (q.id == part.toStdString() && q.shape) pr = &q;
   if (!pr) { noteStatus("Move with Triad: select a part of an assembly first (click one of its faces)"); return; }
   const cad::Vec3 c = (pr->bounds[0] + pr->bounds[1]) * 0.5, span = pr->bounds[1] - pr->bounds[0];
-  viewer_->setTriad(part, {c.x, c.y, c.z}, std::max(5.0, 0.6 * std::max({span.x, span.y, span.z})));
+  viewer_->setTriad(part, {c.x, c.y, c.z}, std::max(5.0, 0.4 * std::max({span.x, span.y, span.z})));
   noteStatus("Drag an arrow tip to move " + part + " along it; Ctrl + drag to turn it. Click Move with Triad again to finish");
 }
 
@@ -1856,7 +1935,7 @@ void MainWindow::moveWithTriad(const QString& part, int axis, double amount, boo
       cad::Vec3 c = center;
       (axis == 0 ? c.x : axis == 1 ? c.y : c.z) += amount;
       const cad::Vec3 span = b->bbox[1] - b->bbox[0];
-      viewer_->setTriad("#body", {c.x, c.y, c.z}, std::max(5.0, 0.6 * std::max({span.x, span.y, span.z})));
+      viewer_->setTriad("#body", {c.x, c.y, c.z}, std::max(5.0, 0.4 * std::max({span.x, span.y, span.z})));
     }
     noteStatus(QString(rotate ? "Turned the body %1° about %2" : "Moved the body %1 mm along %2").arg(amount).arg(QString("XYZ")[axis]));
     return;
@@ -1922,7 +2001,7 @@ void MainWindow::moveWithTriad(const QString& part, int axis, double amount, boo
     (axis == 0 ? c.x : axis == 1 ? c.y : c.z) += amount;
     for (const auto& q : b->parts)
       if (q.id == part.toStdString()) span = q.bounds[1] - q.bounds[0];
-    viewer_->setTriad(part, {c.x, c.y, c.z}, std::max(5.0, 0.6 * std::max({span.x, span.y, span.z})));
+    viewer_->setTriad(part, {c.x, c.y, c.z}, std::max(5.0, 0.4 * std::max({span.x, span.y, span.z})));
   }
   noteStatus(QString(rotate ? "Turned %1 %2° about %3" : "Moved %1 %2 mm along %3").arg(part).arg(amount).arg(QString("XYZ")[axis]) +
              (model_->doc().value("parts", json::array()).dump().find("\"mates\"") != std::string::npos ? " (its mates still hold it where they say)" : ""));
@@ -1937,7 +2016,8 @@ void MainWindow::runMotion(const QString& part, bool animate) {
   if (motionTimer_) { motionTimer_->stop(); motionTimer_->deleteLater(); motionTimer_ = nullptr; viewer_->clearPartMotion(); }
   lastMotion_ = json();
   const std::string id = part.toStdString();
-  model_->onKernel<json>([id](cad::Kernel& k, BuildPtr r) -> json {
+  const int forced = motionAxis_;
+  model_->onKernel<json>([id, forced](cad::Kernel& k, BuildPtr r) -> json {
     const cad::PartResult* me = nullptr;
     for (const auto& q : r->parts)
       if (q.id == id && q.shape) me = &q;
@@ -1951,6 +2031,10 @@ void MainWindow::runMotion(const QString& part, bool animate) {
         center = faces[size_t(i)].center;
         axis = cad::normalized(faces[size_t(i)].axis);
       }
+    if (forced >= 0) {  // the axis the user picked, through the part's middle
+      center = (me->bounds[0] + me->bounds[1]) * 0.5;
+      axis = {double(forced == 0), double(forced == 1), double(forced == 2)};
+    }
     // Touching parts at the start (mated) do not count: only a new overlap is a collision.
     std::vector<std::pair<std::string, double>> others;
     for (const auto& q : r->parts)
@@ -1976,8 +2060,10 @@ void MainWindow::runMotion(const QString& part, bool animate) {
     const json& c = got["center"];
     const json& a = got["axis"];
     const gp_Ax1 ax(gp_Pnt(c[0].get<double>(), c[1].get<double>(), c[2].get<double>()), gp_Dir(a[0].get<double>(), a[1].get<double>(), a[2].get<double>()));
-    noteStatus(got["collision"].is_null() ? QString("Motion Study: %1 turns all the way round freely").arg(part)
-                                          : QString("Motion Study: %1 hits %2 at %3°").arg(part, QString::fromStdString(got["collision"]["part"].get<std::string>())).arg(got["collision"]["angle"].get<int>()));
+    const QString result = got["collision"].is_null() ? QString("%1 turns all the way round freely").arg(part)
+                                                      : QString("%1 hits %2 at %3°").arg(part, QString::fromStdString(got["collision"]["part"].get<std::string>())).arg(got["collision"]["angle"].get<int>());
+    noteStatus("Motion Study: " + result);
+    if (animate) showMotionBar(part, ax, frames * 10, result);
     if (!animate || frames == 0) return;
     // Play it: 2 degrees a frame up to the last free step, then back to rest.
     motionTimer_ = new QTimer(this);
@@ -1996,6 +2082,54 @@ void MainWindow::runMotion(const QString& part, bool animate) {
     });
     motionTimer_->start(30);
   });
+}
+
+void MainWindow::showMotionBar(const QString& part, const gp_Ax1& ax, int maxDeg, const QString& result) {
+  if (motionBar_) motionBar_->deleteLater();
+  motionBar_ = new QFrame(viewer_);
+  motionBar_->setObjectName("motionBar");
+  motionBar_->setStyleSheet("#motionBar { background: rgba(255,255,255,235); border: 1px solid #ccc; border-radius: 6px; } QLabel { color: #222; }");
+  auto* lay = new QHBoxLayout(motionBar_);
+  lay->setContentsMargins(10, 6, 10, 6);
+  auto* label = new QLabel("Motion: " + result, motionBar_);
+  auto* axis = new QComboBox(motionBar_);
+  axis->addItems({"Axis: auto", "Axis: X", "Axis: Y", "Axis: Z"});
+  axis->setCurrentIndex(motionAxis_ + 1);
+  auto* slider = new QSlider(Qt::Horizontal, motionBar_);
+  slider->setRange(0, std::max(0, maxDeg));
+  slider->setMinimumWidth(180);
+  auto* deg = new QLabel("0°", motionBar_);
+  deg->setMinimumWidth(36);
+  auto* play = new QPushButton("Play", motionBar_);
+  auto* close = new QPushButton("Close", motionBar_);
+  lay->addWidget(label);
+  lay->addWidget(axis);
+  lay->addWidget(slider, 1);
+  lay->addWidget(deg);
+  lay->addWidget(play);
+  lay->addWidget(close);
+  connect(slider, &QSlider::valueChanged, this, [this, part, ax, deg](int v) {
+    if (motionTimer_) { motionTimer_->stop(); motionTimer_->deleteLater(); motionTimer_ = nullptr; }
+    deg->setText(QString("%1°").arg(v));
+    gp_Trsf t;
+    t.SetRotation(ax, v * M_PI / 180);
+    viewer_->setPartMotion(part, t);
+  });
+  connect(play, &QPushButton::clicked, this, [this, part] { runMotion(part, true); });
+  connect(axis, &QComboBox::currentIndexChanged, this, [this, part](int i) {
+    motionAxis_ = i - 1;
+    runMotion(part, true);
+  });
+  connect(close, &QPushButton::clicked, this, [this] {
+    if (motionTimer_) { motionTimer_->stop(); motionTimer_->deleteLater(); motionTimer_ = nullptr; }
+    viewer_->clearPartMotion();
+    motionBar_->deleteLater();
+    motionBar_ = nullptr;
+  });
+  motionBar_->adjustSize();
+  motionBar_->move(std::max(8, (viewer_->width() - motionBar_->width()) / 2), viewer_->height() - motionBar_->height() - 40);
+  motionBar_->show();
+  motionBar_->raise();
 }
 
 void MainWindow::saveDisplayState(const QString& name) {
@@ -2922,6 +3056,35 @@ void MainWindow::onRebuilt(BuildPtr r) {
   applyTextures();
   const bool pickingPreBody = !editId_.isEmpty() && editPrePick_ && !editPanel_->pickKind().isEmpty();
   if (!pickingPreBody) viewer_->showResult(r);
+  if (legend_ && legend_->isVisible() && !viewer_->faceColorCount()) { legend_->hide(); lastAnalysis_ = json(); }  // the model changed
+  {  // 3D sketches: their points as dark lines
+    std::vector<std::vector<P3>> lines;
+    for (const auto& f : model_->doc().value("features", json::array())) {
+      if (f.value("type", "") != "sketch3d" || f.value("suppressed", false) || !f.contains("points") || !f["points"].is_array()) continue;
+      const auto& params = r->paramsOf(f.value("id", ""));
+      std::vector<P3> pts;
+      try {
+        for (const auto& q : f["points"])
+          if (q.is_array() && q.size() == 3) pts.push_back({cad::evalValue(q[0], params, "point"), cad::evalValue(q[1], params, "point"), cad::evalValue(q[2], params, "point")});
+      } catch (const std::exception&) {
+        pts.clear();
+      }
+      if (pts.size() > 1) lines.push_back(pts);
+    }
+    viewer_->setSketch3dLines(lines);
+  }
+  if (!instantKeep_.isEmpty() && editId_.isEmpty()) {  // the Instant3D arrow stays for the next drag
+    int face = -1;
+    const std::string want = instantKeep_.toStdString();
+    if (instantFace_ >= 0 && size_t(instantFace_) < r->faceOwner.size() && r->faceOwner[size_t(instantFace_)] == want) face = instantFace_;
+    for (size_t i = 0; face < 0 && i < r->faceOwner.size(); ++i)
+      if (r->faceOwner[i] == want) face = int(i);
+    instantKeep_.clear();
+    if (face >= 0) {
+      viewer_->setPicks({Pick{"face", face, QString::fromStdString(want)}});
+      updateDepthHandle();
+    }
+  }
   else qInfo().noquote() << QString("[perf] onRebuilt version=%1 full display deferred during pre-feature picking").arg(r->version);
   viewer_->setPreviewOverlay(pickingPreBody ? r : nullptr, editId_);  // the result, before OK
   syncMeshes();
@@ -3190,6 +3353,7 @@ void MainWindow::updateDepthHandle() {
     const double s = secFlip_ && secFlip_->isChecked() ? -1 : 1;  // the reported normal is flipped too
     const double off = secOffset_->value();
     const P3 dir{sp[3] * s, sp[4] * s, sp[5] * s};
+    viewer_->setDepthHandleLabel("Offset");
     viewer_->setDepthHandle(true, {sp[0] - dir[0] * off, sp[1] - dir[1] * off, sp[2] - dir[2] * off}, dir, off);
     return;
   }
@@ -3208,6 +3372,7 @@ void MainWindow::updateDepthHandle() {
     for (const auto& g : model_->doc().value("features", json::array()))
       if (g.value("id", "") == target.toStdString()) f = g;
   handleKey_ = "depth";
+  viewer_->setDepthHandleLabel("Depth");
   // Instant3D on a fillet, chamfer or shell face: an arrow out of the picked face, as long as the
   // radius / distance / thickness; dragging it sets that.
   static const QMap<QString, QString> sizeKeys = {{"fillet", "r"}, {"chamfer", "d"}, {"shell", "thickness"}};
@@ -3223,21 +3388,13 @@ void MainWindow::updateDepthHandle() {
       if (p.kind == "face" && p.index >= 0) face = p.index;
     if (value > 0 && face >= 0) {
       const auto at = model_->onKernel<std::pair<cad::Vec3, cad::Vec3>>([face](cad::Kernel& k, BuildPtr b) {
-        const auto& all = k.faces(b->body);
-        if (face >= int(all.size())) return std::make_pair(cad::Vec3{}, cad::Vec3{});
-        const cad::FaceInfo& i = all[size_t(face)];
-        cad::Vec3 n = i.normal;
-        if (i.kind == cad::SurfaceKind::Cylinder || i.kind == cad::SurfaceKind::Torus || i.kind == cad::SurfaceKind::Sphere || dot(n, n) < 1e-12) {
-          const cad::Vec3 mid = (i.bounds[0] + i.bounds[1]) * 0.5;  // roughly out of the round face
-          cad::Vec3 v2 = mid - i.center;
-          if (i.kind == cad::SurfaceKind::Cylinder) v2 = v2 - cad::normalized(i.axis) * cad::dot(v2, cad::normalized(i.axis));
-          n = dot(v2, v2) > 1e-12 ? cad::normalized(v2) : cad::Vec3{0, 0, 1};
-          return std::make_pair(i.center + n * i.radius + (mid - i.center - n * dot(mid - i.center, n)), n);
-        }
-        return std::make_pair(i.centroid, n);
+        cad::Vec3 p{}, n{};  // out of the face at a point on it, along the surface normal there
+        if (!k.facePointNormal(b->body, face, p, n)) return std::make_pair(cad::Vec3{}, cad::Vec3{});
+        return std::make_pair(p, n);
       }).result();
       if (dot(at.second, at.second) > 0) {
         handleKey_ = key;
+        viewer_->setDepthHandleLabel(key == "r" ? "Radius" : key == "d" ? "Distance" : "Thickness");
         viewer_->setDepthHandle(true, {at.first.x, at.first.y, at.first.z}, {at.second.x, at.second.y, at.second.z}, value);
         return;
       }
@@ -3292,6 +3449,11 @@ void MainWindow::setEditDepth(double depth) {
   if (!f.is_object()) return;
   const BuildPtr r = model_->last();
   const QString label = (editId_.isEmpty() ? "Instant3D: " : "Edit ") + ownerLabel(id);
+  if (editId_.isEmpty()) {
+    instantKeep_ = id;
+    for (const Pick& p : viewer_->picks())
+      if (p.kind == "face") instantFace_ = p.index;
+  }
   const std::string key = (editId_.isEmpty() ? handleKey_ : QString("depth")).toStdString();
   if (f.contains(key) && f[key].is_string() && r && r->paramsOf(id.toStdString()).count(f[key].get<std::string>()))
     edit({{{"op", "param"}, {"name", f[key].get<std::string>()}, {"value", depth}}}, label, editGroup_);
@@ -4033,6 +4195,11 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
           toggleTriad(t.value(0));
           if (t.size() >= 3) moveWithTriad(t.value(0), t.value(1).toInt(), t.value(2).toDouble(), t.value(3) == "rotate");
         }
+        else if (item.startsWith("triaddrag=")) {  // triaddrag=part:axis:frac: the mouse drags that arrow's tip outward
+          const QStringList t = item.mid(10).split(':');
+          if (viewer_->triadPart().isEmpty()) toggleTriad(t.value(0));
+          viewer_->simulateTriadDrag(t.value(1).toInt(), t.value(2).toDouble(), t.value(3) == "rotate");
+        }
         else if (item.startsWith("motion=")) {
           runMotion(item.mid(7), false);
           QElapsedTimer w;
@@ -4076,16 +4243,19 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
               hid += it.kind == SheetItem::Hidden;
               if (!it.text.isEmpty()) texts.push_back(it.text.toStdString());
             }
-            lastDrawing_ = {{"error", err.toStdString()}, {"scale", d->sheet().scale}, {"visible", vis}, {"hidden", hid}, {"bytes", QFileInfo(path).size()}, {"texts", texts}};
+            lastDrawing_ = {{"error", err.toStdString()}, {"scale", d->sheet().scale}, {"visible", vis}, {"hidden", hid}, {"bytes", QFileInfo(path).size()}, {"texts", texts}, {"sectionAt", d->sheet().sectionAt}};
             d->deleteLater();
           });
           QElapsedTimer w;
           w.start();
           while (lastDrawing_.is_null() && w.elapsed() < 60000) QApplication::processEvents(QEventLoop::AllEvents, 20);
         }
-        else if (item.startsWith("thickness=") || item == "undercut") {
+        else if (item.startsWith("thickness=") || item.startsWith("undercut")) {  // undercut[=x,y,z]
           lastAnalysis_ = json();
-          if (item == "undercut") undercutAnalysis();
+          if (item.startsWith("undercut=")) {
+            const QStringList c = item.mid(9).split(',');
+            undercutAnalysis({c.value(0).toDouble(), c.value(1).toDouble(), c.value(2).toDouble()});
+          } else if (item == "undercut") undercutAnalysis();
           else thicknessAnalysis(item.mid(10).toDouble());
           QElapsedTimer w;
           w.start();
@@ -4112,6 +4282,11 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
         else if (item.startsWith("drawingviews=")) {  // drawingviews=section,detail: the next drawing= has them
           drawingOptions_.section = item.contains("section");
           drawingOptions_.detail = item.contains("detail");
+          for (const QString& o : item.mid(13).split(',')) {  // spot=N (1-based), scale=N, cuty=Y
+            if (o.startsWith("spot=")) drawingOptions_.detailSpot = o.mid(5).toInt() - 1;
+            if (o.startsWith("scale=")) drawingOptions_.detailScale = o.mid(6).toDouble();
+            if (o.startsWith("cuty=")) { drawingOptions_.sectionAuto = false; drawingOptions_.sectionY = o.mid(5).toDouble(); }
+          }
         }
         else if (item.startsWith("shortcut=")) setCustomShortcut(item.mid(9).section(':', 0, 0), QKeySequence(item.mid(9).section(':', 1)));
         else if (item.startsWith("key=")) {  // key=Ctrl+Alt+M: press it in the window
@@ -4336,6 +4511,8 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       report["faceColors"] = viewer_->faceColorCount();
       report["texturedParts"] = viewer_->texturedParts();
       report["handleKey"] = handleKey_.toStdString();
+      report["sketch3dLines"] = viewer_->sketch3dLineCount();
+      report["legend"] = legend_ && legend_->isVisible() ? QTextDocumentFragment::fromHtml(legend_->text()).toPlainText().toStdString() : std::string();
       report["depthHandleValue"] = viewer_->depthHandleShown() ? viewer_->depthHandleDepth() : 0.0;
       report["motion"] = lastMotion_;
       report["displayState"] = displayState_.toStdString();

@@ -797,6 +797,10 @@ int main(int argc, char** argv) {
       for (const QJsonValue& t : more["drawing"].toObject()["texts"].toArray()) texts << t.toString();
       check(texts.contains("SECTION A-A") && !texts.filter("DETAIL B").isEmpty() && !texts.filter("Ø").isEmpty(),
             "Drawing: section A-A, detail B and hole diameters (" + texts.join(" | ") + ")");
+      check(std::abs(more["drawing"].toObject()["sectionAt"].toDouble() + 8) < 0.5,  // the base holes' row (y = -8), not the plate's middle
+            "Drawing: Section A-A cuts through the row of holes by itself");
+      const QJsonObject typedCut = commandRun("drawing-cut", bracket, "drawingviews=section,cuty=-10;drawing=" + out + "/test-drawing-cut.png");
+      check(std::abs(typedCut["drawing"].toObject()["sectionAt"].toDouble() + 10) < 1e-6, "Drawing: a typed cut position moves Section A-A");
       check(dwg["customKeys"].toObject()["draft-analysis"].toString() == "Ctrl+Alt+D" && dwg["draftAnalysis"].toArray().size() == 3,
             "a custom keyboard shortcut runs its command");
       check(dwg["progress"].toArray()[1].toInt() == 8, "rebuild progress counts the features");
@@ -814,6 +818,10 @@ int main(int argc, char** argv) {
                 thick["analysis"].toObject()["min"].toDouble() > 0 && thick["analysis"].toObject()["min"].toDouble() <= 5 + 1e-6,
             "Thickness Analysis colors the faces; the bracket's thinnest wall is at most its 5 mm plate");
       const QString uc = QDir(examples.filePath("../../app/tests")).absoluteFilePath("undercut.cad.json");
+      check(thick["legend"].toString().contains("under 1 mm"), "Thickness Analysis shows a color legend");
+      const QJsonObject sideways = commandRun("undercut-x", bracket, "undercut=1,0,0");
+      check(sideways["analysis"].toObject()["pull"].toArray()[0].toDouble() == 1 && sideways["analysis"].toObject()["trapped"].toInt() > 0,
+            "Undercut Analysis along a chosen direction (+X): the base holes are trapped");
       const QJsonObject under = commandRun("undercut", uc, "undercut");
       check(under["analysis"].toObject()["trapped"].toInt() == 2 && under["faceColors"].toInt() == 2,
             "Undercut Analysis: the two plates' inner faces are trapped along Z");
@@ -826,11 +834,22 @@ int main(int argc, char** argv) {
       const QJsonObject drawn = commandRun("draw3d", bracket, "draw3d;draw3d=0,0,40/20,0,40/20,20,40;draw3d");
       check(drawn["statuses"].toObject()["sketch3d1"].toString() == "ok" && hasFeature(drawn, "3DSketch1"),
             "3D Sketch drawn by hand: three clicks make a 3D sketch");
+      check(drawn["sketch3dLines"].toInt() == 2, "3D Sketch: the finished sketch stays drawn in the view (2 lines)");
+      const QJsonObject flat = commandRun("flat-not-sheet", bracket, "flat-pattern");
+      check(flat["docFeatures"].toArray().size() == 8, "Flat Pattern on a part that is not sheet metal adds nothing (it says why)");
+      const QString lid = examples.filePath("box_and_lid.cad.json");
+      const QJsonObject liftY = commandRun("triad-drag", lid, "partclick=lid;triaddrag=lid:1:0.5;wait=1500");
+      const QJsonArray at = liftY["docParts"].toArray()[1].toObject()["at"].toArray();
+      check(at.size() == 3 && at[1].toDouble() > 1, "Move with Triad: dragging the Y arrow outward moves the part +Y");
       const QJsonObject inst = commandRun("instant3d-fillet", bracket, "pickfeature=bend");
       check(inst["handleKey"].toString() == "r" && std::abs(inst["depthHandleValue"].toDouble() - 2) < 1e-9,
             "Instant3D: a picked fillet face shows a radius arrow (r 2)");
       const QJsonObject bigger = commandRun("instant3d-fillet-drag", bracket, "pickfeature=corners;depthdrag=3;wait=1500");
       check(std::abs(bigger["volume"].toDouble() - vol) > 1, "Instant3D: dragging the fillet's arrow changes its radius (corner r 5 to 3)");
+      check(bigger["handleKey"].toString() == "r" && std::abs(bigger["depthHandleValue"].toDouble() - 3) < 1e-6,
+            "Instant3D: the radius arrow stays after the drag, ready for the next one");
+      const QJsonObject afterMove = commandRun("instant3d-after-move", bracket, "triad=#body:0:10;wait=1500;triad=#body;pickfeature=corners;wait=500");
+      check(afterMove["handleKey"].toString() == "r", "Instant3D: a fillet's arrow still shows after a Move Body");
       const QJsonObject trimmed = commandRun("trim", bracket, "trim;set=offset:3;accept");
       check(trimmed["statuses"].toObject()["trim1"].toString() == "ok" && std::abs(trimmed["volume"].toDouble() - 7113.33) < 1,
             "Surface Trim cuts the bracket at z = 3 (only the base plate stays)");

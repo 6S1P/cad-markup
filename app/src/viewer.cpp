@@ -19,6 +19,8 @@
 #include <BRepLib_ToolTriangulatedShape.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRep_Tool.hxx>
+#include <BRepAdaptor_Curve.hxx>
+#include <TopExp_Explorer.hxx>
 #include <Bnd_Box.hxx>
 #include <Poly_Triangulation.hxx>
 #include <TColStd_HArray1OfInteger.hxx>
@@ -296,6 +298,13 @@ void Viewer::clickSelect(const QPointF& at, Qt::KeyboardModifiers mods) {
 }
 
 void Viewer::mouseDoubleClickEvent(QMouseEvent* e) {
+  if (e->button() == Qt::LeftButton && triadAxisAt(e->position()) >= 0) {  // type an exact move / turn
+    triadAxis_ = -1;
+    clearPartMotion(false);
+    drawTriad();
+    emit triadTypeRequested(triadPart_, triadAxisAt(e->position()), e->modifiers() & Qt::ControlModifier);
+    return;
+  }
   if (e->button() == Qt::LeftButton && nearDepthHandle(e->position())) {
     handleDrag_ = false;
     emit depthEditRequested();
@@ -345,6 +354,7 @@ void Viewer::mouseReleaseEvent(QMouseEvent* e) {
   if (e->button() == Qt::LeftButton && handleDrag_) {
     handleDrag_ = false;
     unsetCursor();
+    emit hintChanged(hint());
     emit depthDragged(handleDepth_, true);
     return;
   }
@@ -378,6 +388,7 @@ void Viewer::mouseReleaseEvent(QMouseEvent* e) {
   if (ReleaseMouseButton(pos(e->position()), buttons(e->button()), flags(e->modifiers()), false)) update();
   if (e->button() == Qt::RightButton && rightDown_) {
     rightDown_ = false;
+    if (pointMode_ && QLineF(rightFrom_, e->position()).length() < 5) { emit pointTypeRequested(); return; }
     if (!sketchMode_ && QLineF(rightFrom_, e->position()).length() < 5) emit partMenuRequested(partAt(e->position()), e->globalPosition().toPoint());
   }
 }
@@ -392,7 +403,7 @@ void Viewer::mouseMoveEvent(QMouseEvent* e) {
     const double depth = std::round(depthAtScreen(e->position()) * 100) / 100;
     handleDepth_ = depth;  // the arrow follows the mouse; the model rebuilds on release
     drawDepthHandle();
-    emit hintChanged(QString("Depth %1 mm: release to apply").arg(depth));
+    emit hintChanged(QString("%1 %2 mm: release to apply").arg(handleLabel_).arg(depth));
     return;
   }
   if (!(e->buttons() & Qt::LeftButton) && handleOn_) setCursor(nearDepthHandle(e->position()) ? Qt::SizeAllCursor : Qt::ArrowCursor);
@@ -1022,9 +1033,9 @@ Handle(Image_PixMap) texturePixmap(const QString& name) {
         const double ring = 0.5 + 0.5 * std::sin(d * 0.6 + 3 * std::sin(x * 2 * M_PI / n));
         put(x, y, 0.55 + 0.2 * ring, 0.36 + 0.13 * ring, 0.18 + 0.06 * ring);
       } else if (name == "carbon") {  // a 2 x 2 twill weave
-        const int cx = (x / 16) % 2, cy = (y / 16) % 2, along = cx == cy;
-        const double t = along ? 0.5 + 0.5 * std::sin((x % 16) * M_PI / 16) : 0.5 + 0.5 * std::sin((y % 16) * M_PI / 16);
-        const double v = 0.08 + 0.18 * t;
+        const int cx = (x / 32) % 2, cy = (y / 32) % 2, along = cx == cy;  // coarse enough to read, light
+        const double t = along ? 0.5 + 0.5 * std::sin((x % 32) * M_PI / 32) : 0.5 + 0.5 * std::sin((y % 32) * M_PI / 32);
+        const double v = 0.26 + 0.30 * t;  // enough to see edges and holes
         put(x, y, v, v, v * 1.1);
       } else if (name == "checker") {
         const double v = ((x / 32) + (y / 32)) % 2 ? 0.92 : 0.35;
@@ -1070,12 +1081,48 @@ void Viewer::setPointPickMode(bool on) {
   hasLastPoint_ = false;
   setCursor(on ? Qt::CrossCursor : Qt::ArrowCursor);
   if (!on) setPolylinePreview({});
+  emit hintChanged(hint());
+}
+
+void Viewer::setSketch3dLines(const std::vector<std::vector<P3>>& lines) {
+  if (ctx_.IsNull()) return;
+  for (const auto& o : sketch3dObjs_) ctx_->Remove(o, false);
+  sketch3dObjs_.clear();
+  for (const auto& pts : lines)
+    for (size_t i = 0; i + 1 < pts.size(); ++i) {
+      const gp_Pnt a(pts[i][0], pts[i][1], pts[i][2]), b(pts[i + 1][0], pts[i + 1][1], pts[i + 1][2]);
+      if (a.Distance(b) < 1e-9) continue;
+      Handle(AIS_Shape) s = new AIS_Shape(BRepBuilderAPI_MakeEdge(a, b).Edge());
+      s->SetColor(Quantity_Color(0.1, 0.3, 0.75, Quantity_TOC_sRGB));
+      s->SetWidth(2.5);
+      ctx_->Display(s, AIS_WireFrame, -1, false);
+      ctx_->Deactivate(s);
+      sketch3dObjs_.push_back(s);
+    }
+  if (!view_.IsNull()) view_->Invalidate();
+  update();
 }
 
 bool Viewer::pointAtScreen(const QPointF& p, P3& out) {
   Hit h;
   gp_Pnt q;
-  if (surfaceAt(p, h)) q = h.point;
+  // Snap: a corner or an edge's middle within 10 px of the click wins over the surface point.
+  double best = 10;
+  bool snapped = false;
+  if (result_ && result_->body) {
+    const TopoDS_Shape& body = cad::occtShape(result_->body);
+    auto consider = [&](const gp_Pnt& c) {
+      const double d = QLineF(toScreen({c.X(), c.Y(), c.Z()}), p).length();
+      if (d < best) { best = d; q = c; snapped = true; }
+    };
+    for (TopExp_Explorer e(body, TopAbs_VERTEX); e.More(); e.Next()) consider(BRep_Tool::Pnt(TopoDS::Vertex(e.Current())));
+    for (TopExp_Explorer e(body, TopAbs_EDGE); e.More(); e.Next()) {
+      BRepAdaptor_Curve c(TopoDS::Edge(e.Current()));
+      consider(c.Value((c.FirstParameter() + c.LastParameter()) / 2));
+    }
+  }
+  if (snapped) {
+  } else if (surfaceAt(p, h)) q = h.point;
   else {
     const P3 c = hasLastPoint_ ? lastPoint_ : P3{0, 0, 0};
     q = onViewPlane(p, gp_Pnt(c[0], c[1], c[2]));
@@ -1613,11 +1660,20 @@ QPointF Viewer::triadTip(int axis) const {
   return toScreen(t);
 }
 
+// The arrow under p: anywhere along its outer two thirds (shaft or cone), the nearest one.
 int Viewer::triadAxisAt(const QPointF& p) const {
   if (triadPart_.isEmpty()) return -1;
-  for (int i = 0; i < 3; ++i)
-    if (QLineF(triadTip(i), p).length() < 14) return i;
-  return -1;
+  const QPointF c = toScreen(triadCenter_);
+  int best = -1;
+  double bestD = 16;
+  for (int i = 0; i < 3; ++i) {
+    const QPointF t = triadTip(i), a = c + (t - c) / 3.0, d = t - a;
+    const double l2 = d.x() * d.x() + d.y() * d.y();
+    const double s = l2 < 1e-9 ? 1 : std::clamp(((p - a).x() * d.x() + (p - a).y() * d.y()) / l2, 0.0, 1.0);
+    const double dist = QLineF(a + d * s, p).length();
+    if (dist < bestD) { bestD = dist; best = i; }
+  }
+  return best;
 }
 
 void Viewer::drawTriad(const gp_Trsf& moved) {
@@ -1649,6 +1705,17 @@ void Viewer::drawTriad(const gp_Trsf& moved) {
   update();
 }
 
+void Viewer::simulateTriadDrag(int axis, double frac, bool rotate) {
+  const QPointF c = toScreen(triadCenter_), tip = triadTip(axis), to = tip + (tip - c) * frac;
+  const Qt::KeyboardModifiers mods = rotate ? Qt::ControlModifier : Qt::NoModifier;
+  QMouseEvent press(QEvent::MouseButtonPress, tip, mapToGlobal(tip), Qt::LeftButton, Qt::LeftButton, mods);
+  mousePressEvent(&press);
+  QMouseEvent move(QEvent::MouseMove, to, mapToGlobal(to), Qt::NoButton, Qt::LeftButton, mods);
+  mouseMoveEvent(&move);
+  QMouseEvent release(QEvent::MouseButtonRelease, to, mapToGlobal(to), Qt::LeftButton, Qt::NoButton, mods);
+  mouseReleaseEvent(&release);
+}
+
 void Viewer::dragTriad(int axis, const QPointF& from, const QPointF& to, bool rotate, bool finished) {
   if (triadPart_.isEmpty() || axis < 0 || axis > 2) return;
   const QPointF c = toScreen(triadCenter_), tip = triadTip(axis);
@@ -1674,6 +1741,7 @@ void Viewer::dragTriad(int axis, const QPointF& from, const QPointF& to, bool ro
   if (finished) {
     triadAxis_ = -1;
     clearPartMotion(true);  // the new placement's build replaces the preview
+    emit hintChanged(hint());
   } else {
     setPartMotion(triadPart_, t);
     drawTriad(t);

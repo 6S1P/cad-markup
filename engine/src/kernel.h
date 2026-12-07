@@ -224,6 +224,8 @@ public:
   virtual View2D project(const Shape& s, Vec3 dir, Vec3 xdir, bool withHidden) { (void)s; (void)dir; (void)xdir; (void)withHidden; throw KernelError("this kernel cannot make drawings"); }
   // Thickness analysis: per face, the wall thickness straight in from a point inside the face
   // (along its inward normal to the other side of the solid; -1 when it cannot tell).
+  // A point inside face `face` (0-based, faces() order) and the outward normal there.
+  virtual bool facePointNormal(const Shape& s, int face, Vec3& point, Vec3& normal) { (void)s; (void)face; (void)point; (void)normal; return false; }
   virtual std::vector<double> faceThickness(const Shape& s) { (void)s; throw KernelError("this kernel cannot measure thickness"); }
   // Undercut analysis: per face, 1 when the solid blocks it from being pulled out along +pull
   // (faces facing +pull) or -pull (faces facing -pull); 0 otherwise (also side faces).

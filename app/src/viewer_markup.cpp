@@ -177,6 +177,7 @@ QString Viewer::hint() const {
     return pre + (drafting_ ? "Click the second point · Esc to cancel" : "Click the first point");
   }
   if (tool_ == "erase") return "Click a mark to delete it";
+  if (pointMode_) return "3D sketch: click points (they snap to corners and edge middles) · right-click to type x, y, z · click 3D Sketch again to finish";
   if (pickMode_ == "edge") return "Click an edge to add or remove it · middle rotate · right pan · wheel zoom";
   if (pickMode_ == "face") return "Click a face to add or remove it · middle rotate · right pan · wheel zoom";
   return "Click select (Ctrl adds) · double-click edits · Alt+double-click selects part · middle rotate · right pan · wheel zoom";

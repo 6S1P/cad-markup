@@ -1250,6 +1250,20 @@ public:
     return best;
   }
 
+  bool facePointNormal(const Shape& s, int face, Vec3& point, Vec3& normal) override {
+    return guarded("face point", [&] {
+      const ShapeData& in = data(s);
+      in.index();
+      if (face < 0 || face >= in.faceMap.Extent()) return false;
+      gp_Pnt p;
+      gp_Dir n;
+      if (!faceSample(TopoDS::Face(in.faceMap(face + 1)), p, n)) return false;
+      point = {p.X(), p.Y(), p.Z()};
+      normal = {n.X(), n.Y(), n.Z()};
+      return true;
+    });
+  }
+
   std::vector<double> faceThickness(const Shape& s) override {
     return guarded("thickness analysis", [&] {
       const ShapeData& in = data(s);

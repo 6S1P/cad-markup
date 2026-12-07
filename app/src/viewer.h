@@ -99,6 +99,9 @@ public:
   void setPointPickMode(bool on);
   bool pointAtScreen(const QPointF& p, P3& out);
   void setPolylinePreview(const std::vector<P3>& points);
+  // The model's 3D sketches, drawn as dark lines (they make no faces of their own).
+  void setSketch3dLines(const std::vector<std::vector<P3>>& lines);
+  int sketch3dLineCount() const { return int(sketch3dObjs_.size()); }
   int coloredFaces() const { return coloredFaces_; }
   std::array<int, 3> draftCounts() const { return draftCounts_; }  // positive, negative, needs draft  // origin, normal of the cut (tests)
   void setEdges(bool on);
@@ -127,6 +130,9 @@ public:
   QPointF depthHandleTip() const;
   QPointF depthHandleBase() const { return toScreen(handleBase_); }
   double depthHandleDepth() const { return handleDepth_; }
+  // What the arrow sets ("Depth", "Radius", "Distance", "Thickness", "Offset"): its hint and typed-value box.
+  void setDepthHandleLabel(const QString& l) { handleLabel_ = l; }
+  QString depthHandleLabel() const { return handleLabel_; }
   int previewFaceCount() const { return previewFaces_; }  // scripted selection (test runs)
   // The whole body (an assembly part, "" for a single-part model) as the selection.
   void selectBody(const QString& partId, const QStringList& featureIds);
@@ -163,6 +169,8 @@ public:
   void clearTriad();
   QString triadPart() const { return triadPart_; }
   QPointF triadTip(int axis) const;
+  // Test hook: presses on that arrow's tip, drags it frac of its on-screen length outward, releases.
+  void simulateTriadDrag(int axis, double frac, bool rotate = false);
   // The drag as if the tip of arrow `axis` (pressed at `from`) went to `to` (also for tests).
   void dragTriad(int axis, const QPointF& from, const QPointF& to, bool rotate, bool finished);
   const QSet<QString>& hiddenParts() const { return hiddenParts_; }
@@ -214,6 +222,8 @@ signals:
   void depthDragged(double depth, bool finished);
   void depthEditRequested();
   void triadMoved(const QString& part, int axis, double amount, bool rotate, bool finished);
+  void triadTypeRequested(const QString& part, int axis, bool rotate);  // a double-click on an arrow
+  void pointTypeRequested();  // a right-click while picking points: type one
   void pointPicked(const P3& point);
   void hintChanged(const QString& hint);
   void viewChanged();
@@ -285,7 +295,7 @@ private:
   bool pointMode_ = false;
   P3 lastPoint_{};
   bool hasLastPoint_ = false;
-  std::vector<Handle(AIS_InteractiveObject)> polyObjs_;
+  std::vector<Handle(AIS_InteractiveObject)> polyObjs_, sketch3dObjs_;
   bool clearMotionOnResult_ = false;
   void applyExplode();
   void locatePart(const QString& id);
@@ -355,6 +365,7 @@ private:
   bool handleOn_ = false, handleDrag_ = false;
   P3 handleBase_{}, handleDir_{};
   double handleDepth_ = 0;
+  QString handleLabel_ = "Depth";
   std::vector<Handle(AIS_InteractiveObject)> handleObjs_;
   void drawDepthHandle();
   bool previewFrame(gp_Pnt& center, gp_Trsf& placed) const;  // middle of the yellow faces, as shown

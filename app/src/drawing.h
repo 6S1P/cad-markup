@@ -21,6 +21,7 @@ struct SheetItem {
 struct SheetData {
   double width = 420, height = 297;
   double scale = 1;  // sheet mm per model mm
+  double sectionAt = 0;  // where Section A-A cuts (model y), when there is one
   QList<SheetItem> items;
 };
 
@@ -30,8 +31,14 @@ SheetData makeSheet(const cad::View2D views[4], const QString& title, const QStr
 // y = sectionAt), and a detail view of the busiest spot of the front view at twice the scale.
 struct DrawingOptions {
   bool hidden = true, section = false, detail = false;
-  double sectionAt = 0;
+  double sectionAt = 0;  // the cut's model y (rebuild() fills it in)
+  bool sectionAuto = true;  // cut through the row of holes with the most holes (else the middle)
+  double sectionY = 0;      // the cut's model y when not automatic
+  int detailSpot = 0;       // which of the busiest spots of the front view (0 = the busiest)
+  double detailScale = 0;   // the detail's scale (0: twice the sheet's)
 };
+// The model y the automatic section cuts at: the hole row with the most holes in the top view.
+double autoSectionY(const cad::View2D& top, double lo, double hi);
 SheetData makeSheet(const cad::View2D views[6], const QString& title, const QString& material, double massG, const DrawingOptions& options);
 
 class DrawingSheetView : public QWidget {
@@ -66,4 +73,6 @@ private:
 
 public:
   DrawingOptions options_;  // section / detail (set before rebuild())
+  double sectionLo_ = 0, sectionHi_ = 0;  // the model's y range (for the cut position box)
+  class QDoubleSpinBox* cutAt_ = nullptr;
 };

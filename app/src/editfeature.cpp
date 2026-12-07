@@ -127,6 +127,7 @@ EditFeaturePanel::EditFeaturePanel(QWidget* parent) : QWidget(parent) {
   rows_ = new QFormLayout(form_);
   rows_->setContentsMargins(0, 4, 0, 0);
   rows_->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+  rows_->setRowWrapPolicy(QFormLayout::WrapLongRows);  // a long label goes above its box instead of squeezing it
   scroll->setWidget(form_);
   lay->addWidget(scroll, 1);
 
@@ -714,6 +715,7 @@ QLineEdit* EditFeaturePanel::addText(const QString& path, const QString& label, 
   if (numeric) numeric_.insert(path);
   auto* edit = new QLineEdit(editableValue(valueAt(feature_, path), build_, numeric, expressionMode()), form_);
   edit->setObjectName("edit:" + path);
+  edit->setMinimumWidth(80);
   auto* evaluated = new QLabel(form_);
   evaluated->setObjectName("panelHint");
   evaluated->setMinimumWidth(42);

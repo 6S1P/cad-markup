@@ -6,6 +6,7 @@
 
 #include <QLabel>
 #include <QMainWindow>
+#include <gp_Ax1.hxx>
 #include <QPointer>
 #include <QSet>
 #include <QTimer>
@@ -165,6 +166,11 @@ private:
   void toggleTriad(const QString& part);
   void moveWithTriad(const QString& part, int axis, double amount, bool rotate);
   void runMotion(const QString& part, bool animate);
+  // The Motion Study bar over the view: the axis (auto = the part's biggest round face, or X / Y / Z
+  // through its middle), a slider over the free range, Play and Close.
+  void showMotionBar(const QString& part, const gp_Ax1& ax, int maxDeg, const QString& result);
+  QWidget* motionBar_ = nullptr;
+  int motionAxis_ = -1;  // -1 auto, else 0 / 1 / 2
   cad::json lastMotion_;
   DrawingOptions drawingOptions_;  // test runs: views for the next drawing
   QTimer* motionTimer_ = nullptr;
@@ -219,11 +225,16 @@ private:
   // are faded but can still be picked and referenced (Convert Entities, up-to-surface).
   QString activePart_;
   QString instantId_;
+  QString instantKeep_;  // after an Instant3D drag: pick that feature's face again once rebuilt
+  int instantFace_ = -1;
   QString handleKey_ = "depth";  // the field Instant3D's arrow drags: extrude depth, fillet r, chamfer d, shell thickness
   // Thickness (faces thinner than `minT` red, up to twice it yellow) and Undercut (trapped faces
   // red, along the selected flat face's normal or +Z) analyses; counts for tests.
   void thicknessAnalysis(double minT);
-  void undercutAnalysis();
+  void undercutAnalysis(cad::Vec3 pull = {0, 0, 0});  // 0: the selected flat face's normal, else +Z
+  void showLegend(const QList<QPair<QColor, QString>>& rows);  // empty hides it
+  QLabel* legend_ = nullptr;
+  double thicknessMin_ = 1;
   cad::json lastAnalysis_;
   void setTexture(const QString& part, const QString& name);  // "" name = none
   void applyTextures();
