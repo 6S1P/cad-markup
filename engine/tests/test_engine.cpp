@@ -989,6 +989,25 @@ TEST_CASE("assembly mates: coincident, distance, concentric") {
   CHECK(plate(k).error.empty());
   CHECK((plate(k).bounds[0].x + plate(k).bounds[1].x) / 2 == doctest::Approx(5));
   CHECK((plate(k).bounds[0].y + plate(k).bounds[1].y) / 2 == doctest::Approx(5));
+  // Angle mates turn the part. A face of the plate with this area and this normal z, or false.
+  auto hasFace = [&](const RebuildResult& r, double area, double nz) {
+    for (const FaceInfo& f : kernel().faces(plate(r).shape))
+      if (f.kind == SurfaceKind::Plane && std::abs(f.area - area) < 0.01 && std::abs(f.normal.z - nz) < 1e-6) return true;
+    return false;
+  };
+  // Parallel: the plate's +x side (10 x 4) turns to face up, like the box's top.
+  auto pa = build2(R"([{"type": "parallel", "face": {"feature": "p", "normal": "+x"}, "to": {"part": "box", "face": {"normal": "+z"}}}])");
+  CHECK(plate(pa).error.empty());
+  CHECK(hasFace(pa, 40, 1));
+  // Angle 120: the plate's bottom (100 less the pin) leans so its normal is 120 degrees from up.
+  auto an = build2(R"([{"type": "angle", "angle": 120, "face": {"feature": "p", "normal": "-z"}, "to": {"part": "box", "face": {"normal": "+z"}}}])");
+  CHECK(plate(an).error.empty());
+  CHECK(hasFace(an, 100 - 4 * 3.14159265358979, -0.5));
+  // Then a coincident mate on the turned part: perpendicular, then the side now facing down onto the top.
+  auto pc = build2(R"([{"type": "perpendicular", "face": {"feature": "p", "normal": "-z"}, "to": {"part": "box", "face": {"normal": "+z"}}},
+                       {"type": "coincident", "face": {"feature": "p", "normal": "-z"}, "to": {"part": "box", "face": {"normal": "+z"}}}])");
+  CHECK(plate(pc).error.empty());
+  CHECK(plate(pc).bounds[0].z == doctest::Approx(10));  // selectors see the turned part: its old -x side is now down
 }
 
 TEST_CASE("sub-assembly mates: the group moves as one; its parts' own mates still apply") {

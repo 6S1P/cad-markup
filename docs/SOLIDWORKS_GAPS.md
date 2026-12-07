@@ -25,12 +25,12 @@ Status: todo / doing / PR #n.
 16. Select Other - PR #78
 17. Preselection highlight on hover - already there
 18. View selector cube, Normal To, view history back / forward - PR #78 (view cube, Previous / Next View; Normal To already there)
-19. Hide / Show bodies, Isolate, display states - PR #78 (Isolate; hide / show already there; display states later)
-20. Assembly mates (coincident, concentric, distance, angle) and dragging parts - PR #78 (coincident, concentric, distance; angle mates and dragging later)
+19. Hide / Show bodies, Isolate, display states - PR #78 (Isolate; hide / show already there); display states PR #NB (named hidden / see-through / exploded sets)
+20. Assembly mates (coincident, concentric, distance, angle) and dragging parts - PR #78 (coincident, concentric, distance); angle, parallel, perpendicular mates and dragging parts with the triad PR #NB
 21. Interference / clearance detection - PR #78
 22. Exploded views - PR #78
 23. Edit Part in context (others faded, reference their geometry) - PR #78
-24. Flexible sub-assemblies (motion) - PR #78 (sub-assembly mates through its parts; motion later)
+24. Flexible sub-assemblies (motion) - PR #78 (sub-assembly mates through its parts); Motion Study PR #NB (a motor turns a part about its round face's axis, stops at the first collision; gravity / springs not planned)
 25. Reference planes: normal to curve, midplane; coordinate systems; reference points - PR #78
 26. 3D sketch - PR #78 (3D polyline with rounded corners as a sweep path; drawing it by hand later)
 27. Measure: XYZ deltas, min / max distance, face area / perimeter, history - PR #78 (XYZ deltas, face area / perimeter, min distance; history = the Marks list)

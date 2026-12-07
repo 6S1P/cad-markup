@@ -754,6 +754,16 @@ int main(int argc, char** argv) {
       const QJsonArray mated = commandRun("mate", pf, "pick=face:22,9;mate;wait=2000;interference")["interference"].toArray();
       check(mated.size() == 1 && mated[0].toObject()["clearance"].toDouble() == 0, "Mate: the lid's underside goes onto the box rim (they touch)");
       check(commandRun("explode", pf, "explode")["exploded"].toInt() == 2, "Exploded View moves both parts apart");
+      const QJsonObject triad = commandRun("triad", pf, "triad=lid:2:-5;wait=1500;interference");
+      const QJsonArray moved = triad["interference"].toArray();
+      check(triad["triadPart"].toString() == "lid" && moved.size() == 1 && std::abs(moved[0].toObject()["clearance"].toDouble() - 7) < 0.01,
+            "Move with Triad: dragging the lid's z arrow 5 down leaves 7 mm of clearance");
+      const QJsonObject motion = commandRun("motion", pf, "motion=lid");
+      check(motion["motion"].toObject()["frames"].toInt() == 36 && motion["motion"].toObject()["collision"].isNull(),
+            "Motion Study: the lifted lid turns all the way round without hitting the box");
+      const QJsonObject states = commandRun("display-states", pf, "partaction=isolate:lid;displaystate=save:Lid only;partaction=showall:;displaystate=Lid only");
+      check(states["displayState"].toString() == "Lid only" && states["hiddenParts"].toArray() == QJsonArray({"box"}),
+            "Display States: a saved state brings back its hidden parts");
     }
     {  // Drag handles, Instant3D, Measure extras, Mass / Section Properties, Draft Analysis, hover tooltips
       const QString bracket = examples.filePath("bracket.cad.json");

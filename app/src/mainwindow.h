@@ -156,6 +156,19 @@ private:
   // Exploded view: parts move apart (a part's own "explode": [x, y, z], else away from the middle).
   void toggleExplode();
   bool exploded_ = false;
+  // Assemblies: the part a pick / tree selection is on ("" = none), Move with Triad, Motion Study
+  // (a rotary motor turning a part, with the first collision), Display States (saved hide /
+  // see-through / exploded sets).
+  QString selectedPart() const;
+  void toggleTriad(const QString& part);
+  void moveWithTriad(const QString& part, int axis, double amount, bool rotate);
+  void runMotion(const QString& part, bool animate);
+  cad::json lastMotion_;
+  QTimer* motionTimer_ = nullptr;
+  void saveDisplayState(const QString& name);
+  void applyDisplayState(const QString& name);
+  void displayStatesMenu();
+  QString displayState_;
   cad::json lastInterference_;
   QPushButton* whatsWrong_ = nullptr;
   void runFlexTest();

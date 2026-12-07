@@ -238,6 +238,13 @@ Aspect_VKeyMouse Viewer::buttons(Qt::MouseButtons b) const {
 
 void Viewer::mousePressEvent(QMouseEvent* e) {
   setFocus();
+  if (e->button() == Qt::LeftButton && triadAxisAt(e->position()) >= 0) {
+    triadAxis_ = triadAxisAt(e->position());
+    triadRotate_ = e->modifiers() & Qt::ControlModifier;
+    triadFrom_ = e->position();
+    setCursor(Qt::SizeAllCursor);
+    return;
+  }
   if (e->button() == Qt::LeftButton && nearDepthHandle(e->position())) {
     handleDrag_ = true;
     setCursor(Qt::SizeAllCursor);
@@ -325,6 +332,12 @@ void Viewer::selectBody(const QString& partId, const QStringList& featureIds) {
 }
 
 void Viewer::mouseReleaseEvent(QMouseEvent* e) {
+  if (e->button() == Qt::LeftButton && triadAxis_ >= 0) {
+    const int axis = triadAxis_;
+    unsetCursor();
+    dragTriad(axis, triadFrom_, e->position(), triadRotate_, true);
+    return;
+  }
   if (e->button() == Qt::LeftButton && handleDrag_) {
     handleDrag_ = false;
     unsetCursor();
@@ -361,6 +374,10 @@ void Viewer::mouseReleaseEvent(QMouseEvent* e) {
 
 void Viewer::mouseMoveEvent(QMouseEvent* e) {
   if (gesture_) return;  // a gesture: the view stays until it is let go
+  if (triadAxis_ >= 0 && (e->buttons() & Qt::LeftButton)) {
+    dragTriad(triadAxis_, triadFrom_, e->position(), triadRotate_, false);
+    return;
+  }
   if (handleDrag_ && (e->buttons() & Qt::LeftButton)) {
     const double depth = std::round(depthAtScreen(e->position()) * 100) / 100;
     handleDepth_ = depth;  // the arrow follows the mouse; the model rebuilds on release
@@ -1360,25 +1377,141 @@ void Viewer::setExplode(const QHash<QString, cad::Vec3>& offsets) {
   explode_ = offsets;
   for (auto it = explode_.cbegin(); it != explode_.cend(); ++it) touched.insert(it.key());
   if (ctx_.IsNull()) return;
-  for (const QString& id : touched) {
-    const cad::Vec3 v = explode_.value(id);
-    gp_Trsf t;
-    t.SetTranslation(gp_Vec(v.x, v.y, v.z));
-    if (partShapes_.contains(id)) ctx_->SetLocation(partShapes_[id], TopLoc_Location(t));
-    if (lightMeshes_.contains(id)) ctx_->SetLocation(lightMeshes_[id], TopLoc_Location(t));
-  }
+  for (const QString& id : touched) locatePart(id);
   ctx_->UpdateCurrentViewer();
   view_->Invalidate();
   update();
 }
 
+void Viewer::locatePart(const QString& id) {
+  const cad::Vec3 v = explode_.value(id);
+  gp_Trsf t;
+  t.SetTranslation(gp_Vec(v.x, v.y, v.z));
+  if (motion_.contains(id)) t = t * motion_[id];
+  if (partShapes_.contains(id)) ctx_->SetLocation(partShapes_[id], TopLoc_Location(t));
+  if (lightMeshes_.contains(id)) ctx_->SetLocation(lightMeshes_[id], TopLoc_Location(t));
+}
+
 void Viewer::applyExplode() {
-  for (auto it = explode_.cbegin(); it != explode_.cend(); ++it) {
-    gp_Trsf t;
-    t.SetTranslation(gp_Vec(it.value().x, it.value().y, it.value().z));
-    if (partShapes_.contains(it.key())) ctx_->SetLocation(partShapes_[it.key()], TopLoc_Location(t));
-    if (lightMeshes_.contains(it.key())) ctx_->SetLocation(lightMeshes_[it.key()], TopLoc_Location(t));
+  if (clearMotionOnResult_) {
+    clearMotionOnResult_ = false;
+    QSet<QString> was;
+    for (auto it = motion_.cbegin(); it != motion_.cend(); ++it) was.insert(it.key());
+    motion_.clear();
+    for (const QString& id : was) locatePart(id);
   }
+  for (auto it = explode_.cbegin(); it != explode_.cend(); ++it) locatePart(it.key());
+  for (auto it = motion_.cbegin(); it != motion_.cend(); ++it) locatePart(it.key());
+  if (!triadPart_.isEmpty()) drawTriad();
+}
+
+void Viewer::setPartMotion(const QString& id, const gp_Trsf& t) {
+  motion_[id] = t;
+  if (ctx_.IsNull()) return;
+  locatePart(id);
+  ctx_->UpdateCurrentViewer();
+  view_->Invalidate();
+  update();
+}
+
+void Viewer::clearPartMotion(bool onNextResult) {
+  if (onNextResult) { clearMotionOnResult_ = true; return; }
+  QSet<QString> was;
+  for (auto it = motion_.cbegin(); it != motion_.cend(); ++it) was.insert(it.key());
+  motion_.clear();
+  if (ctx_.IsNull()) return;
+  for (const QString& id : was) locatePart(id);
+  ctx_->UpdateCurrentViewer();
+  view_->Invalidate();
+  update();
+}
+
+void Viewer::setTriad(const QString& part, const P3& center, double size) {
+  triadPart_ = part;
+  triadCenter_ = center;
+  triadSize_ = size;
+  drawTriad();
+}
+
+void Viewer::clearTriad() {
+  triadPart_.clear();
+  triadAxis_ = -1;
+  drawTriad();
+}
+
+QPointF Viewer::triadTip(int axis) const {
+  P3 t = triadCenter_;
+  t[size_t(axis)] += triadSize_;
+  return toScreen(t);
+}
+
+int Viewer::triadAxisAt(const QPointF& p) const {
+  if (triadPart_.isEmpty()) return -1;
+  for (int i = 0; i < 3; ++i)
+    if (QLineF(triadTip(i), p).length() < 14) return i;
+  return -1;
+}
+
+void Viewer::drawTriad(const gp_Trsf& moved) {
+  if (ctx_.IsNull()) return;
+  for (const auto& o : triadObjs_) ctx_->Remove(o, false);
+  triadObjs_.clear();
+  if (!triadPart_.isEmpty() && triadSize_ > 0) {
+    const gp_Pnt c = gp_Pnt(triadCenter_[0], triadCenter_[1], triadCenter_[2]).Transformed(moved);
+    const Quantity_Color colors[3] = {Quantity_Color(0.85, 0.2, 0.2, Quantity_TOC_sRGB), Quantity_Color(0.2, 0.7, 0.3, Quantity_TOC_sRGB),
+                                      Quantity_Color(0.2, 0.4, 0.9, Quantity_TOC_sRGB)};
+    const double cone = triadSize_ * 0.18;
+    for (int i = 0; i < 3; ++i) {
+      gp_Dir d(i == 0, i == 1, i == 2);
+      d.Transform(moved);
+      const gp_Pnt tip = c.Translated(gp_Vec(d) * triadSize_);
+      for (const TopoDS_Shape& shape : {TopoDS_Shape(BRepBuilderAPI_MakeEdge(c, tip).Edge()),
+                                        BRepPrimAPI_MakeCone(gp_Ax2(tip.Translated(gp_Vec(d) * -cone), d), cone * 0.4, 0, cone).Shape()}) {
+        Handle(AIS_Shape) s = new AIS_Shape(shape);
+        s->SetColor(colors[i]);
+        s->SetWidth(3);
+        ctx_->Display(s, AIS_Shaded, -1, false);
+        ctx_->SetZLayer(s, Graphic3d_ZLayerId_Topmost);
+        ctx_->Deactivate(s);
+        triadObjs_.push_back(s);
+      }
+    }
+  }
+  if (!view_.IsNull()) view_->Invalidate();
+  update();
+}
+
+void Viewer::dragTriad(int axis, const QPointF& from, const QPointF& to, bool rotate, bool finished) {
+  if (triadPart_.isEmpty() || axis < 0 || axis > 2) return;
+  const QPointF c = toScreen(triadCenter_), tip = triadTip(axis);
+  gp_Dir d(axis == 0, axis == 1, axis == 2);
+  double amount = 0;
+  gp_Trsf t;
+  if (rotate) {  // the angle swept around the triad's center on screen, signed by the axis' facing
+    const double a0 = std::atan2(from.y() - c.y(), from.x() - c.x()), a1 = std::atan2(to.y() - c.y(), to.x() - c.x());
+    double da = (a1 - a0) * 180 / M_PI;
+    while (da > 180) da -= 360;
+    while (da < -180) da += 360;
+    double px = 0, py = 0, pz = 1;
+    if (!view_.IsNull()) view_->Proj(px, py, pz);
+    const double facing = gp_Vec(px, py, pz).Dot(gp_Vec(d)) >= 0 ? 1 : -1;
+    amount = std::round(-da * facing);
+    t.SetRotation(gp_Ax1(gp_Pnt(triadCenter_[0], triadCenter_[1], triadCenter_[2]), d), amount * M_PI / 180);
+  } else {
+    const QPointF v = tip - c, m = to - from;
+    const double l2 = v.x() * v.x() + v.y() * v.y();
+    amount = l2 < 1e-6 ? 0 : std::round((m.x() * v.x() + m.y() * v.y()) / l2 * triadSize_ * 10) / 10;
+    t.SetTranslation(gp_Vec(d) * amount);
+  }
+  if (finished) {
+    triadAxis_ = -1;
+    clearPartMotion(true);  // the new placement's build replaces the preview
+  } else {
+    setPartMotion(triadPart_, t);
+    drawTriad(t);
+    emit hintChanged(rotate ? QString("Turn %1°: release to apply").arg(amount) : QString("Move %1 mm: release to apply").arg(amount));
+  }
+  emit triadMoved(triadPart_, axis, amount, rotate, finished);
 }
 
 void Viewer::showAllParts() {

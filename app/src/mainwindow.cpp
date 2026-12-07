@@ -31,6 +31,10 @@
 #include <QListWidget>
 #include <QGridLayout>
 #include <QMenu>
+#include "features.h"
+#include <gp_Ax1.hxx>
+#include <gp_Quaternion.hxx>
+#include <gp_Trsf.hxx>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QMouseEvent>
@@ -257,6 +261,9 @@ void MainWindow::buildUi() {
       return;
     }
     setEditDepth(depth);
+  });
+  connect(viewer_, &Viewer::triadMoved, this, [this](const QString& part, int axis, double amount, bool rotate, bool finished) {
+    if (finished) moveWithTriad(part, axis, amount, rotate);
   });
   connect(viewer_, &Viewer::depthEditRequested, this, [this]() {
     bool ok = false;
@@ -490,7 +497,15 @@ QWidget* MainWindow::buildCommandBar() {
   commands_->addCommand(F, C{"trim", "extrudeCut", "Trim", "Surfacing: cut the body with a plane, keeping one side"});
   commands_->addCommand(F, C{"structural-member", "structural", "Structural\nMember", "Weldments: square tube along the lines of the selected sketch"});
   commands_->addCommand(F, C{"cavity", "cavity", "Mold\nCavity", "Mold tools: core and cavity blocks around the part"});
-  commands_->addCommand(F, C{"mate", "mate", "Mate", "Assembly: pick a face on the part to move, then a face on the part to mate it to (flat faces: coincident, round: concentric)"});
+  commands_->addMenu(F, C{"mate-menu", "mate", "Mate", "Assembly mates: pick a face on the part to move, then a face on the part to mate it to"},
+                     {C{"mate", "mate", "Mate (coincident / concentric)", "Flat faces: coincident; round faces: concentric"},
+                      C{"mate-distance", "mate", "Distance", "The flat faces parallel, 5 mm apart (edit the distance in the part's mates)"},
+                      C{"mate-angle", "mate", "Angle", "Turn the part so the flat faces are 90 degrees apart (edit the angle in the part's mates)"},
+                      C{"mate-parallel", "mate", "Parallel", "Turn the part so the flat faces face the same way"},
+                      C{"mate-perpendicular", "mate", "Perpendicular", "Turn the part so the flat faces are square to each other"}});
+  commands_->addCommand(F, C{"move-part", "explode", "Move with\nTriad", "Assembly: arrows on the selected part; drag one to move the part along it, Ctrl + drag to turn it"});
+  commands_->addCommand(F, C{"motion", "circularPattern", "Motion\nStudy", "Assembly: a motor turns the selected part about its round face's axis; stops at the first collision"});
+  commands_->addCommand(F, C{"display-states", "configurations", "Display\nStates", "Save and switch named sets of hidden / see-through parts"});
   commands_->addCommand(F, C{"explode", "explode", "Exploded\nView", "Move the parts apart to see how they go together (click again to collapse)"});
   commands_->addCommand(F, C{"draft", "draft", "Draft", "Lean faces from a neutral plane, for molding (pick the side faces)"});
   commands_->addSeparator(F);
@@ -611,6 +626,10 @@ void MainWindow::runCommand(const QString& id) {
   if (id == "check") { showLint(); return; }
   if (id == "whats-wrong") { showWhatsWrong(); return; }
   if (id == "mate") { addMate({}); return; }
+  if (id.startsWith("mate-")) { addMate(id.mid(5)); return; }
+  if (id == "move-part") { toggleTriad(selectedPart()); return; }
+  if (id == "motion") { runMotion(selectedPart(), true); return; }
+  if (id == "display-states") { displayStatesMenu(); return; }
   if (id == "interference") { checkInterference(true); return; }
   if (id == "mass-properties") { massProperties(true); return; }
   if (id == "configurations") { showConfigurations(); return; }
@@ -1596,6 +1615,228 @@ void MainWindow::checkInterference(bool showDialog) {
   });
 }
 
+QString MainWindow::selectedPart() const {
+  const BuildPtr b = model_->last();
+  if (!b) return {};
+  for (const Pick& p : viewer_->picks()) {
+    if (p.kind == "body" && !p.feature.isEmpty()) return p.feature;
+    if (p.kind == "face" && p.index >= 0)
+      for (const auto& pr : b->parts)
+        if (p.index >= pr.faceStart && p.index < pr.faceStart + pr.faceCount) return QString::fromStdString(pr.id);
+  }
+  for (const QString& id : tree_->selectedIds()) {
+    for (const auto& pr : b->parts)
+      if (pr.id == id.toStdString()) return id;
+    for (const auto& f : model_->doc().value("features", json::array()))
+      if (f.value("id", "") == id.toStdString() && f.contains("part")) return QString::fromStdString(f["part"].get<std::string>());
+  }
+  return {};
+}
+
+void MainWindow::toggleTriad(const QString& part) {
+  if (!viewer_->triadPart().isEmpty() && (part.isEmpty() || part == viewer_->triadPart())) {
+    viewer_->clearTriad();
+    noteStatus("Move with Triad off");
+    return;
+  }
+  const BuildPtr b = model_->last();
+  const cad::PartResult* pr = nullptr;
+  if (b)
+    for (const auto& q : b->parts)
+      if (q.id == part.toStdString() && q.shape) pr = &q;
+  if (!pr) { noteStatus("Move with Triad: select a part of an assembly first (click one of its faces)"); return; }
+  const cad::Vec3 c = (pr->bounds[0] + pr->bounds[1]) * 0.5, span = pr->bounds[1] - pr->bounds[0];
+  viewer_->setTriad(part, {c.x, c.y, c.z}, std::max(5.0, 0.6 * std::max({span.x, span.y, span.z})));
+  noteStatus("Drag an arrow tip to move " + part + " along it; Ctrl + drag to turn it. Click Move with Triad again to finish");
+}
+
+// The part's placement moved by the drag: "at" for a move; for a turn about the triad's center, the
+// new rotation is the turn after the old one (one axis-angle) and "at" turns about the center too.
+void MainWindow::moveWithTriad(const QString& part, int axis, double amount, bool rotate) {
+  if (std::abs(amount) < 1e-9) return;
+  json parts = model_->doc().value("parts", json::array());
+  const BuildPtr b = model_->last();
+  cad::Vec3 center{};
+  if (b)
+    for (const auto& q : b->parts)
+      if (q.id == part.toStdString()) center = (q.bounds[0] + q.bounds[1]) * 0.5;
+  const gp_Dir d(axis == 0, axis == 1, axis == 2);
+  for (auto& p : parts) {
+    if (p.value("id", "") != part.toStdString()) continue;
+    // "at" may hold expressions ("h + lift"): a move keeps them ("(h + lift) + 5"); a turn needs
+    // their values.
+    json atJson = p.contains("at") && p["at"].is_array() && p["at"].size() == 3 ? p["at"] : json::array({0, 0, 0});
+    gp_XYZ at(0, 0, 0);
+    try {
+      std::map<std::string, double> params = b ? b->params : std::map<std::string, double>();
+      if (b && b->partParams.count(part.toStdString())) params = b->partParams.at(part.toStdString());
+      at = gp_XYZ(cad::evalValue(atJson[0], params, "at"), cad::evalValue(atJson[1], params, "at"), cad::evalValue(atJson[2], params, "at"));
+    } catch (const std::exception&) {
+    }
+    if (!rotate) {
+      json& c = atJson[size_t(axis)];
+      if (c.is_number()) c = std::round((c.get<double>() + amount) * 1e4) / 1e4;
+      else c = "(" + c.get<std::string>() + ") " + (amount < 0 ? "- " : "+ ") + QString::number(std::abs(amount)).toStdString();
+      p["at"] = atJson;
+      continue;
+    } else {
+      gp_Quaternion old;
+      if (p.contains("rotate") && p["rotate"].is_object()) {
+        const json& r = p["rotate"];
+        gp_Vec ax(0, 0, 1);
+        if (r.value("axis", json("z")) == "x") ax = gp_Vec(1, 0, 0);
+        else if (r.value("axis", json("z")) == "y") ax = gp_Vec(0, 1, 0);
+        else if (r.contains("axis") && r["axis"].is_array() && r["axis"].size() == 3 && r["axis"][0].is_number())
+          ax = gp_Vec(r["axis"][0].get<double>(), r["axis"][1].get<double>(), r["axis"][2].get<double>());
+        if (r.value("angle", json(0)).is_number() && ax.Magnitude() > 1e-12) old.SetVectorAndAngle(ax, r["angle"].get<double>() * M_PI / 180);
+      }
+      gp_Quaternion turn(gp_Vec(d), amount * M_PI / 180);
+      gp_Quaternion total = turn * old;
+      gp_Vec ax;
+      double angle = 0;
+      total.GetVectorAndAngle(ax, angle);
+      auto r3 = [](double v) { return std::round(v * 1e6) / 1e6; };
+      if (std::abs(angle) < 1e-9) p.erase("rotate");
+      else p["rotate"] = {{"axis", json::array({r3(ax.X()), r3(ax.Y()), r3(ax.Z())})}, {"angle", r3(angle * 180 / M_PI)}};
+      const gp_XYZ c(center.x, center.y, center.z);
+      gp_Trsf t;
+      t.SetRotation(gp_Ax1(gp_Pnt(c), d), amount * M_PI / 180);
+      gp_XYZ rel = at - c;
+      t.Transforms(rel);
+      at = rel + c;
+    }
+    auto r4 = [](double v) { return std::round(v * 1e4) / 1e4; };
+    p["at"] = json::array({r4(at.X()), r4(at.Y()), r4(at.Z())});
+  }
+  const QString err = edit({{{"op", "parts"}, {"value", parts}}}, (rotate ? "Turn " : "Move ") + part);
+  if (!err.isEmpty()) { noteStatus(err); return; }
+  if (!rotate && viewer_->triadPart() == part) {  // the triad follows the part
+    cad::Vec3 c = center, span{};
+    (axis == 0 ? c.x : axis == 1 ? c.y : c.z) += amount;
+    for (const auto& q : b->parts)
+      if (q.id == part.toStdString()) span = q.bounds[1] - q.bounds[0];
+    viewer_->setTriad(part, {c.x, c.y, c.z}, std::max(5.0, 0.6 * std::max({span.x, span.y, span.z})));
+  }
+  noteStatus(QString(rotate ? "Turned %1 %2° about %3" : "Moved %1 %2 mm along %3").arg(part).arg(amount).arg(QString("XYZ")[axis]) +
+             (model_->doc().value("parts", json::array()).dump().find("\"mates\"") != std::string::npos ? " (its mates still hold it where they say)" : ""));
+}
+
+// Motion Study (a rotary motor): the part turns about the axis of its biggest round face (else its
+// own z axis through its middle) in 10 degree steps; the turn stops at the first step where it hits
+// another part.
+void MainWindow::runMotion(const QString& part, bool animate) {
+  const BuildPtr b = model_->last();
+  if (!b || b->parts.size() < 2 || part.isEmpty()) { noteStatus("Motion Study: select a part of an assembly first (click one of its faces)"); return; }
+  if (motionTimer_) { motionTimer_->stop(); motionTimer_->deleteLater(); motionTimer_ = nullptr; viewer_->clearPartMotion(); }
+  lastMotion_ = json();
+  const std::string id = part.toStdString();
+  model_->onKernel<json>([id](cad::Kernel& k, BuildPtr r) -> json {
+    const cad::PartResult* me = nullptr;
+    for (const auto& q : r->parts)
+      if (q.id == id && q.shape) me = &q;
+    if (!me) return {{"error", "no solid"}};
+    cad::Vec3 center = (me->bounds[0] + me->bounds[1]) * 0.5, axis{0, 0, 1};
+    double best = 0;
+    const auto& faces = k.faces(r->body);
+    for (int i = me->faceStart; i < me->faceStart + me->faceCount && i < int(faces.size()); ++i)
+      if (faces[size_t(i)].kind == cad::SurfaceKind::Cylinder && faces[size_t(i)].area > best) {
+        best = faces[size_t(i)].area;
+        center = faces[size_t(i)].center;
+        axis = cad::normalized(faces[size_t(i)].axis);
+      }
+    // Touching parts at the start (mated) do not count: only a new overlap is a collision.
+    std::vector<std::pair<std::string, double>> others;
+    for (const auto& q : r->parts)
+      if (q.id != id && q.shape && !q.skeleton) others.push_back({q.id, k.minDistance(me->shape, q.shape)});
+    int frames = 0;
+    json hit;
+    for (int step = 1; step <= 36; ++step) {
+      const cad::Shape turned = k.rotate(me->shape, center, axis, step * 10.0);
+      for (const auto& o : others) {
+        const cad::PartResult* q = nullptr;
+        for (const auto& c : r->parts)
+          if (c.id == o.first) q = &c;
+        if (o.second > 1e-6 && k.minDistance(turned, q->shape) < 1e-6) hit = {{"part", o.first}, {"angle", step * 10}};
+      }
+      if (!hit.is_null()) break;
+      frames = step;
+    }
+    return {{"part", id}, {"frames", frames}, {"collision", hit}, {"center", {center.x, center.y, center.z}}, {"axis", {axis.x, axis.y, axis.z}}};
+  }).then(this, [this, part, animate](const json& got) {
+    lastMotion_ = got;
+    if (got.contains("error")) { noteStatus("Motion Study: " + QString::fromStdString(got["error"].get<std::string>())); return; }
+    const int frames = got["frames"].get<int>();
+    const json& c = got["center"];
+    const json& a = got["axis"];
+    const gp_Ax1 ax(gp_Pnt(c[0].get<double>(), c[1].get<double>(), c[2].get<double>()), gp_Dir(a[0].get<double>(), a[1].get<double>(), a[2].get<double>()));
+    noteStatus(got["collision"].is_null() ? QString("Motion Study: %1 turns all the way round freely").arg(part)
+                                          : QString("Motion Study: %1 hits %2 at %3°").arg(part, QString::fromStdString(got["collision"]["part"].get<std::string>())).arg(got["collision"]["angle"].get<int>()));
+    if (!animate || frames == 0) return;
+    // Play it: 2 degrees a frame up to the last free step, then back to rest.
+    motionTimer_ = new QTimer(this);
+    auto step = std::make_shared<int>(0);
+    connect(motionTimer_, &QTimer::timeout, this, [this, part, ax, frames, step]() {
+      if (++*step > frames * 5) {
+        motionTimer_->stop();
+        motionTimer_->deleteLater();
+        motionTimer_ = nullptr;
+        viewer_->clearPartMotion();
+        return;
+      }
+      gp_Trsf t;
+      t.SetRotation(ax, *step * 2 * M_PI / 180);
+      viewer_->setPartMotion(part, t);
+    });
+    motionTimer_->start(30);
+  });
+}
+
+void MainWindow::saveDisplayState(const QString& name) {
+  if (name.isEmpty()) return;
+  json states = model_->doc().value("display_states", json::object());
+  if (!states.is_object()) states = json::object();
+  json hidden = json::array(), see = json::array();
+  for (const QString& id : viewer_->hiddenParts()) hidden.push_back(id.toStdString());
+  for (const QString& id : viewer_->transparentParts()) see.push_back(id.toStdString());
+  states[name.toStdString()] = {{"hidden", hidden}, {"transparent", see}, {"exploded", exploded_}};
+  const QString err = edit({{{"op", "meta"}, {"key", "display_states"}, {"value", states}}}, "Save display state " + name);
+  if (err.isEmpty()) { displayState_ = name; noteStatus("Saved display state \"" + name + "\""); }
+}
+
+void MainWindow::applyDisplayState(const QString& name) {
+  const json states = model_->doc().value("display_states", json::object());
+  if (!states.is_object() || !states.contains(name.toStdString())) { noteStatus("No display state \"" + name + "\""); return; }
+  const json& s = states[name.toStdString()];
+  viewer_->showAllParts();
+  for (const auto& id : s.value("hidden", json::array()))
+    if (id.is_string()) viewer_->setPartHidden(QString::fromStdString(id.get<std::string>()), true);
+  for (const auto& id : s.value("transparent", json::array()))
+    if (id.is_string()) viewer_->setPartTransparent(QString::fromStdString(id.get<std::string>()), true);
+  if (s.value("exploded", false) != exploded_) toggleExplode();
+  displayState_ = name;
+  noteStatus("Display state \"" + name + "\"");
+}
+
+void MainWindow::displayStatesMenu() {
+  QMenu menu(this);
+  const json states = model_->doc().value("display_states", json::object());
+  if (states.is_object())
+    for (auto it = states.begin(); it != states.end(); ++it) {
+      const QString name = QString::fromStdString(it.key());
+      QAction* a = menu.addAction(name, this, [this, name]() { applyDisplayState(name); });
+      a->setCheckable(true);
+      a->setChecked(name == displayState_);
+    }
+  if (!menu.isEmpty()) menu.addSeparator();
+  menu.addAction("Save the current view as a display state...", this, [this]() {
+    bool ok = false;
+    const QString name = QInputDialog::getText(this, "Display state", "Name (hidden and see-through parts, exploded or not):", QLineEdit::Normal,
+                                               QString("Display State %1").arg(model_->doc().value("display_states", json::object()).size() + 1), &ok);
+    if (ok) saveDisplayState(name.trimmed());
+  });
+  menu.exec(QCursor::pos());
+}
+
 void MainWindow::addMate(const QString& typeIn) {
   const json& doc = model_->doc();
   if (!doc.contains("parts") || !doc["parts"].is_array() || doc["parts"].size() < 2) { noteStatus("Mate needs an assembly: two or more parts"); return; }
@@ -1638,6 +1879,7 @@ void MainWindow::addMate(const QString& typeIn) {
       const std::string t = !type.isEmpty() ? type.toStdString() : got.value("round", false) ? "concentric" : "coincident";
       json mate = {{"type", t}, {"face", got["a"]}, {"to", {{"part", fixed}, {"face", got["b"]}}}};
       if (t == "distance") mate["distance"] = 5;
+      if (t == "angle") mate["angle"] = 90;
       p["mates"].push_back(mate);
     }
     const QString err = edit({{{"op", "parts"}, {"value", parts}}}, "Mate " + QString::fromStdString(moving) + " to " + QString::fromStdString(fixed));
@@ -3541,6 +3783,19 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
         else if (item == "prevview") viewer_->previousView();
         else if (item.startsWith("view=")) viewer_->setView(item.mid(5));
         else if (item == "mate" || item.startsWith("mate=")) addMate(item.mid(5));
+        else if (item.startsWith("triad=")) {  // triad=part:axis:amount[:rotate]: Move with Triad, dragged that far
+          const QStringList t = item.mid(6).split(':');
+          toggleTriad(t.value(0));
+          if (t.size() >= 3) moveWithTriad(t.value(0), t.value(1).toInt(), t.value(2).toDouble(), t.value(3) == "rotate");
+        }
+        else if (item.startsWith("motion=")) {
+          runMotion(item.mid(7), false);
+          QElapsedTimer w;
+          w.start();
+          while (lastMotion_.is_null() && w.elapsed() < 60000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+        }
+        else if (item.startsWith("displaystate=save:")) saveDisplayState(item.mid(18));
+        else if (item.startsWith("displaystate=")) applyDisplayState(item.mid(13));
         else if (item == "draftanalysis") toggleDraftAnalysis();
         else if (item.startsWith("tip=")) lastTip_ = featureTip(item.mid(4));
         else if (item.startsWith("filter=")) treeFilter_->setText(item.mid(7));
@@ -3795,6 +4050,10 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       report["sectionProps"] = lastSectionProps_;
       if (viewer_->draftAnalysis()) { const auto c = viewer_->draftCounts(); report["draftAnalysis"] = {c[0], c[1], c[2]}; }
       report["exploded"] = viewer_->explodedParts();
+      report["triadPart"] = viewer_->triadPart().toStdString();
+      report["motion"] = lastMotion_;
+      report["displayState"] = displayState_.toStdString();
+      report["docParts"] = model_->doc().value("parts", json::array());
       report["activePart"] = activePart_.toStdString();
       report["viewCube"] = viewer_->viewCubeVisible();
       report["viewDir"] = [this]() { const auto d = viewer_->viewDirection(); return json::array({d[0], d[1], d[2]}); }();

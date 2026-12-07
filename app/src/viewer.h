@@ -137,6 +137,20 @@ public:
   // Exploded view: each part's drawing moved by its offset (display only; empty = collapse).
   void setExplode(const QHash<QString, cad::Vec3>& offsets);
   int explodedParts() const { return int(explode_.size()); }
+  // A part moved / turned in the view only (a triad drag, a motion study), on top of its explode
+  // offset. clearPartMotion(true) waits for the next model shown (so a part does not jump back
+  // before its new placement is built).
+  void setPartMotion(const QString& id, const gp_Trsf& t);
+  void clearPartMotion(bool onNextResult = false);
+  // Triad (SolidWorks Move with Triad): three arrows (x red, y green, z blue) on a part. Dragging
+  // an arrow tip moves the part along it; Ctrl + drag turns it about that axis. triadMoved says
+  // how far (mm or degrees); the caller writes the placement when finished.
+  void setTriad(const QString& part, const P3& center, double size);
+  void clearTriad();
+  QString triadPart() const { return triadPart_; }
+  QPointF triadTip(int axis) const;
+  // The drag as if the tip of arrow `axis` (pressed at `from`) went to `to` (also for tests).
+  void dragTriad(int axis, const QPointF& from, const QPointF& to, bool rotate, bool finished);
   const QSet<QString>& hiddenParts() const { return hiddenParts_; }
   const QSet<QString>& transparentParts() const { return transparentParts_; }
   // Renders the 3D view offscreen (works even when the window is covered).
@@ -185,6 +199,7 @@ signals:
   void markClicked(int uid);
   void depthDragged(double depth, bool finished);
   void depthEditRequested();
+  void triadMoved(const QString& part, int axis, double amount, bool rotate, bool finished);
   void hintChanged(const QString& hint);
   void viewChanged();
 
@@ -247,7 +262,19 @@ private:
   std::vector<Handle(Graphic3d_Camera)> viewBack_, viewForward_;
   qint64 lastWheelMs_ = 0;
   QHash<QString, cad::Vec3> explode_;
+  QHash<QString, gp_Trsf> motion_;
+  bool clearMotionOnResult_ = false;
   void applyExplode();
+  void locatePart(const QString& id);
+  QString triadPart_;
+  P3 triadCenter_{};
+  double triadSize_ = 0;
+  int triadAxis_ = -1;
+  bool triadRotate_ = false;
+  QPointF triadFrom_;
+  std::vector<Handle(AIS_InteractiveObject)> triadObjs_;
+  void drawTriad(const gp_Trsf& moved = gp_Trsf());
+  int triadAxisAt(const QPointF& p) const;
   Handle(AIS_InteractiveObject) viewCube_;
   bool clickViewCube(const QPointF& at);
   QList<Handle(SelectMgr_EntityOwner)> ownersUnder(const QPointF& at);
