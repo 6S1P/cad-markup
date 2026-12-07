@@ -96,13 +96,23 @@ QToolButton* CommandBar::addMenu(const QString& tab, const Command& head, const 
   addTab(tab);
   QHBoxLayout* row = rowOf_[tab];
   auto* b = makeButton(pageOf_[tab], head);
-  b->setPopupMode(QToolButton::InstantPopup);
+  // As in SolidWorks: the button runs the last item used (at first the first one); its arrow
+  // opens the list.
+  b->setPopupMode(QToolButton::MenuButtonPopup);
+  if (!items.isEmpty()) b->setProperty("defaultId", items.first().id);
+  connect(b, &QToolButton::clicked, this, [this, b]() {
+    const QString id = b->property("defaultId").toString();
+    if (!id.isEmpty()) emit triggered(id);
+  });
   auto* menu = new QMenu(b);
   for (const Command& c : items) {
     QAction* a = menu->addAction(theme::icon(c.icon), c.text);
     a->setToolTip(c.tip);
     const QString id = c.id;
-    connect(a, &QAction::triggered, this, [this, id]() { emit triggered(id); });
+    connect(a, &QAction::triggered, this, [this, b, id]() {
+      b->setProperty("defaultId", id);
+      emit triggered(id);
+    });
     commands_[tab] << c;
   }
   b->setMenu(menu);

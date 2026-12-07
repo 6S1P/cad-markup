@@ -149,6 +149,9 @@ void Viewer::init() {
   ctx_->HighlightStyle(Prs3d_TypeOfHighlight_LocalSelected)->SetColor(kHighlight);
   ctx_->HighlightStyle(Prs3d_TypeOfHighlight_LocalDynamic)->SetColor(Quantity_Color(0.95, 0.75, 0.45, Quantity_TOC_sRGB));
   ctx_->AddFilter(new HiddenFaceFilter(&hiddenFaces_, &faceMap_, &edgeMap_));
+  // Edges are one pixel wide: pick them within a few pixels (scaled for high-DPI screens), as
+  // SolidWorks does, instead of needing a pixel-exact click.
+  ctx_->SetPixelTolerance(int(std::lround(5 * devicePixelRatioF())));
   view_ = viewer_->CreateView();
   Handle(WNT_Window) wnd = new WNT_Window((Aspect_Handle)winId());
   view_->SetWindow(wnd);

@@ -410,7 +410,7 @@ void SketchEditor::draw(QPainter& painter) {
   relationMarks_.clear();
   if (!hasFrame_) return;
   painter.setRenderHint(QPainter::Antialiasing);
-  const QColor geometry("#70c7ff"), construction("#9aa0a8"), selected = theme::t().accent;
+  const QColor geometry("#1f6fe0"), construction("#7d848d"), selected = theme::t().accent;
   const QColor defined("#15181c"), conflict("#e86a61");
   auto underdefined = [this](int entity, int segment = -1) {
     if (entity < 0 || entity >= int(definition_.entities.size())) return true;
@@ -428,6 +428,7 @@ void SketchEditor::draw(QPainter& painter) {
   };
   auto polyline = [&painter](const QVector<QPointF>& points) {
     if (points.size() < 2) return;
+    painter.setBrush(Qt::NoBrush);  // lines, never a filled shape (a label's brush may be left over)
     QPainterPath path(points.first());
     for (int i = 1; i < points.size(); ++i) path.lineTo(points[i]);
     painter.drawPath(path);
@@ -474,7 +475,7 @@ void SketchEditor::draw(QPainter& painter) {
       const QPointF a = point(e["a"]), b = point(e["b"]);
       polyline(project({a, b}));
       drawDimension(painter, screen({float((a.x() + b.x()) / 2), float((a.y() + b.y()) / 2)}) + QPointF(0, -15),
-                    QString::number(length(b - a), 'g', 7) + " mm",
+                    QString::number(std::round((length(b - a)) * 100) / 100, 'g', 10) + " mm",
                     {"", {}, length(b - a), i, -1, Dimension::Kind::Line});
     } else if (type == "rectangle") {
       const double w = number(e, "width"), h = number(e, "height");
@@ -484,9 +485,9 @@ void SketchEditor::draw(QPainter& painter) {
       const QPointF p[4] = {c + QPointF(-w / 2, -h / 2), c + QPointF(w / 2, -h / 2),
                             c + QPointF(w / 2, h / 2), c + QPointF(-w / 2, h / 2)};
       polyline(project({p[0], p[1], p[2], p[3], p[0]}));
-      drawDimension(painter, screen({c.x(), c.y() - h / 2}) + QPointF(0, 20), QString::number(w, 'g', 7) + " mm",
+      drawDimension(painter, screen({c.x(), c.y() - h / 2}) + QPointF(0, 20), QString::number(std::round((w) * 100) / 100, 'g', 10) + " mm",
                     {"entities." + QString::number(i) + ".width", {}, w, i, -1, Dimension::Kind::Field});
-      drawDimension(painter, screen({c.x() + w / 2, c.y()}) + QPointF(38, 0), QString::number(h, 'g', 7) + " mm",
+      drawDimension(painter, screen({c.x() + w / 2, c.y()}) + QPointF(38, 0), QString::number(std::round((h) * 100) / 100, 'g', 10) + " mm",
                     {"entities." + QString::number(i) + ".height", {}, h, i, -1, Dimension::Kind::Field});
     } else if (type == "circle") {
       const QPointF c = e.contains("center") ? point(e["center"]) : QPointF();
@@ -500,7 +501,7 @@ void SketchEditor::draw(QPainter& painter) {
       painter.drawLine(screen({c.x() - 1, c.y()}), screen({c.x() + 1, c.y()}));
       painter.drawLine(screen({c.x(), c.y() - 1}), screen({c.x(), c.y() + 1}));
       drawDimension(painter, screen({c.x() + r * 0.7, c.y() + r * 0.7}) + QPointF(28, -12),
-                    "Ø " + QString::number(2 * r, 'g', 7) + " mm",
+                    "Ø " + QString::number(std::round((2 * r) * 100) / 100, 'g', 10) + " mm",
                     {e.contains("d") ? "entities." + QString::number(i) + ".d" : "", {}, 2 * r, i, -1, Dimension::Kind::Circle});
     } else if (type == "polygon") {
       QVector<QPointF> points;
@@ -518,7 +519,7 @@ void SketchEditor::draw(QPainter& painter) {
           polyline(project({a, b}));
           if (chosen)
             drawDimension(painter, screen({(a.x() + b.x()) / 2, (a.y() + b.y()) / 2}) + QPointF(0, -14),
-                          QString::number(length(b - a), 'g', 7) + " mm",
+                          QString::number(std::round((length(b - a)) * 100) / 100, 'g', 10) + " mm",
                           {"", {}, length(b - a), i, s, Dimension::Kind::Line});
           a = b;
         } else {
@@ -742,6 +743,11 @@ void SketchEditor::render(QPainter& painter, const QSize& size) {
 
 void SketchEditor::paintEvent(QPaintEvent*) {
   QPainter painter(this);
+  // Windows sends clicks on fully transparent pixels of a see-through window to the window below
+  // (the 3D view, which then selects faces): an almost invisible fill keeps every click here.
+  painter.setCompositionMode(QPainter::CompositionMode_Source);
+  painter.fillRect(rect(), QColor(0, 0, 0, 1));
+  painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
   draw(painter);
 }
 

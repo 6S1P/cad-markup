@@ -337,6 +337,7 @@ private:
   bool editSelectionBusy_ = false;
   bool editPrePick_ = true, editFullAfterPick_ = false;
   QVector<int> editSelectionIds_;
+  QString pendingSketchTool_;  // a sketch tool clicked with no sketch open: used once the sketch starts
   BuildPtr editPreDisplay_;
   cad::Shape editPreShape_;
   QString editPreDisplayId_;

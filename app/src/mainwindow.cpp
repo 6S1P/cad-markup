@@ -388,8 +388,15 @@ void MainWindow::buildUi() {
   });
   connect(viewer_, &Viewer::picked, this, [this](const QList<Pick>& picks) {
     if (!editId_.isEmpty() && editPrePick_ && !editPanel_->pickKind().isEmpty()) {
+      // The view keeps the whole selection (the feature's edges plus the click), so toggle the one
+      // the click changed: a new edge is added, one that was there is taken out.
+      QList<int> now;
       for (const Pick& p : picks)
-        if (p.kind == editPanel_->pickKind()) { toggleEditPick(p.index); break; }
+        if (p.kind == editPanel_->pickKind()) now << p.index;
+      for (int index : now)
+        if (!editSelectionIds_.contains(index)) { toggleEditPick(index); return; }
+      for (int index : editSelectionIds_)
+        if (!now.contains(index)) { toggleEditPick(index); return; }
       return;
     }
     QStringList owners;
@@ -625,8 +632,11 @@ void MainWindow::runCommand(const QString& id) {
   if (id.startsWith("sk-")) {
     const QString tool = id.mid(3);
     if (editId_.isEmpty() || editMode_ != "sketch") {
-      noteStatus("Open a sketch first: click Sketch, or select one and click Sketch");
-      return;
+      if (tool == "construction") { noteStatus("Open a sketch first: click Sketch, or select one and click Sketch"); return; }
+      // As in SolidWorks: a sketch tool with no sketch open starts one (on the selected face or
+      // sketch, else the plane you pick) with that tool ready.
+      runCommand("sketch");
+      if (editId_.isEmpty() || editMode_ != "sketch") { pendingSketchTool_ = tool; return; }
     }
     if (tool == "construction") { sketchEditor_->toggleConstruction(); return; }
     lastCommand_ = id;
@@ -634,6 +644,7 @@ void MainWindow::runCommand(const QString& id) {
     return;
   }
   if (id == "sketch" || id == "exit-sketch") {
+    pendingSketchTool_.clear();
     if (!editId_.isEmpty() && editMode_ == "sketch") { acceptEdit(); return; }
     if (id == "exit-sketch") return;
     for (const QString& sel : tree_->selectedIds())
@@ -1024,7 +1035,8 @@ void MainWindow::newSketch(const json& plane) {
     return;
   }
   showEditTarget(f, true);
-  sketchEditor_->setTool("line");
+  sketchEditor_->setTool(pendingSketchTool_.isEmpty() ? QString("line") : pendingSketchTool_);
+  pendingSketchTool_.clear();
 }
 
 // S: the commands for what you are doing, at the cursor.
@@ -4185,6 +4197,17 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
           else viewer_->setPicks(picks);
           if (editId_.isEmpty()) updateDepthHandle();  // Instant3D arrow, as a click shows it
         }
+        else if (item.startsWith("viewpick=")) {  // viewpick=edge:N: a click in the view on that edge, inside a command
+          // The view sends its whole selection (the feature's edges, with the clicked one toggled).
+          const QString kind = item.mid(9).section(':', 0, 0);
+          const int n = item.mid(9).section(':', 1).toInt();
+          QList<int> now(editSelectionIds_.begin(), editSelectionIds_.end());
+          if (now.contains(n)) now.removeAll(n);
+          else now << n;
+          QList<Pick> picks;
+          for (int i : now) picks.push_back(Pick{kind, i, {}});
+          emit viewer_->picked(picks);
+        }
         else if (item == "accept") acceptEdit();
         else if (item == "undo") undoAct_->trigger();
         else if (item == "prevview") viewer_->previousView();
@@ -4492,6 +4515,8 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       for (const QString& id : tree_->selectedIds()) selected.push_back(id.toStdString());
       report["selected"] = selected;
       report["editing"] = editId_.toStdString();
+      report["editPicks"] = int(editSelectionIds_.size());
+      report["sketchTool"] = sketchEditor_->tool().toStdString();
       report["editMode"] = editMode_.toStdString();
       report["commandTab"] = commands_ ? commands_->currentTab().toStdString() : "";
       report["cornerVisible"] = corner_ && corner_->isVisible();

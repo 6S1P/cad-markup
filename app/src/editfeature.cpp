@@ -656,6 +656,9 @@ void EditFeaturePanel::setStatus(const cad::FeatureStatus* status) {
   repair_->hide();
   fixOp_ = json();
   if (!status || (status->message.empty() && status->warning.empty())) return;
+  // A new fillet / chamfer / shell has nothing picked yet: the Edges / Faces box already says to
+  // click the model, so that is not shown as an error.
+  if (status->message.find("needs \"edges\" or \"faces\"") != std::string::npos) return;
   QString text = QString::fromStdString(status->message.empty() ? "⚠ " + status->warning : status->message);
   if (!status->suggestion.empty()) text += "\n→ " + QString::fromStdString(status->suggestion);
   error_->setText(text);

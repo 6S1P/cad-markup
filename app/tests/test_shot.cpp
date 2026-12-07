@@ -649,6 +649,20 @@ int main(int argc, char** argv) {
     check(parts["selected"].toArray().size() == 8, "tree: Shift-click selects every part from the first to the second (all 8 features)");
     QJsonObject fillet2 = commandRun("fillet-live", examples.filePath("bracket.cad.json"), "fillet;pick=edge:0");
     check(fillet2["previewOverlay"].toInt() > 0, "command fillet: the fillet shows yellow while edges are picked, before OK");
+    {  // One fillet on several edges of different kinds, each added by a click in the view
+      const QString bracket = examples.filePath("bracket.cad.json");
+      QJsonObject mixed = commandRun("fillet-mixed", bracket, "fillet;wait=1500;viewpick=edge:4;wait=2000;viewpick=edge:6;wait=2000;viewpick=edge:7;wait=2000");
+      check(mixed["editPicks"].toInt() == 3 && mixed["errors"].toInt() == 0 && mixed["volume"].toDouble() < 22264,
+            "fillet: clicking a straight edge, then two hole edges, keeps all three in the one fillet");
+      QJsonObject off = commandRun("fillet-unpick", bracket, "fillet;wait=1500;viewpick=edge:4;wait=2000;viewpick=edge:6;wait=2000;viewpick=edge:4;wait=2000");
+      check(off["editPicks"].toInt() == 1, "fillet: clicking a picked edge again takes only that edge out");
+      QJsonObject circle = commandRun("sk-no-sketch", bracket, "select=base_sketch;sk-circle");
+      check(circle["editing"].toString() == "base_sketch" && circle["sketchTool"].toString() == "circle",
+            "sketch: Circle with a sketch selected (none open) opens it with the circle tool");
+      QJsonObject onFace = commandRun("sk-on-face", bracket, "pickfeature=base;sk-circle;wait=2000");
+      check(onFace["editMode"].toString() == "sketch" && onFace["sketchTool"].toString() == "circle",
+            "sketch: Circle with a face picked starts a sketch on it with the circle tool");
+    }
     auto partOfNew = [](const QJsonObject& rep) { const QJsonArray a = rep["docFeatures"].toArray(); return a.isEmpty() ? QString() : a.last().toObject()["part"].toString(); };
     check(partOfNew(commandRun("part-row", folders, "partclick=box;chamfer")) == "box", "assembly: a chamfer with the Box part row selected goes in Box (not the last part)");
     check(partOfNew(commandRun("part-face", folders, "pick=face:0;shell")) == "box", "assembly: a shell on a picked Box face goes in Box");
