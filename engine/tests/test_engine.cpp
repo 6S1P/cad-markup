@@ -1152,3 +1152,72 @@ TEST_CASE("sheet metal, weldments, mold, thicken") {
     {"id": "th", "type": "thicken", "faces": {"near": [[0, 0, 10]]}, "thickness": 3}])"));
   CHECK(kernel().volume(t.body) == doctest::Approx(1300));
 }
+
+TEST_CASE("later items: flat pattern, miters, knit, trim, up to next, twisted sweep, unrolled wrap") {
+  Engine e(kernel());
+  // Flat pattern: 40 x 20 x 2 base, a 10 mm flange on the +x edge, sharp bend, K = 0.5:
+  // the blank runs 10 + pi/2 * 0.5 * 2 past the edge.
+  auto fp = build(e, doc(R"([{"id": "s", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "center": [20, 10], "width": 40, "height": 20}]},
+    {"id": "bf", "type": "base_flange", "sketch": "s", "thickness": 2},
+    {"id": "ef", "type": "edge_flange", "edge": {"near": [[40, 10, 2]]}, "thickness": 2, "length": 10},
+    {"id": "fp", "type": "flat_pattern", "k_factor": 0.5}])"));
+  const double ext = 10 + kPi / 2;
+  CHECK(kernel().bounds(fp.body)[1].x == doctest::Approx(40 + ext));
+  CHECK(kernel().bounds(fp.body)[1].z == doctest::Approx(2));
+  CHECK(kernel().volume(fp.body) == doctest::Approx(2 * 20 * (40 + ext)));
+  // With a 1 mm bend radius the blank is 2r shorter plus the bigger allowance.
+  auto fr = build(e, doc(R"([{"id": "s", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "center": [20, 10], "width": 40, "height": 20}]},
+    {"id": "bf", "type": "base_flange", "sketch": "s", "thickness": 2},
+    {"id": "ef", "type": "edge_flange", "edge": {"near": [[40, 10, 2]]}, "thickness": 2, "length": 10, "radius": 1},
+    {"id": "fp", "type": "flat_pattern", "k_factor": 0.5}])"));
+  CHECK(kernel().bounds(fr.body)[1].x == doctest::Approx(40 + 10 - 2 + kPi / 2 * 2));
+  // Mitered weldment: an L of two 100 mm lines, 20 mm solid bar: each bar is mitered at 45 degrees,
+  // so together they fill exactly the outer L (no overlap, no gap).
+  auto mw = build(e, doc(R"([{"id": "s", "type": "sketch", "plane": "XY", "entities": [{"type": "path", "open": true, "start": [0, 0], "segments": [{"line": [100, 0]}, {"line": [100, 100]}]}]},
+    {"id": "m", "type": "structural_member", "sketch": "s", "size": 20}])"));
+  CHECK(kernel().volume(mw.body) == doctest::Approx(20 * (100 * 20 + 100 * 20)).epsilon(1e-4));
+  CHECK(kernel().bounds(mw.body)[1].x == doctest::Approx(110));
+  CHECK(kernel().bounds(mw.body)[0].y == doctest::Approx(-10));
+  // Knit: six 10 x 10 patches sewn into a cube.
+  auto kn = build(e, doc(R"([{"id": "a", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+    {"id": "b", "type": "sketch", "plane": "XY", "offset": 10, "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+    {"id": "c", "type": "sketch", "plane": "YZ", "offset": 5, "entities": [{"type": "rectangle", "center": [0, 5], "width": 10, "height": 10}]},
+    {"id": "d", "type": "sketch", "plane": "YZ", "offset": -5, "entities": [{"type": "rectangle", "center": [0, 5], "width": 10, "height": 10}]},
+    {"id": "f", "type": "sketch", "plane": "XZ", "offset": 5, "entities": [{"type": "rectangle", "center": [0, 5], "width": 10, "height": 10}]},
+    {"id": "g", "type": "sketch", "plane": "XZ", "offset": -5, "entities": [{"type": "rectangle", "center": [0, 5], "width": 10, "height": 10}]},
+    {"id": "k", "type": "knit", "sketches": ["a", "b", "c", "d", "f", "g"]}])"));
+  CHECK(kernel().volume(kn.body) == doctest::Approx(1000).epsilon(1e-6));
+  // Trim: a 10 mm cube cut at z = 4.
+  auto tr = build(e, doc(R"([{"id": "s", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+    {"id": "x", "type": "extrude", "sketch": "s", "depth": 10},
+    {"id": "t", "type": "trim", "plane": "XY", "offset": 4}])"));
+  CHECK(kernel().volume(tr.body) == doctest::Approx(400));
+  // Up To Next: a boss from z = 0 up to the underside of a plate floating at z = 20..25.
+  auto un = build(e, doc(R"([{"id": "s", "type": "sketch", "plane": "XY", "offset": 20, "entities": [{"type": "rectangle", "width": 30, "height": 30}]},
+    {"id": "plate", "type": "extrude", "sketch": "s", "depth": 5},
+    {"id": "s2", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 4, "height": 4}]},
+    {"id": "boss", "type": "extrude", "sketch": "s2", "end": "up_to_next"}])"));
+  CHECK(kernel().volume(un.body) == doctest::Approx(30 * 30 * 5 + 16 * 20));
+  // Twisted sweep: a 4 x 2 rectangle along 20 mm, turning 90 degrees: same volume, twisted.
+  auto tw = build(e, doc(R"([{"id": "p", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 4, "height": 2}]},
+    {"id": "path", "type": "sketch", "plane": "XZ", "entities": [{"type": "line", "a": [0, 0], "b": [0, 20]}]},
+    {"id": "sw", "type": "sweep", "sketch": "p", "path": "path", "twist": 90}])"));
+  CHECK(kernel().volume(tw.body) == doctest::Approx(8 * 20).epsilon(0.02));
+  const auto tb = kernel().bounds(tw.body);
+  CHECK(tb[1].y - tb[0].y > 3.5);  // turned: the 2 mm side swings round to 4 mm
+  // Unrolled wrap: a 4 x 4 square on the tangent plane, rolled onto r 10: its sides cover 4 mm of arc.
+  const std::string c = R"([{"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "circle", "center": [0, 0], "r": 10}]},
+    {"id": "body", "type": "extrude", "sketch": "s1", "depth": 30},
+    {"id": "s2", "type": "sketch", "plane": "YZ", "offset": 10, "entities": [{"type": "rectangle", "center": [0, 15], "width": 4, "height": 4}]},
+    {"id": "w", "type": "wrap", "sketch": "s2", "face": {"type": "cylinder"}, "depth": 1, "kind": ")";
+  const double base = kPi * 100 * 30;
+  // Emboss: the ring sector 0.4 rad wide between r 10 and 11, 4 tall.
+  CHECK(kernel().volume(build(e, doc(c + R"(emboss"}])")).body) - base == doctest::Approx(4 * 0.2 * (121 - 100)).epsilon(1e-3));
+  CHECK(base - kernel().volume(build(e, doc(c + R"(deboss"}])")).body) == doctest::Approx(4 * 0.2 * (100 - 81)).epsilon(1e-3));
+  // A long strip wraps most of the way round (a projection could not).
+  auto lw = build(e, doc(R"([{"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "circle", "center": [0, 0], "r": 10}]},
+    {"id": "body", "type": "extrude", "sketch": "s1", "depth": 30},
+    {"id": "s2", "type": "sketch", "plane": "YZ", "offset": 10, "entities": [{"type": "rectangle", "center": [0, 15], "width": 50, "height": 4}]},
+    {"id": "w", "type": "wrap", "sketch": "s2", "face": {"type": "cylinder"}, "depth": 1, "kind": "emboss"}])"));
+  CHECK(kernel().volume(lw.body) - base == doctest::Approx(4 * 2.5 * (121 - 100)).epsilon(1e-3));
+}

@@ -10,11 +10,11 @@ Status: todo / doing / PR #n.
 3. Convert Entities / Offset Entities from model edges - PR #76
 4. Tangent arc, sketch chamfer - PR #76
 5. Smart Dimension: line-point, angle between lines, circle diameter by clicking it - already there
-6. Extrude end conditions: Up To Vertex / Surface / Next, Offset From Surface, Direction 2, draft while extruding, thin feature - PR #76 (Up To Next later)
-7. Sweep and Loft - PR #76 (guide curves, twist later)
+6. Extrude end conditions: Up To Vertex / Surface / Next, Offset From Surface, Direction 2, draft while extruding, thin feature - PR #76; Up To Next PR #NA
+7. Sweep and Loft - PR #76; twist and end size PR #NA (guide curves not planned: a loft through sketches or an end size covers it)
 8. Fillet: variable radius, face fillet (all edges of a face), chamfer distance-distance - PR #77
 9. Draft feature - PR #77
-10. Rib, Wrap - PR #77 (wrap projects; true unrolled wrap later)
+10. Rib, Wrap - PR #77; true unrolled wrap PR #NA (projection still there as an option)
 11. Stable references: missing-reference warnings instead of silently moved picks - PR #77
 12. Undo / redo inside a feature edit (per field) - PR #77
 13. Rebuild-error icons in the tree + "What's wrong" list - PR #77
@@ -46,7 +46,7 @@ Status: todo / doing / PR #n.
 35. Customizable keyboard shortcuts - PR #79
 36. Appearances / textures - PR #79 (colors per feature or part; textures later)
 37. Drawings (2D views, dimensions, PDF / DXF) - PR #79 (front / top / right / iso views, hidden lines, overall dimensions, title block, PDF and DXF; detail views and more dimensions later)
-38. Sheet metal, weldments, mold tools, surfacing (knit, trim, thicken) - PR #79 (base and edge flange with bend radius, structural member tubes, mold core / cavity with shrinkage, Thicken; flat pattern, miters, knit / trim later)
+38. Sheet metal, weldments, mold tools, surfacing (knit, trim, thicken) - PR #79 (base and edge flange with bend radius, structural member tubes, mold core / cavity with shrinkage, Thicken); flat pattern with K-factor, mitered tube corners, Knit (sketch regions as surface patches) and Trim (by a plane) PR #NA (flat pattern ignores cuts made after the flanges; trim by a curved surface not planned)
 39. Pack and Go / file references - PR #79
 
 ## Smaller

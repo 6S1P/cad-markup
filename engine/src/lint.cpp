@@ -19,7 +19,8 @@ bool cosmetic(const std::string& type) { return type == "fillet" || type == "cha
 bool solidStep(const std::string& type) {
   return type == "extrude" || type == "revolve" || type == "linear_pattern" ||
          type == "circular_pattern" || type == "mirror" || type == "sweep" || type == "loft" ||
-         type == "base_flange" || type == "edge_flange" || type == "structural_member" || type == "thicken";
+         type == "base_flange" || type == "edge_flange" || type == "structural_member" || type == "thicken" ||
+         type == "knit" || type == "trim";
 }
 
 std::string number(double v) {

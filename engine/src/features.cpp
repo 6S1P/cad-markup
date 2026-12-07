@@ -429,9 +429,36 @@ std::string extrude(Kernel& k, const Feature& f, const Params& p, State& st) {
   // up_to_surface / offset_from_surface ("face": a face selector parallel to the sketch, "offset").
   const std::string end = str(f.data, "end", "blind");
   double depth = 0;
-  if (!through && (end == "up_to_vertex" || end == "up_to_surface" || end == "offset_from_surface")) {
+  if (!through && (end == "up_to_vertex" || end == "up_to_surface" || end == "offset_from_surface" || end == "up_to_next")) {
     double s = 0;  // signed distance from the sketch plane along its normal
-    if (end == "up_to_vertex") {
+    if (end == "up_to_next") {
+      // The nearest flat face of the body, parallel to the sketch and in front of it, that the
+      // profile's outline overlaps (seen along the normal).
+      if (!st.body) throw FeatureError("up to next needs a body to reach");
+      const double sign = dir == "reverse" ? -1 : 1;
+      const Frame& fr = sk.profile.frame;
+      auto box2 = [&](const std::array<Vec3, 2>& b) {
+        std::array<double, 4> r{1e300, 1e300, -1e300, -1e300};
+        for (int i = 0; i < 8; ++i) {
+          const Vec3 c{(i & 1) ? b[1].x : b[0].x, (i & 2) ? b[1].y : b[0].y, (i & 4) ? b[1].z : b[0].z};
+          const Vec2 q = fr.toLocal(c);
+          r = {std::min(r[0], q.x), std::min(r[1], q.y), std::max(r[2], q.x), std::max(r[3], q.y)};
+        }
+        return r;
+      };
+      const auto pb = box2(k.bounds(sk.region));
+      double best = 1e300;
+      const auto& fs = k.faces(st.body);
+      for (size_t i = 0; i < fs.size(); ++i) {
+        if (fs[i].kind != SurfaceKind::Plane || std::abs(std::abs(dot(fs[i].normal, n)) - 1) > 1e-6) continue;
+        const double d = sign * dot(fs[i].centroid - fr.origin, n);
+        if (d <= 1e-6 || d >= best) continue;
+        const auto fb = box2(fs[i].bounds);
+        if (fb[0] < pb[2] - 1e-6 && fb[2] > pb[0] + 1e-6 && fb[1] < pb[3] - 1e-6 && fb[3] > pb[1] + 1e-6) best = d;
+      }
+      if (best >= 1e300) throw FeatureError("up to next: nothing of the body is in front of the sketch", "flip the direction or use blind");
+      s = sign * best;
+    } else if (end == "up_to_vertex") {
       const json& v = need(f.data, "vertex", "extrude up to vertex");
       Vec3 at;
       if (v.is_string() && st.axes.count(v.get<std::string>())) at = st.axes.at(v.get<std::string>()).point;  // a reference point
@@ -498,14 +525,15 @@ std::string sketch3d(Kernel& k, const Feature& f, const Params& p, State& st) {
 }
 
 std::string sweep(Kernel& k, const Feature& f, const Params& p, State& st) {
-  (void)p;
   const SketchData& sk = sketchOf(f.data, st, "sweep");
   const std::string pathId = str(f.data, "path", "");
   const auto it = st.sketches.find(pathId);
   if (pathId.empty() || it == st.sketches.end()) throw FeatureError("sweep needs \"path\": the id of a sketch drawn before it");
   if (it->second->paths.empty() && !it->second->wire3d) throw FeatureError("the path sketch needs an open contour (a chain of lines or arcs)");
   const Shape spine = it->second->wire3d ? it->second->wire3d : k.spine(it->second->paths.front(), it->second->profile.frame);
-  const Shape tool = k.sweep(sk.region, spine);
+  const double twist = numOr(f.data, "twist", 0, p, "sweep twist"), endScale = numOr(f.data, "end_scale", 1, p, "sweep end scale");
+  if (endScale <= 0) throw FeatureError("sweep end_scale must be > 0");
+  const Shape tool = twist != 0 || endScale != 1 ? k.sweepTwist(sk.region, spine, twist, endScale) : k.sweep(sk.region, spine);
   return applyOp(k, st, tool, str(f.data, "op", st.body ? "add" : "new"), f.id);
 }
 
@@ -718,6 +746,11 @@ std::string baseFlange(Kernel& k, const Feature& f, const Params& p, State& st) 
   const double t = num(f.data, "thickness", p, "base flange");
   if (t <= 0) throw FeatureError("sheet thickness must be > 0");
   const Shape tool = k.prism(sk.region, sk.profile.frame.normal * t);
+  auto sheet = std::make_shared<State::Sheet>();
+  sheet->region = sk.region;
+  sheet->normal = sk.profile.frame.normal;
+  sheet->t = t;
+  st.sheet = sheet;
   return applyOp(k, st, tool, st.body ? "add" : "new", f.id);
 }
 
@@ -746,6 +779,11 @@ std::string edgeFlange(Kernel& k, const Feature& f, const Params& p, State& st) 
   const Shape plate = block(k, a - n * t, d * e.length, n * (L + t), s * t);
   const std::string w = applyOp(k, st, plate, "add", f.id);
   const double r = numOr(f.data, "radius", 0, p, "edge flange");
+  if (st.sheet) {  // remembered for the flat pattern
+    auto sheet = std::make_shared<State::Sheet>(*st.sheet);
+    sheet->flanges.push_back({a, d, e.length, n, s, L, t, std::max(0.0, r)});
+    st.sheet = sheet;
+  }
   if (r > 0) {  // round the bend: inner edge on the original edge, outer one on the outside corner
     auto nearest = [&](Vec3 at) {
       int best = -1;
@@ -771,8 +809,8 @@ std::string edgeFlange(Kernel& k, const Feature& f, const Params& p, State& st) 
   return w;
 }
 
-// {"type": "structural_member", "sketch": lines, "size": outer mm, "wall": mm}: weldments: a square
-// tube along every line of the sketch (corners overlap; mitered ends later).
+// {"type": "structural_member", "sketch": lines, "size": outer mm, "wall": mm, "corners": "miter" |
+// "overlap"}: weldments: a square tube along every line of the sketch, mitered where two meet.
 std::string structuralMember(Kernel& k, const Feature& f, const Params& p, State& st) {
   const auto found = st.sketches.find(str(f.data, "sketch", ""));
   if (found == st.sketches.end()) throw FeatureError("structural member needs \"sketch\": the id of a sketch of lines drawn before it");
@@ -780,13 +818,54 @@ std::string structuralMember(Kernel& k, const Feature& f, const Params& p, State
   if (sk.paths.empty()) throw FeatureError("structural member needs lines in its sketch");
   const double w = num(f.data, "size", p, "structural member"), wall = numOr(f.data, "wall", 0, p, "structural member");
   if (w <= 0 || wall < 0 || 2 * wall >= w) throw FeatureError("structural member: size must be > 0 and wall under half of it");
-  std::vector<Shape> tubes;
+  // Every straight piece; where exactly two pieces meet at an angle the corner is mitered: each tube
+  // runs on past the corner and is cut on the plane halfway between the two (corners: "overlap" skips it).
+  struct Piece { Vec3 a, b; };
+  std::vector<Piece> pieces;
   for (const Loop& path : sk.paths)
     for (const Segment& sg : path.segments) {
       const Vec3 a = sk.profile.frame.toWorld(sg.a), b = sk.profile.frame.toWorld(sg.b);
+      if (dot(b - a, b - a) >= 1e-12) pieces.push_back({a, b});
+    }
+  const bool miter = str(f.data, "corners", "miter") == "miter";
+  const auto box = [&] {
+    std::array<Vec3, 2> bb{pieces.front().a, pieces.front().a};
+    for (const Piece& q : pieces)
+      for (Vec3 v : {q.a, q.b}) {
+        bb[0] = {std::min(bb[0].x, v.x), std::min(bb[0].y, v.y), std::min(bb[0].z, v.z)};
+        bb[1] = {std::max(bb[1].x, v.x), std::max(bb[1].y, v.y), std::max(bb[1].z, v.z)};
+      }
+    return bb;
+  }();
+  const double big = 4 * (std::sqrt(dot(box[1] - box[0], box[1] - box[0])) + 2 * w);
+  auto ends = [&](size_t i, int end) { return end ? pieces[i].b : pieces[i].a; };
+  // For each piece end: the cut plane's normal (pointing to what is cut away), if mitered.
+  std::vector<std::array<Vec3, 2>> cutNormal(pieces.size(), {Vec3{}, Vec3{}});
+  if (miter)
+    for (size_t i = 0; i < pieces.size(); ++i)
+      for (int ei = 0; ei < 2; ++ei) {
+        const Vec3 at = ends(i, ei);
+        int count = 0;
+        Vec3 other;
+        for (size_t j = 0; j < pieces.size(); ++j)
+          for (int ej = 0; ej < 2; ++ej) {
+            if (j == i && ej == ei) continue;
+            const Vec3 q = ends(j, ej) - at;
+            if (dot(q, q) < 1e-10) { ++count; other = normalized(ej ? pieces[j].b - pieces[j].a : pieces[j].a - pieces[j].b); }
+          }
+        if (count != 1) continue;
+        const Vec3 out = normalized(ei ? pieces[i].b - pieces[i].a : pieces[i].a - pieces[i].b);
+        const Vec3 m = out - other;  // other points into the corner along its piece
+        if (dot(m, m) < 1e-10 || dot(out, other) > 1 - 1e-9) continue;  // straight on, or doubled back
+        cutNormal[i][size_t(ei)] = normalized(m);
+      }
+  std::vector<Shape> tubes;
+  for (size_t i = 0; i < pieces.size(); ++i) {
+      Vec3 a = pieces[i].a, b = pieces[i].b;
+      const Vec3 d = normalized(b - a);
+      if (dot(cutNormal[i][0], cutNormal[i][0]) > 0) a = a - d * (2 * w);
+      if (dot(cutNormal[i][1], cutNormal[i][1]) > 0) b = b + d * (2 * w);
       const Vec3 dv = b - a;
-      if (dot(dv, dv) < 1e-12) continue;
-      const Vec3 d = normalized(dv);
       const Vec3 u = anyPerpendicular(d), v = cross(d, u);
       Profile pr;
       pr.frame.origin = a;
@@ -801,8 +880,16 @@ std::string structuralMember(Kernel& k, const Feature& f, const Params& p, State
       };
       pr.loops.push_back(square(w / 2));
       if (wall > 0) pr.loops.push_back(square(w / 2 - wall));
-      tubes.push_back(k.prism(k.region(pr), dv));
-    }
+      Shape tube = k.prism(k.region(pr), dv);
+      for (int ei = 0; ei < 2; ++ei) {
+        const Vec3 m = cutNormal[i][size_t(ei)];
+        if (dot(m, m) == 0) continue;
+        const Vec3 at = ends(i, ei);
+        const Vec3 cu = anyPerpendicular(m), cv = cross(m, cu);
+        tube = k.boolean(tube, block(k, at - cu * (big / 2) - cv * (big / 2), cu * big, cv * big, m * big), Kernel::Bool::Cut).shape;
+      }
+      tubes.push_back(tube);
+  }
   if (tubes.empty()) throw FeatureError("structural member needs lines in its sketch");
   std::string warning;
   for (const Shape& tube : tubes) {
@@ -812,9 +899,60 @@ std::string structuralMember(Kernel& k, const Feature& f, const Params& p, State
   return warning;
 }
 
+// {"type": "flat_pattern", "k_factor": 0.44}: sheet metal unfolded. Each edge flange lies flat
+// beyond its edge: the sheet ends r short of the edge, the bend adds its allowance
+// BA = pi/2 (r + K t) and the flange the rest of its length (L - r). The body becomes the flat blank
+// (later cuts are not carried over).
+std::string flatPattern(Kernel& k, const Feature& f, const Params& p, State& st) {
+  if (!st.sheet) throw FeatureError("flat pattern needs a sheet metal part (a base flange) before it");
+  const double K = numOr(f.data, "k_factor", 0.44, p, "flat pattern");
+  if (K < 0 || K > 1) throw FeatureError("K-factor must be between 0 and 1");
+  const State::Sheet& sh = *st.sheet;
+  st.body = nullptr;
+  st.faceOwner.clear();
+  st.faceLook.clear();
+  applyOp(k, st, k.prism(sh.region, sh.normal * sh.t), "new", f.id);
+  for (const State::Flange& fl : sh.flanges) {
+    const double ba = kPi / 2 * (fl.r + K * fl.t);
+    const double out = ba + fl.L - fl.r;  // from r short of the edge
+    applyOp(k, st, block(k, fl.a - fl.n * fl.t - fl.s * fl.r, fl.d * fl.length, fl.s * (out + 0), fl.n * fl.t), "add", f.id);
+  }
+  return "";
+}
+
+// {"type": "knit", "sketches": [ids], "tolerance": mm, "op"}: surfacing Knit: the flat regions of
+// the sketches, taken as surface patches, sewn into a closed solid.
+std::string knit(Kernel& k, const Feature& f, const Params& p, State& st) {
+  const json& ids = need(f.data, "sketches", "knit");
+  if (!ids.is_array() || ids.empty()) throw FeatureError("knit needs \"sketches\": the surface patches (sketch regions) to sew");
+  std::vector<Shape> patches;
+  for (const json& id : ids) {
+    const auto it = st.sketches.find(id.is_string() ? id.get<std::string>() : "");
+    if (it == st.sketches.end() || !it->second->region) throw FeatureError("knit: " + id.dump() + " is not a sketch with a closed region before the knit");
+    patches.push_back(it->second->region);
+  }
+  const Shape solid = k.knit(k.compound(patches), numOr(f.data, "tolerance", 0.01, p, "knit"));
+  return applyOp(k, st, solid, str(f.data, "op", st.body ? "add" : "new"), f.id);
+}
+
+// {"type": "trim", "plane": a plane (as a sketch's), "offset", "flip": bool}: surfacing Trim / Cut
+// With Surface: everything on the plane normal's side is cut away (the other side with flip).
+std::string trim(Kernel& k, const Feature& f, const Params& p, State& st) {
+  if (!st.body) throw FeatureError("trim needs a body before it");
+  Frame fr = resolvePlane(k, need(f.data, "plane", "trim"), f.data, p, st);
+  const Vec3 m = f.data.value("flip", false) ? fr.normal * -1.0 : fr.normal;
+  const auto bb = k.bounds(st.body);
+  const double big = 4 * std::sqrt(dot(bb[1] - bb[0], bb[1] - bb[0])) + 10;
+  const Vec3 c = (bb[0] + bb[1]) * 0.5;
+  const Vec3 at = c - m * dot(c - fr.origin, m);  // the body's middle, on the plane
+  const Vec3 u = anyPerpendicular(m), v = cross(m, u);
+  return applyOp(k, st, block(k, at - u * (big / 2) - v * (big / 2), u * big, v * big, m * big), "cut", f.id);
+}
+
 // {"type": "wrap", "sketch": closed profile on a plane parallel to the axis, "face": a cylinder face,
-//  "depth", "kind": "emboss" | "deboss"}. Core: the profile is projected onto the near side of the
-// cylinder (a true unrolled wrap is later), raised or sunk depth mm.
+//  "depth", "kind": "emboss" | "deboss", "method": "unroll" | "project"}. Unroll (default) rolls the
+// sketch onto the cylinder (distance across the axis becomes arc length); project shoots it straight
+// at the near side. Either way it is raised or sunk depth mm.
 std::string wrap(Kernel& k, const Feature& f, const Params& p, State& st) {
   if (!st.body) throw FeatureError("wrap needs a body before it");
   const SketchData& sk = sketchOf(f.data, st, "wrap");
@@ -836,6 +974,15 @@ std::string wrap(Kernel& k, const Feature& f, const Params& p, State& st) {
   const Vec3 dir = perp * (-1 / dist);  // toward the axis
   if (std::abs(dot(fr.normal, dir)) < 0.99) throw FeatureError("the wrap sketch plane must be parallel to the cylinder's axis");
   const double R = cyl.radius, reach = R + depth + 1;
+  if (str(f.data, "method", "unroll") != "project") {
+    if (!emboss && depth >= R) throw FeatureError("wrap deboss depth must be less than the radius");
+    // Faces a little inside the surface so the tool overlaps the body (no coincident faces).
+    const double e = std::min(0.05 * R, 0.5);
+    const Shape tool = emboss ? k.wrapOnCylinder(sk.profile, cyl.center, axis, dir * -1.0, R, R - e, R + depth)
+                              : k.wrapOnCylinder(sk.profile, cyl.center, axis, dir * -1.0, R, R - depth, R + e);
+    const std::string w = applyOp(k, st, tool, emboss ? "add" : "cut", f.id);
+    return w.empty() ? selectorWarnings(warnings) : w;
+  }
   const Shape start = k.translate(sk.region, dir * (dist - reach));
   const Shape prism = k.prism(start, dir * reach);
   const auto box = k.bounds(st.body);
@@ -1404,6 +1551,9 @@ std::string runFeature(Kernel& k, const Feature& f, const Params& p, State& st) 
   if (f.type == "coordinate_system") return coordinateSystem(k, f, p, st);
   if (f.type == "point") return refPoint(k, f, p, st);
   if (f.type == "wrap") return wrap(k, f, p, st);
+  if (f.type == "flat_pattern") return flatPattern(k, f, p, st);
+  if (f.type == "knit") return knit(k, f, p, st);
+  if (f.type == "trim") return trim(k, f, p, st);
   if (f.type == "loft") return loft(k, f, p, st);
   if (f.type == "fillet") {
     if (!st.body) throw FeatureError("there is no body to fillet yet");

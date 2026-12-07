@@ -52,6 +52,20 @@ struct State {
     std::string op;  // "add" or "cut"
   };
   std::map<std::string, std::vector<Tool>> tools;
+  // Sheet metal: the base flange and every edge flange, so a flat pattern can unfold them.
+  struct Flange {
+    Vec3 a, d;          // the edge's start (on the sheet's top face) and direction
+    double length = 0;  // along the edge
+    Vec3 n, s;          // the sheet's top normal, and outward across the edge
+    double L = 0, t = 0, r = 0;  // flange length, thickness, inner bend radius
+  };
+  struct Sheet {
+    Shape region;  // the base flange's sketch region
+    Vec3 normal;   // its extrude direction
+    double t = 0;
+    std::vector<Flange> flanges;
+  };
+  std::shared_ptr<const Sheet> sheet;
   // Geometry checks: a full check after every add / cut is slow on big bodies, so by default
   // an add / cut only marks the body unchecked and the engine checks each part's final body
   // once. `checkEach` (set after that final check failed) checks every step, to name the culprit.

@@ -485,6 +485,9 @@ QWidget* MainWindow::buildCommandBar() {
   commands_->addCommand(F, C{"thicken", "thicken", "Thicken", "Grow the selected faces outward (surfacing)"});
   commands_->addCommand(F, C{"base-flange", "sheetmetal", "Base\nFlange", "Sheet metal: a plate from the selected sketch"});
   commands_->addCommand(F, C{"edge-flange", "sheetmetal", "Edge\nFlange", "Sheet metal: bend a flange up along the selected edge"});
+  commands_->addCommand(F, C{"flat-pattern", "sheetmetal", "Flat\nPattern", "Sheet metal: unfold the part into its flat blank (K-factor bend allowance)"});
+  commands_->addCommand(F, C{"knit", "thicken", "Knit\nSurface", "Surfacing: sew the selected sketches' regions (surface patches) into a closed solid"});
+  commands_->addCommand(F, C{"trim", "extrudeCut", "Trim", "Surfacing: cut the body with a plane, keeping one side"});
   commands_->addCommand(F, C{"structural-member", "structural", "Structural\nMember", "Weldments: square tube along the lines of the selected sketch"});
   commands_->addCommand(F, C{"cavity", "cavity", "Mold\nCavity", "Mold tools: core and cavity blocks around the part"});
   commands_->addCommand(F, C{"mate", "mate", "Mate", "Assembly: pick a face on the part to move, then a face on the part to mate it to (flat faces: coincident, round: concentric)"});
@@ -567,7 +570,7 @@ QWidget* MainWindow::buildCommandBar() {
 
 void MainWindow::runCommand(const QString& id) {
   static const QSet<QString> featureCommands = {"extrude", "extrude-cut", "revolve", "revolve-cut", "hole", "fillet",
-                                                 "sweep", "loft", "draft", "rib", "wrap", "thicken", "cavity", "base-flange", "edge-flange", "structural-member", "chamfer", "shell", "linear-pattern", "circular-pattern", "mirror",
+                                                 "sweep", "loft", "draft", "rib", "wrap", "thicken", "cavity", "base-flange", "edge-flange", "flat-pattern", "knit", "trim", "structural-member", "chamfer", "shell", "linear-pattern", "circular-pattern", "mirror",
                                                  "ref-plane", "ref-axis", "ref-midplane", "ref-csys", "ref-point"};
   if (featureCommands.contains(id)) {
     lastCommand_ = id;
@@ -651,6 +654,7 @@ void MainWindow::insertFeature(const QString& command) {
     {"revolve", {"revolve", "", "Revolve"}}, {"revolve-cut", {"revolve", "cut", "Cut-Revolve"}},
     {"thicken", {"thicken", "", "Thicken"}}, {"cavity", {"cavity", "", "Cavity"}}, {"base-flange", {"base_flange", "", "Base-Flange"}},
     {"edge-flange", {"edge_flange", "", "Edge-Flange"}}, {"structural-member", {"structural_member", "", "Structural Member"}},
+    {"flat-pattern", {"flat_pattern", "", "Flat-Pattern"}}, {"knit", {"knit", "", "Surface-Knit"}}, {"trim", {"trim", "", "Surface-Trim"}},
     {"draft", {"draft", "", "Draft"}}, {"rib", {"rib", "", "Rib"}}, {"wrap", {"wrap", "", "Wrap"}}, {"sweep", {"sweep", "", "Sweep"}}, {"loft", {"loft", "", "Loft"}},
     {"hole", {"hole", "", "Hole"}}, {"fillet", {"fillet", "", "Fillet"}}, {"chamfer", {"chamfer", "", "Chamfer"}},
     {"shell", {"shell", "", "Shell"}}, {"linear-pattern", {"linear_pattern", "", "LPattern"}},
@@ -760,6 +764,21 @@ void MainWindow::insertFeature(const QString& command) {
   } else if (type == "thicken") {
     f["faces"] = json::array();
     f["thickness"] = 2;
+  } else if (type == "flat_pattern") {
+    f["k_factor"] = 0.44;
+  } else if (type == "trim") {
+    f["plane"] = "XY";
+    f["offset"] = 0;
+  } else if (type == "knit") {
+    json ids = json::array();
+    for (const QString& id : selected)
+      if (featureOf(id).value("type", "") == "sketch") ids.push_back(id.toStdString());
+    if (ids.size() < 2) {
+      noteStatus("Select the sketches to knit (their regions are the surface patches) in the tree first");
+      return;
+    }
+    f["sketches"] = ids;
+    f["tolerance"] = 0.01;
   } else if (type == "cavity") {
     f["margin"] = 10;
     f["shrink"] = 0.5;

@@ -170,6 +170,18 @@ public:
   virtual Shape polyline3d(const std::vector<Vec3>& points, double cornerRadius) { (void)points; (void)cornerRadius; throw KernelError("this kernel cannot draw 3D sketches"); }
   // The region moved along the spine (Sweep).
   virtual Shape sweep(const Shape& region, const Shape& spine) { (void)region; (void)spine; throw KernelError("this kernel cannot sweep"); }
+  // Sweep with the profile turning twistDeg about the path and growing to endScale times its size
+  // by the end (a loft through copies of the profile placed along the path).
+  virtual Shape sweepTwist(const Shape& region, const Shape& spine, double twistDeg, double endScale) { (void)twistDeg; (void)endScale; return sweep(region, spine); }
+  // Knit (sew) faces into closed solids, joining edges closer than tol. Throws when nothing closes.
+  virtual Shape knit(const Shape& faces, double tol) { (void)faces; (void)tol; throw KernelError("this kernel cannot knit"); }
+  // Wrap (true unroll): the profile, drawn on a plane parallel to a cylinder's axis, rolled onto the
+  // cylinder (sketch distance across the axis = arc length at radius R) and filled between radii r0
+  // and r1. xdir points from the axis toward where the profile touches the cylinder.
+  virtual Shape wrapOnCylinder(const Profile& profile, Vec3 center, Vec3 axis, Vec3 xdir, double R, double r0, double r1) {
+    (void)profile; (void)center; (void)axis; (void)xdir; (void)R; (void)r0; (void)r1;
+    throw KernelError("this kernel cannot wrap");
+  }
   // A solid through the outer boundaries of the regions, in order (Loft).
   virtual Shape loft(const std::vector<Shape>& regions) { (void)regions; throw KernelError("this kernel cannot loft"); }
   // Thin feature: the band of the region within t of its edges (a wall t thick, inside).

@@ -288,6 +288,7 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
     end->addItem("Up To Vertex", "up_to_vertex");
     end->addItem("Up To Surface", "up_to_surface");
     end->addItem("Offset From Surface", "offset_from_surface");
+    end->addItem("Up To Next", "up_to_next");
     const std::string endKey = feature_.value("end", "blind");
     end->setCurrentIndex(endKey != "blind" && end->findData(QString::fromStdString(endKey)) >= 0
                              ? end->findData(QString::fromStdString(endKey))
@@ -318,7 +319,7 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
       const QString mode = end->currentData().toString();
       const bool both = mode == "mid" || mode == "through-both";
       const bool upTo = mode.startsWith("up_to") || mode == "offset_from_surface";
-      reverse->setEnabled(!both && !upTo);
+      reverse->setEnabled(!both && (!upTo || mode == "up_to_next"));
       auto show = [this](const char* key, bool on) {
         if (containers_.contains(key)) rows_->setRowVisible(containers_[key], on);
       };
@@ -457,11 +458,24 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
     addText("radius", "Bend radius", true);
     addSelectionFields("edges", "Edge (one straight edge of the sheet)");
   } else if (type_ == "structural_member") {
-    consumed_ << "sketch" << "size" << "wall";
+    consumed_ << "sketch" << "size" << "wall" << "corners";
     addSketchFields("sketch", "Layout sketch (lines)");
     editSketch();
     addText("size", "Square tube size", true);
     addText("wall", "Wall (0 = solid bar)", true);
+    addCombo("corners", "Corners", {"miter", "overlap"}, QString::fromStdString(feature_.value("corners", "miter")));
+  } else if (type_ == "flat_pattern") {
+    consumed_ << "k_factor";
+    addText("k_factor", "K-factor (0.44 = typical; 0.5 = neutral axis in the middle)", true);
+  } else if (type_ == "knit") {
+    consumed_ << "tolerance" << "op" << "sketches";
+    addText("tolerance", "Knit tolerance (gaps up to this close)", true);
+    op();
+  } else if (type_ == "trim") {
+    consumed_ << "plane" << "offset" << "flip";
+    addCombo("plane", "Trim plane", {"XY", "XZ", "YZ"}, feature_.contains("plane") && feature_["plane"].is_string() ? QString::fromStdString(feature_["plane"].get<std::string>()) : "XY");
+    addText("offset", "Offset", true);
+    addCheck("flip", "Keep the other side", feature_.value("flip", false));
   } else if (type_ == "rib") {
     consumed_ << "sketch" << "thickness" << "flip";
     addSketchFields("sketch", "Rib sketch (an open line)");
@@ -469,10 +483,11 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
     addText("thickness", "Thickness", true);
     addCheck("flip", "Flip material side", feature_.value("flip", false));
   } else if (type_ == "wrap") {
-    consumed_ << "sketch" << "face" << "depth" << "kind";
+    consumed_ << "sketch" << "face" << "depth" << "kind" << "method";
     addSketchFields("sketch", "Profile");
     editSketch();
     addCombo("kind", "Type", {"emboss", "deboss"}, QString::fromStdString(feature_.value("kind", "emboss")));
+    addCombo("method", "Method", {"unroll", "project"}, QString::fromStdString(feature_.value("method", "unroll")));
     addText("depth", "Depth", true);
     auto* face = new QPushButton(feature_.contains("face") ? "Face set · use the selected cylinder instead" : "Use the cylinder face selected in the view", form_);
     rows_->addRow("Face", face);
@@ -489,9 +504,11 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
     connect(neutral, &QPushButton::clicked, this, [this]() { emit faceSelectorRequested("neutral"); });
     addSelectionFields("faces", "Faces to draft (click the model to add or remove)");
   } else if (type_ == "sweep") {
-    consumed_ << "sketch" << "path" << "op";
+    consumed_ << "sketch" << "path" << "op" << "twist" << "end_scale";
     addSketchFields("sketch", "Profile");
     addSketchFields("path", "Path");
+    addText("twist", "Twist along path (°)", true);
+    addText("end_scale", "End size (× the profile)", true);
     op();
   } else if (type_ == "loft") {
     consumed_ << "op";

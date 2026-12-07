@@ -19,6 +19,16 @@
 #include <BinTools.hxx>
 #include <Standard_Version.hxx>
 #include <BRepAdaptor_Curve.hxx>
+#include <BRepAdaptor_CompCurve.hxx>
+#include <BRepBuilderAPI_MakeSolid.hxx>
+#include <BRepBuilderAPI_Sewing.hxx>
+#include <BRepFill.hxx>
+#include <BRepLib.hxx>
+#include <BRepTools_WireExplorer.hxx>
+#include <GCE2d_MakeSegment.hxx>
+#include <Geom2d_TrimmedCurve.hxx>
+#include <Geom_CylindricalSurface.hxx>
+#include <ShapeFix_Solid.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
@@ -712,6 +722,145 @@ public:
       thru.Build();
       if (!thru.IsDone()) throw KernelError("loft failed: the profiles do not connect");
       return wrap(thru.Shape());
+    });
+  }
+
+  Shape sweepTwist(const Shape& region, const Shape& path, double twistDeg, double endScale) override {
+    if (std::abs(twistDeg) < 1e-9 && std::abs(endScale - 1) < 1e-9) return sweep(region, path);
+    return guarded("twisted sweep", [&] {
+      if (!(endScale > 0)) throw KernelError("sweep end scale must be > 0");
+      TopExp_Explorer fx(occ(region), TopAbs_FACE);
+      if (!fx.More()) throw KernelError("sweep: the profile has no closed region");
+      const TopoDS_Wire profile = BRepTools::OuterWire(TopoDS::Face(fx.Current()));
+      BRepAdaptor_CompCurve cc(TopoDS::Wire(occ(path)));
+      const double t0 = cc.FirstParameter(), t1 = cc.LastParameter();
+      const int n = std::min(64, std::max(8, int(std::abs(twistDeg) / 10) + 8));
+      gp_Pnt p0;
+      gp_Vec d0;
+      cc.D1(t0, p0, d0);
+      gp_Dir tan0(d0);
+      gp_Dir x = std::abs(tan0.Z()) < 0.9 ? tan0.Crossed(gp_Dir(0, 0, 1)) : tan0.Crossed(gp_Dir(1, 0, 0));
+      const gp_Ax3 from(p0, tan0, x);
+      BRepOffsetAPI_ThruSections thru(Standard_True, Standard_False);
+      for (int i = 0; i <= n; ++i) {
+        const double f = double(i) / n;
+        gp_Pnt pt;
+        gp_Vec dv;
+        cc.D1(t0 + f * (t1 - t0), pt, dv);
+        const gp_Dir tan(dv);
+        gp_Vec xv = gp_Vec(x) - gp_Vec(tan) * gp_Vec(x).Dot(gp_Vec(tan));  // parallel transport
+        if (xv.Magnitude() < 1e-9) xv = gp_Vec(tan.Crossed(gp_Dir(0, 0, 1)));
+        x = gp_Dir(xv);
+        const double a = twistDeg * f * kPi / 180;
+        const gp_Dir xr(gp_Vec(x) * std::cos(a) + gp_Vec(tan.Crossed(x)) * std::sin(a));
+        gp_Trsf move;
+        move.SetDisplacement(from, gp_Ax3(pt, tan, xr));
+        gp_Trsf grow;
+        grow.SetScale(pt, 1 + (endScale - 1) * f);
+        thru.AddWire(TopoDS::Wire(BRepBuilderAPI_Transform(profile, grow * move, true).Shape()));
+      }
+      thru.CheckCompatibility(Standard_False);
+      thru.Build();
+      if (!thru.IsDone()) throw KernelError("twisted sweep failed: try less twist or a smoother path");
+      return wrap(thru.Shape());
+    });
+  }
+
+  Shape knit(const Shape& faces, double tol) override {
+    return guarded("knit", [&] {
+      BRepBuilderAPI_Sewing sew(tol);
+      for (TopExp_Explorer x(occ(faces), TopAbs_FACE); x.More(); x.Next()) sew.Add(x.Current());
+      sew.Perform();
+      TopoDS_Compound c;
+      BRep_Builder b;
+      b.MakeCompound(c);
+      int solids = 0, open = 0;
+      for (TopExp_Explorer x(sew.SewedShape(), TopAbs_SHELL); x.More(); x.Next()) {
+        const TopoDS_Shell shell = TopoDS::Shell(x.Current());
+        if (!BRep_Tool::IsClosed(shell)) { ++open; continue; }
+        BRepBuilderAPI_MakeSolid ms(shell);
+        if (!ms.IsDone()) { ++open; continue; }
+        ShapeFix_Solid fix(ms.Solid());
+        fix.Perform();
+        b.Add(c, fix.Solid());
+        ++solids;
+      }
+      if (!solids) throw KernelError(open ? "knit: the faces leave gaps, so they do not close up a solid (raise the tolerance?)" : "knit: no faces to knit");
+      return wrap(c);
+    });
+  }
+
+  Shape wrapOnCylinder(const Profile& profile, Vec3 center, Vec3 axis, Vec3 xdir, double R, double r0, double r1) override {
+    return guarded("wrap", [&] {
+      if (!(R > 0) || !(r0 > 0) || !(r1 > r0)) throw KernelError("wrap: bad radii");
+      const gp_Ax3 ax(P(center), D(axis), D(xdir));
+      const Vec3 ydir = cross(normalized(axis), normalized(xdir));
+      const Vec3 touch = center + normalized(xdir) * R;
+      // Each loop as a polygon in sketch coordinates, then in the cylinder's (angle, height).
+      std::vector<std::vector<Vec2>> polys;
+      for (size_t i = 0; i < profile.loops.size(); ++i) polys.push_back(buildLoop(profile.loops[i], profile.frame, i).poly);
+      auto uv = [&](Vec2 q) {
+        const Vec3 w = profile.frame.toWorld(q);
+        return gp_Pnt2d(dot(w - touch, ydir) / R, dot(w - center, normalized(axis)));
+      };
+      auto solidAt = [&](const std::vector<Vec2>& poly) {
+        std::vector<gp_Pnt2d> pts;
+        for (Vec2 q : poly) pts.push_back(uv(q));
+        double area = 0;
+        for (size_t i = 0; i < pts.size(); ++i) {
+          const gp_Pnt2d& a = pts[i];
+          const gp_Pnt2d& b = pts[(i + 1) % pts.size()];
+          area += a.X() * b.Y() - b.X() * a.Y();
+        }
+        if (area < 0) std::reverse(pts.begin(), pts.end());
+        if (std::abs(area) < 1e-12) throw KernelError("wrap: a loop has no area");
+        // One face per radius with the same (angle, height) outline, then sides between them.
+        auto faceAt = [&](double r) {
+          Handle(Geom_CylindricalSurface) surf = new Geom_CylindricalSurface(ax, r);
+          BRepBuilderAPI_MakeWire mw;
+          for (size_t i = 0; i < pts.size(); ++i) {
+            const gp_Pnt2d& a = pts[i];
+            const gp_Pnt2d& b = pts[(i + 1) % pts.size()];
+            if (a.Distance(b) < 1e-12) continue;
+            Handle(Geom2d_TrimmedCurve) seg = GCE2d_MakeSegment(a, b).Value();
+            mw.Add(BRepBuilderAPI_MakeEdge(seg, surf).Edge());
+          }
+          TopoDS_Wire w = mw.Wire();
+          BRepLib::BuildCurves3d(w);
+          BRepBuilderAPI_MakeFace mf(surf, w, true);
+          if (!mf.IsDone()) throw KernelError("wrap: cannot lay the profile on the cylinder");
+          ShapeFix_Face fix(mf.Face());
+          fix.Perform();
+          return std::make_pair(fix.Face(), w);
+        };
+        const auto inner = faceAt(r0), outer = faceAt(r1);
+        BRepBuilderAPI_Sewing sew(1e-6);
+        sew.Add(inner.first);
+        sew.Add(outer.first);
+        BRepTools_WireExplorer ei(inner.second), eo(outer.second);
+        for (; ei.More() && eo.More(); ei.Next(), eo.Next()) sew.Add(BRepFill::Face(ei.Current(), eo.Current()));
+        sew.Perform();
+        TopExp_Explorer sx(sew.SewedShape(), TopAbs_SHELL);
+        if (!sx.More()) throw KernelError("wrap: the wrapped profile does not close up");
+        BRepBuilderAPI_MakeSolid ms(TopoDS::Shell(sx.Current()));
+        ShapeFix_Solid fix(ms.Solid());
+        fix.Perform();
+        return fix.Solid();
+      };
+      // Nesting: even depth adds, odd depth (holes) cuts.
+      TopoDS_Shape result;
+      std::vector<TopoDS_Shape> holes;
+      for (size_t i = 0; i < polys.size(); ++i) {
+        int depth = 0;
+        for (size_t j = 0; j < polys.size(); ++j)
+          if (j != i && insidePoly(polys[j], polys[i].front())) ++depth;
+        const TopoDS_Shape s = solidAt(polys[i]);
+        if (depth % 2) holes.push_back(s);
+        else result = result.IsNull() ? s : BRepAlgoAPI_Fuse(result, s).Shape();
+      }
+      if (result.IsNull()) throw KernelError("wrap: nothing to wrap");
+      for (const TopoDS_Shape& h : holes) result = BRepAlgoAPI_Cut(result, h).Shape();
+      return wrap(result);
     });
   }
 

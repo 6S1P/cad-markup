@@ -792,6 +792,9 @@ int main(int argc, char** argv) {
             "opening another model shows only that model (nothing of the last one stays)");
       check(panel["panelGroups"].toArray().size() == 2 && panel["panelRows"].toInt() < open["panelRows"].toInt(),
             "edit panel: group boxes fold away");
+      const QJsonObject trimmed = commandRun("trim", bracket, "trim;set=offset:3;accept");
+      check(trimmed["statuses"].toObject()["trim1"].toString() == "ok" && std::abs(trimmed["volume"].toDouble() - 7113.33) < 1,
+            "Surface Trim cuts the bracket at z = 3 (only the base plate stays)");
     }
     QJsonObject dropped = commandRun("extrude-cancel", folders, "select=lid_sketch;extrude-cut;cancel");
     check(dropped["editing"].toString().isEmpty() && !hasFeature(dropped, "Cut-Extrude1"),

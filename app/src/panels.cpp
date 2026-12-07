@@ -243,7 +243,7 @@ QString typeLabel(const QString& type) {
                                             {"linear_pattern", "pattern"}, {"circular_pattern", "pattern"}, {"mirror", "mirror"},
                                             {"sweep", "sweep"}, {"loft", "loft"}, {"draft", "draft"}, {"rib", "rib"}, {"wrap", "wrap"},
                                             {"thicken", "thicken"}, {"cavity", "cavity"}, {"base_flange", "base flange"}, {"edge_flange", "edge flange"},
-                                            {"structural_member", "structural member"}, {"sketch3d", "3D sketch"}};
+                                            {"structural_member", "structural member"}, {"flat_pattern", "flat pattern"}, {"knit", "knit"}, {"trim", "trim"}, {"sketch3d", "3D sketch"}};
   return m.value(type, type);
 }
 }  // namespace
