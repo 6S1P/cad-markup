@@ -719,7 +719,8 @@ int main(int argc, char** argv) {
       QJsonObject rib = commandRun("rib", rw, "select=rs;rib;accept");
       check(hasFeature(rib, "Rib1") && std::abs(rib["volume"].toDouble() - before - 588) < 15, "command rib: a 2 mm gusset fills the corner (around the post)");
       QJsonObject wrap = commandRun("wrap", rw, "select=lbl;wrap;accept");
-      check(hasFeature(wrap, "Wrap1") && std::abs(wrap["volume"].toDouble() - before - 9) < 0.5, "command wrap: a 3 x 3 square raised 1 mm on the post");
+      check(hasFeature(wrap, "Wrap1") && std::abs(wrap["volume"].toDouble() - before - 9.9) < 0.1,
+            "command wrap: a 3 x 3 square rolled onto the r 5 post, raised 1 mm (9 + 4.5 / r)");
       QJsonObject draft = commandRun("draft", rw, R"(draft;set=faces:[{"normal":"+x","feature":"base"}];accept)");
       check(hasFeature(draft, "Draft1") && draft["volume"].toDouble() < before - 1, "command draft: the base's end face leans in");
       const double r2 = commandRun("edit-r2", bracket, "fillet;pick=edge:0;set=r:2")["volume"].toDouble();
