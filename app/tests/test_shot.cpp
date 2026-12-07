@@ -663,6 +663,24 @@ int main(int argc, char** argv) {
       check(onFace["editMode"].toString() == "sketch" && onFace["sketchTool"].toString() == "circle",
             "sketch: Circle with a face picked starts a sketch on it with the circle tool");
     }
+    {  // Sketch geometry drawn by hand drags and deletes, as in SolidWorks
+      const QString bracket = examples.filePath("bracket.cad.json");
+      auto only = [](const QJsonObject& rep) { const QJsonArray a = rep["sketchEntities"].toArray(); return a.size() == 1 ? a[0].toObject() : QJsonObject(); };
+      const QJsonObject corner = only(commandRun("sk-drag-corner", bracket, "sketch=XY;tool=rectangle;at=0,0;at=20,10;tool=select;skdrag=20,10,30,15"));
+      check(std::abs(corner["width"].toDouble() - 30) < 0.3 && std::abs(corner["height"].toDouble() - 15) < 0.3,
+            "sketch: dragging a rectangle's far corner resizes it (20 x 10 -> 30 x 15)");
+      const QJsonObject side = only(commandRun("sk-drag-side", bracket, "sketch=XY;tool=rectangle;at=0,0;at=20,10;tool=select;skdrag=10,0,10,-5"));
+      check(std::abs(side["width"].toDouble() - 20) < 1e-6 && std::abs(side["height"].toDouble() - 15) < 0.3,
+            "sketch: dragging a rectangle's bottom side down makes it taller");
+      const QJsonObject line = only(commandRun("sk-drag-line", bracket, "sketch=XY;tool=line;at=0,30;at=20,30;endchain;tool=select;skdrag=10,30,10,40"));
+      check(std::abs(line["start"].toArray()[1].toDouble() - 40) < 0.3, "sketch: dragging a line moves it");
+      const QJsonObject circle = only(commandRun("sk-drag-circle", bracket, "sketch=XY;tool=circle;at=0,0;at=5,0;tool=select;skdrag=5,0,8,0"));
+      check(std::abs(circle["r"].toDouble() - 8) < 0.3, "sketch: dragging a circle's edge changes its radius");
+      const QJsonObject rest = only(commandRun("sk-delete-side", bracket, "sketch=XY;tool=rectangle;at=0,0;at=20,10;tool=select;at=10,0;skdelete"));
+      check(rest["type"].toString() == "path" && rest["segments"].toArray().size() == 3, "sketch: Delete on one rectangle side leaves the other three");
+      const QJsonObject gone = commandRun("sk-delete-line", bracket, "sketch=XY;tool=line;at=0,0;at=20,0;endchain;tool=select;at=10,0;skdelete");
+      check(gone["sketchEntities"].toArray().isEmpty(), "sketch: Delete removes a selected line");
+    }
     auto partOfNew = [](const QJsonObject& rep) { const QJsonArray a = rep["docFeatures"].toArray(); return a.isEmpty() ? QString() : a.last().toObject()["part"].toString(); };
     check(partOfNew(commandRun("part-row", folders, "partclick=box;chamfer")) == "box", "assembly: a chamfer with the Box part row selected goes in Box (not the last part)");
     check(partOfNew(commandRun("part-face", folders, "pick=face:0;shell")) == "box", "assembly: a shell on a picked Box face goes in Box");

@@ -33,6 +33,10 @@ public:
   // Drags a point of an entity ("a", "center", "points.2", "segments.0.line", ...) to x, y (mm)
   // and lets go, as the mouse would. False if the point is fixed by its numbers.
   bool dragPoint(int entity, const QString& field, double x, double y);
+  // A mouse drag in the select tool from one sketch point to another (mm): what a hand drag does.
+  void dragFromTo(double x0, double y0, double x1, double y1);
+  // Delete / Backspace: the selected entity, or only the picked side of a rectangle or chain.
+  bool deleteSelected();
   // Smart Dimension without the mouse: a length (b < 0), or a distance or angle between two
   // entities (or their points, e.g. "b" or "center"), set to `value` (a number or expression).
   bool addDimension(int a, const QString& pointA, int b, const QString& pointB, const QString& value);
@@ -163,4 +167,11 @@ private:
   bool dragging_ = false, dragMoved_ = false;
   PointHandle drag_;
   cad::json dragBase_;
+  // Dragging a whole piece: a line or chain segment (moves), a rectangle side or corner (resizes),
+  // a circle's edge (radius). Armed on the press, it starts once the mouse moves.
+  bool startBodyDrag(QPointF px);
+  void bodyDragTo(QPointF mm);
+  bool bodyArmed_ = false, bodyDrag_ = false;
+  int bodyEntity_ = -1, bodySegment_ = -1, rectMask_ = 0;  // rectMask_: 1 left, 2 right, 4 bottom, 8 top
+  QPointF bodyFrom_, pressPx_;
 };

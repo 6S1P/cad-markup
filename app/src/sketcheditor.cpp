@@ -387,7 +387,7 @@ QString SketchEditor::hint() const {
                              : "Click a second line, circle or point, or empty space to dimension this one";
   if (tool_ == "parallel" || tool_ == "perpendicular" || tool_ == "collinear" || tool_ == "tangent" || tool_ == "equal")
     return "Select the reference, then the entity to change";
-  return "Click a dimension to change it · select geometry for relations · middle/right-drag pans · wheel zooms";
+  return "Drag geometry to move or resize it · Delete removes the picked side (double-click: the whole shape) · click a dimension to change it";
 }
 
 void SketchEditor::drawDimension(QPainter& painter, QPointF anchor, const QString& text, Dimension dimension) {
@@ -462,7 +462,9 @@ void SketchEditor::draw(QPainter& painter) {
   for (int i = 0; i < int(entities_.size()); ++i) {
     const json& e = entities_[i];
     const std::string type = e.value("type", "");
-    const bool chosen = selected_.entity == i;
+    // A rectangle or chain with one side picked: only that side is drawn selected.
+    const bool onePiece = selected_.entity == i && selected_.segment >= 0 && (type == "rectangle" || type == "path");
+    const bool chosen = selected_.entity == i && !onePiece;
     painter.setBrush(Qt::NoBrush);
     painter.setPen(QPen(entityColor(i, -1, chosen), chosen ? 2.4 : 1.7,
                         e.value("construction", type == "line") ? Qt::DashDotLine : Qt::SolidLine,
@@ -485,6 +487,10 @@ void SketchEditor::draw(QPainter& painter) {
       const QPointF p[4] = {c + QPointF(-w / 2, -h / 2), c + QPointF(w / 2, -h / 2),
                             c + QPointF(w / 2, h / 2), c + QPointF(-w / 2, h / 2)};
       polyline(project({p[0], p[1], p[2], p[3], p[0]}));
+      if (onePiece && selected_.segment < 4) {
+        painter.setPen(QPen(selected, 2.6, Qt::SolidLine, Qt::RoundCap));
+        polyline(project({p[selected_.segment], p[(selected_.segment + 1) % 4]}));
+      }
       drawDimension(painter, screen({c.x(), c.y() - h / 2}) + QPointF(0, 20), QString::number(std::round((w) * 100) / 100, 'g', 10) + " mm",
                     {"entities." + QString::number(i) + ".width", {}, w, i, -1, Dimension::Kind::Field});
       drawDimension(painter, screen({c.x() + w / 2, c.y()}) + QPointF(38, 0), QString::number(std::round((h) * 100) / 100, 'g', 10) + " mm",
@@ -512,7 +518,8 @@ void SketchEditor::draw(QPainter& painter) {
       QPointF a = point(e["start"]);
       for (int s = 0; s < int(e["segments"].size()); ++s) {
         const json& segment = e["segments"][s];
-        painter.setPen(QPen(entityColor(i, s, chosen), chosen ? 2.4 : 1.7,
+        const bool piece = chosen || (onePiece && selected_.segment == s);
+        painter.setPen(QPen(entityColor(i, s, piece), piece ? 2.4 : 1.7,
                             e.value("construction", false) ? Qt::DashDotLine : Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         if (segment.contains("line")) {
           const QPointF b = point(segment["line"]);
@@ -926,6 +933,8 @@ void SketchEditor::pressAt(QPointF px) {
     const int dimension = dimensionAt(px);
     if (dimension >= 0) { editDimension(dimension); return; }
     // A free point under the cursor starts a drag (a dimensioned one just selects).
+    // A rectangle's other corners resize it (the point handles only hold its anchor corner).
+    if (startBodyDrag(px)) { update(); return; }
     for (const PointHandle& handle : pointHandles()) {
       if (length(screen({handle.mm.x(), handle.mm.y()}) - px) <= 8 && startDrag(handle)) return;
     }
@@ -969,6 +978,15 @@ void SketchEditor::mouseMoveEvent(QMouseEvent* event) {
   hover_ = local(event->position());
   hasHover_ = true;
   hoverSnap_ = tool_ == "select" ? Snap{hover_, ""} : snap(event->position());
+  if (bodyArmed_ && !bodyDrag_ && (event->buttons() & Qt::LeftButton) && length(event->position() - pressPx_) > 3) {
+    bodyDrag_ = true;
+    dragMoved_ = false;
+    dragBase_ = entities_;
+  }
+  if (bodyDrag_) {
+    bodyDragTo(hover_);
+    return;
+  }
   if (dragging_) {
     dragTo(hover_);
     return;
@@ -990,6 +1008,229 @@ void SketchEditor::mouseMoveEvent(QMouseEvent* event) {
 void SketchEditor::mouseReleaseEvent(QMouseEvent* event) {
   if (event->button() == Qt::MiddleButton || event->button() == Qt::RightButton) QApplication::sendEvent(viewer_, event);
   if (event->button() == Qt::LeftButton && dragging_) finishDrag();
+  if (event->button() == Qt::LeftButton && (bodyArmed_ || bodyDrag_)) {
+    const bool moved = bodyDrag_;
+    bodyArmed_ = bodyDrag_ = false;
+    if (moved) finishDrag();
+  }
+}
+
+namespace {
+// Whether a value of a hand-sketched entity may move (see "free" in engine/src/sketchanalysis.cpp).
+bool freeField(const json& e, const std::string& field) {
+  const auto it = e.find("free");
+  if (it == e.end()) return false;
+  if (it->is_boolean()) return it->get<bool>();
+  if (!it->is_array()) return false;
+  for (const json& item : *it)
+    if (item.is_string() && item.get<std::string>() == field) return true;
+  return false;
+}
+}  // namespace
+
+bool SketchEditor::startBodyDrag(QPointF px) {
+  bodyArmed_ = bodyDrag_ = false;
+  rectMask_ = 0;
+  bodySegment_ = -1;
+  // A rectangle corner first: it is a point, and points win over the sides they end.
+  for (int i = 0; i < int(entities_.size()); ++i) {
+    const json& e = entities_[size_t(i)];
+    if (e.value("type", "") != "rectangle") continue;
+    const double w = number(e, "width"), h = number(e, "height");
+    const QPointF lo = e.contains("center") ? point(e["center"]) - QPointF(w / 2, h / 2) : e.contains("corner") ? point(e["corner"]) : QPointF();
+    const int masks[4] = {1 | 4, 2 | 4, 2 | 8, 1 | 8};
+    const QPointF corners[4] = {lo, lo + QPointF(w, 0), lo + QPointF(w, h), lo + QPointF(0, h)};
+    for (int k = 0; k < 4; ++k) {
+      if (length(screen({corners[k].x(), corners[k].y()}) - px) > 8) continue;
+      if (k == 0 && e.contains("corner")) return false;  // the anchor: the point drag moves the rectangle
+      bodyEntity_ = i;
+      rectMask_ = masks[k];
+    }
+    if (rectMask_) break;
+  }
+  if (!rectMask_) {
+    // On a point of another entity: that is the point drag's.
+    for (const PointHandle& handle : pointHandles())
+      if (length(screen({handle.mm.x(), handle.mm.y()}) - px) <= 8) return false;
+    const Ref ref = entityAt(px);
+    if (ref.entity < 0) return false;
+    const json& e = entities_[size_t(ref.entity)];
+    const std::string type = e.value("type", "");
+    bodyEntity_ = ref.entity;
+    bodySegment_ = ref.segment;
+    if (type == "rectangle") rectMask_ = ref.segment == 0 ? 4 : ref.segment == 1 ? 2 : ref.segment == 2 ? 8 : ref.segment == 3 ? 1 : 0;
+    if (type == "rectangle" && !rectMask_) return false;
+    selected_ = ref;
+  } else {
+    selected_ = {bodyEntity_, -1, {}};
+  }
+  const json& e = entities_[size_t(bodyEntity_)];
+  bool free = false;
+  for (const std::string& field : valueFields(e)) free = free || freeField(e, field);
+  if (!free) {
+    notice_ = "This is set by its dimensions: click a dimension to change it";
+    return false;
+  }
+  bodyArmed_ = true;
+  bodyFrom_ = local(px);
+  pressPx_ = px;
+  return true;
+}
+
+void SketchEditor::bodyDragTo(QPointF mm) {
+  if (bodyEntity_ < 0 || bodyEntity_ >= int(dragBase_.size())) return;
+  json next = dragBase_;
+  json& e = next[size_t(bodyEntity_)];
+  const std::string type = e.value("type", "");
+  const QPointF d = mm - bodyFrom_;
+  auto xy = [](QPointF p) { return json::array({p.x(), p.y()}); };
+  auto canMove = [&](const std::string& field) { return freeField(e, field); };
+  auto shift = [&](json& value, const std::string& field) {
+    if (canMove(field)) value = xy(point(value) + d);
+  };
+  if (type == "rectangle") {
+    const double w = number(e, "width"), h = number(e, "height");
+    const bool centered = e.contains("center");
+    QPointF lo = centered ? point(e["center"]) - QPointF(w / 2, h / 2) : point(e["corner"]);
+    QPointF hi = lo + QPointF(w, h);
+    if (rectMask_ & 1) lo.setX(lo.x() + d.x());
+    if (rectMask_ & 2) hi.setX(hi.x() + d.x());
+    if (rectMask_ & 4) lo.setY(lo.y() + d.y());
+    if (rectMask_ & 8) hi.setY(hi.y() + d.y());
+    const QPointF a(std::min(lo.x(), hi.x()), std::min(lo.y(), hi.y())), b(std::max(lo.x(), hi.x()), std::max(lo.y(), hi.y()));
+    if (b.x() - a.x() < 1e-3 || b.y() - a.y() < 1e-3) return;
+    const std::string at = centered ? "center" : "corner";
+    const bool widthChanges = rectMask_ & 3, heightChanges = rectMask_ & 12;
+    if ((widthChanges && !canMove("width")) || (heightChanges && !canMove("height"))) {
+      notice_ = "That side is set by a dimension: click it to change the number";
+      update();
+      return;
+    }
+    if (((rectMask_ & 1) || (rectMask_ & 4) || centered) && !canMove(at)) return;
+    e["width"] = b.x() - a.x();
+    e["height"] = b.y() - a.y();
+    e[at] = xy(centered ? (a + b) / 2 : a);
+  } else if (type == "circle") {
+    const QPointF c = e.contains("center") ? point(e["center"]) : QPointF();
+    const double r = length(mm - c);
+    const std::string field = e.contains("d") ? "d" : "r";
+    if (!canMove(field) || r < 1e-3) return;
+    e[field] = field == "d" ? 2 * r : r;
+  } else if (type == "line") {
+    shift(e["a"], "a");
+    shift(e["b"], "b");
+  } else if (type == "point") {
+    shift(e["at"], "at");
+  } else if (type == "polygon") {
+    for (size_t k = 0; k < e["points"].size(); ++k) shift(e["points"][k], "points." + std::to_string(k));
+  } else if (type == "path") {
+    json& segments = e["segments"];
+    auto end = [&](int k) -> std::pair<json*, std::string> {  // the point a segment ends at
+      if (k < 0) return {&e["start"], "start"};
+      const std::string prefix = "segments." + std::to_string(k);
+      if (segments[size_t(k)].contains("line")) return {&segments[size_t(k)]["line"], prefix + ".line"};
+      return {&segments[size_t(k)]["arc"]["to"], prefix + ".arc.to"};
+    };
+    if (bodySegment_ >= 0 && bodySegment_ < int(segments.size()) && segments[size_t(bodySegment_)].contains("line")) {
+      // One straight piece of a chain: its two ends move, the neighbours stretch.
+      auto [from, fromField] = end(bodySegment_ - 1);
+      auto [to, toField] = end(bodySegment_);
+      shift(*from, fromField);
+      shift(*to, toField);
+      // A closed chain's first point is also its last one.
+      if (bodySegment_ == 0 && !e.value("open", true) && !segments.empty()) {
+        auto [last, lastField] = end(int(segments.size()) - 1);
+        if (length(point(*last) - point(dragBase_[size_t(bodyEntity_)]["start"])) < 1e-9) shift(*last, lastField);
+      }
+    } else {  // an arc: the whole chain moves
+      shift(e["start"], "start");
+      for (size_t k = 0; k < segments.size(); ++k) {
+        const std::string prefix = "segments." + std::to_string(k);
+        if (segments[k].contains("line")) shift(segments[k]["line"], prefix + ".line");
+        else {
+          shift(segments[k]["arc"]["through"], prefix + ".arc.through");
+          shift(segments[k]["arc"]["to"], prefix + ".arc.to");
+        }
+      }
+    }
+  } else {
+    return;
+  }
+  const cad::Params params = build_ ? build_->paramsOf(feature_.value("id", std::string())) : cad::Params{};
+  try {
+    const cad::SketchSolve s = cad::solveSketch(next, feature_.value("relations", json()), params);
+    if (!s.solved) return;  // the relations cannot follow there
+    entities_ = next;
+    dragMoved_ = true;
+    definition_ = cad::analyzeSketchDefinition(entities_, feature_.value("relations", json()), params);
+    definitionValid_ = true;
+  } catch (const std::exception&) {
+    return;
+  }
+  update();
+}
+
+void SketchEditor::dragFromTo(double x0, double y0, double x1, double y1) {
+  const QPointF from = screen({x0, y0}), to = screen({x1, y1});
+  QMouseEvent press(QEvent::MouseButtonPress, from, mapToGlobal(from), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+  QApplication::sendEvent(this, &press);
+  for (int k = 1; k <= 4; ++k) {
+    const QPointF at = from + (to - from) * (k / 4.0);
+    QMouseEvent move(QEvent::MouseMove, at, mapToGlobal(at), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(this, &move);
+  }
+  QMouseEvent release(QEvent::MouseButtonRelease, to, mapToGlobal(to), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+  QApplication::sendEvent(this, &release);
+}
+
+bool SketchEditor::deleteSelected() {
+  if (selected_.entity < 0 || selected_.entity >= int(entities_.size())) return false;
+  const json& e = entities_[size_t(selected_.entity)];
+  const std::string type = e.value("type", "");
+  const int s = selected_.segment;
+  auto xy = [](QPointF p) { return json::array({p.x(), p.y()}); };
+  std::vector<json> rest;  // what stays in its place
+  if (type == "rectangle" && s >= 0 && s < 4) {
+    // One side: the other three stay, as a chain of lines (as SolidWorks does).
+    const double w = number(e, "width"), h = number(e, "height");
+    const QPointF lo = e.contains("center") ? point(e["center"]) - QPointF(w / 2, h / 2) : point(e["corner"]);
+    const QPointF p[4] = {lo, lo + QPointF(w, 0), lo + QPointF(w, h), lo + QPointF(0, h)};
+    json chain = {{"type", "path"}, {"open", true}, {"start", xy(p[(s + 1) % 4])}, {"segments", json::array()}, {"free", true}};
+    for (int k = 2; k <= 4; ++k) chain["segments"].push_back({{"line", xy(p[(s + k) % 4])}});
+    if (e.value("construction", false)) chain["construction"] = true;
+    rest.push_back(chain);
+  } else if (type == "path" && s >= 0 && s < int(e["segments"].size())) {
+    // One piece of a chain: the pieces before and after it stay, each a chain of its own (a closed
+    // chain opens there instead).
+    const json& segments = e["segments"];
+    auto endOf = [&](int k) { return k < 0 ? e["start"] : segments[size_t(k)].contains("line") ? segments[size_t(k)]["line"] : segments[size_t(k)]["arc"]["to"]; };
+    auto piece = [&](const json& start, const std::vector<json>& parts) {
+      json out = e;
+      out.erase("id");
+      out["open"] = true;
+      out["start"] = start;
+      out["segments"] = parts;
+      out["free"] = true;
+      return out;
+    };
+    std::vector<json> before(segments.begin(), segments.begin() + s), after(segments.begin() + s + 1, segments.end());
+    const bool closed = !e.value("open", true);
+    if (closed) {
+      std::vector<json> around = after;
+      if (length(point(endOf(int(segments.size()) - 1)) - point(e["start"])) > 1e-9) around.push_back({{"line", e["start"]}});
+      around.insert(around.end(), before.begin(), before.end());
+      if (!around.empty()) rest.push_back(piece(endOf(s), around));
+    } else {
+      if (!before.empty()) rest.push_back(piece(e["start"], before));
+      if (!after.empty()) rest.push_back(piece(endOf(s), after));
+    }
+  }
+  const int index = selected_.entity;
+  selected_ = {};
+  commitEntities(rest, index, "Delete sketch geometry");
+  notice_ = hint();
+  update();
+  return true;
 }
 
 std::vector<SketchEditor::PointHandle> SketchEditor::pointHandles() const {
@@ -1197,6 +1438,14 @@ bool SketchEditor::dragPoint(int entity, const QString& field, double x, double 
 
 void SketchEditor::mouseDoubleClickEvent(QMouseEvent* event) {
   if (event->button() == Qt::LeftButton && tool_ == "line") finishChain();
+  if (event->button() == Qt::LeftButton && tool_ == "select") {  // the whole rectangle / chain, not one side
+    const Ref ref = entityAt(event->position());
+    if (ref.entity >= 0) {
+      selected_ = {ref.entity, -1, {}};
+      notice_ = "Delete removes the whole shape · click one side to pick only it";
+      update();
+    }
+  }
 }
 
 void SketchEditor::wheelEvent(QWheelEvent* event) { QApplication::sendEvent(viewer_, event); }
@@ -1219,6 +1468,7 @@ void SketchEditor::keyPressEvent(QKeyEvent* event) {
     return;
   }
   if (event->key() == Qt::Key_F) { viewer_->fit(); return; }
+  if ((event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace) && deleteSelected()) return;
   QWidget::keyPressEvent(event);
 }
 

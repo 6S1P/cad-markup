@@ -4179,6 +4179,11 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
         else if (item.startsWith("tool=")) sketchEditor_->setTool(item.mid(5));
         else if (item.startsWith("at=")) sketchEditor_->clickAt(item.mid(3).section(',', 0, 0).toDouble(), item.mid(3).section(',', 1).toDouble());
         else if (item == "endchain") sketchEditor_->finishChain();
+        else if (item.startsWith("skdrag=")) {  // skdrag=x0,y0,x1,y1: a mouse drag in the sketch (mm)
+          const QStringList v = item.mid(7).split(',');
+          if (v.size() == 4) sketchEditor_->dragFromTo(v[0].toDouble(), v[1].toDouble(), v[2].toDouble(), v[3].toDouble());
+        }
+        else if (item == "skdelete") sketchEditor_->deleteSelected();  // the Delete key in the sketch
         else if (item.startsWith("rollbar="))  // drag the rollback bar below a feature, or to the end
           tree_->dropRollbackBarAt(item.mid(8) == "end" ? 100000 : tree_->rowCenterY(item.mid(8)) + 1);
         else if (item.startsWith("pickent=")) sketchEditor_->selectEntity(item.mid(8).toInt());
