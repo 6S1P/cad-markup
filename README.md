@@ -4,11 +4,19 @@ A Windows CAD app where you **mark up a part and Claude builds it**. You draw on
 model (numbered pins, strokes, arrows, measurements), write what you want in the chat,
 and Claude edits a parametric feature tree that an OpenCascade engine rebuilds into an
 exact solid. You see every change in the tree and on the model, and can undo any of it.
+You can also model by hand with SolidWorks-style tools (sketches with a solver, extrudes,
+sweeps, lofts, sheet metal, assemblies with mates, drawings); both ways edit the same feature
+tree.
 
 ![CAD Markup: a bracket with numbered marks, the feature tree and the chat](app/screenshot.png)
 
 - **Markup-first.** The screen is the model with markup tools, a numbered feature tree and a
   chat. Every mark gets a number on the model and a row in the chat with its own note.
+- **SolidWorks-style by hand.** A command bar (Features / Sketch / Evaluate / Markup), a
+  PropertyManager with live yellow previews, drag handles in the view, a rollback bar,
+  configurations, analyses (mass, draft, thickness, interference) and 2D drawings (PDF / DXF).
+- **Assemblies.** Several parts in one file: sub-assemblies, instances, mates, part
+  parameters, a shared skeleton, revisions, KiCad boards that update live.
 - **Real CAD underneath.** The engine (`engine/`) turns a `.cad.json` feature tree into a
   B-rep solid, exports STEP, and explains its errors with suggestions.
 - **Your own Claude login, no API key.** The app starts Claude Code sessions for you, or a
@@ -33,7 +41,9 @@ If it isn't signed in, the app shows a *Sign in* card in the chat; no terminal n
    and a screenshot with the numbers on it, then edits the model. Each reply shows a change
    card: click a line to select it, ↶ to undo just that line.
 
-The full guide (tools, mouse, tree, files) is in [app/README.md](app/README.md).
+The chat's **Auto** model plans new parts on your default model and does quick edits on
+Sonnet. The full guide (Claude, modeling by hand, mouse, tree, files) is in
+[app/README.md](app/README.md).
 
 ### A Claude Code session you already have
 
@@ -45,7 +55,7 @@ claude mcp add --scope user cad-markup -- npx -y github:6S1P/cad-markup
 
 Say *"listen to the CAD app"* in that session; it shows up in the app's chat and answers
 there. The bridge forwards the `cad_*` tools (`cad_listen`, `cad_reply`, `cad_read`,
-`cad_edit`, `cad_select`, `cad_view`, `cad_export_step`, `cad_save`, `cad_open`) to the app, using the port and
+`cad_edit`, `cad_select`, `cad_view`, `cad_flex`, `cad_export_step`, `cad_save`, `cad_open`) to the app, using the port and
 token the app writes to `~/.cad-markup/desktop.json`. If the app isn't open, the tools say so.
 
 ## Build from source (Windows, MSYS2)
@@ -73,6 +83,7 @@ are in [engine/README.md](engine/README.md).
 | `engine/` | the parametric engine (C++17 + OpenCascade), its CLI, tests and examples |
 | `server.mjs` | the MCP bridge for Claude Code sessions you already have (`npm test` checks it) |
 | `test/` | the bridge test and `fake-claude.mjs`, a stand-in for Claude Code in app checks |
+| `docs/` | plans and status: manual modeling, the SolidWorks gap list, agent speed, export |
 
 ## Privacy
 

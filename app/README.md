@@ -1,8 +1,10 @@
 # CAD Markup desktop app
 
-A standalone Windows CAD app where you mark up a part and Claude builds it. The screen is
-the model with markup tools, a numbered feature tree, and a chat with Claude. The
-parametric engine (`engine/`, OpenCascade) does the building in the background.
+A standalone Windows CAD app where you mark up a part and Claude builds it, or you model it
+by hand with SolidWorks-style tools. The screen is the model with a command bar, markup
+tools, a numbered feature tree, and a chat with Claude. Both ways write the same parametric
+feature tree, so Claude can edit what you modeled and the other way round. The parametric
+engine (`engine/`, OpenCascade) does the building in the background.
 
 ![CAD Markup: a bracket with numbered marks, the feature tree and the chat](screenshot.png)
 
@@ -54,8 +56,11 @@ The app doesn't call a model API. It serves its engine as MCP tools on
 Claude Code sessions use those tools; what you type in the sidebar goes to them.
 
 - **+ New** starts a Claude Code session for you (`claude -p`, your own Claude login), with
-  the model you pick: Opus (best, slower), Sonnet (balanced), Haiku (fastest) or your Claude
-  Code default; the last pick is the default for new chats. It is a full Claude Code session:
+  the model you pick: **Auto** (plans a new part on your default model with high effort, and
+  does edits on Sonnet with low effort, switching per message), Opus (best, slower), Sonnet
+  (balanced), Haiku (fastest) or your Claude Code default; the last pick is the default for
+  new chats. Each message carries the model's summary (the edited part's full features, the
+  last edit's result and model lint), so Claude can start editing without reading first. It is a full Claude Code session:
   shell, files, git, web, your own MCP servers (Fusion, KiCad…) and your CLAUDE.md and memory,
   plus the CAD tools. Anything that needs permission (and isn't already allowed in your Claude
   Code settings) shows an **Allow / Always allow / Deny** card in the chat; **⋯ → Auto-approve
@@ -76,8 +81,9 @@ Claude Code sessions use those tools; what you type in the sidebar goes to them.
 
 Tools: `cad_listen`, `cad_reply` (chat), `cad_read` (summary / document / feature /
 playbook), `cad_edit` (document operations; rebuilds and returns errors), `cad_select`
-(test a selector), `cad_view` (image of the 3D view), `cad_export_step`, `cad_save` / `cad_open`
-and `cad_read what=saved` (saved models).
+(test a selector), `cad_view` (image of the 3D view), `cad_flex` (flex test: parameters to
+their ends, what breaks or collides), `cad_export_step`, `cad_save` / `cad_open` and
+`cad_read what=saved` (saved models).
 
 **Saved models:** say "save this as dive computer case" and Claude saves it by name (with a
 note on where it came from) to `Documents\CAD Markup\`. Any later chat can list them and open
@@ -145,6 +151,58 @@ as a skill and in the MCP server later).
 - File: New / Open / Save / Save As / recent files, Export STEP. Autosave every 30 s;
   after a crash the app offers to recover.
 
+## Modeling by hand (SolidWorks-style)
+
+The layout and workflow follow SolidWorks conventions (the icons are our own). Everything made
+by hand is ordinary features in the `.cad.json`, so it saves, undoes and goes to Claude like
+any other edit. The plan and the full item list are in `docs/MANUAL_MODELING_PLAN.md` and
+`docs/SOLIDWORKS_GAPS.md`.
+
+- **Command bar** above the view, with four tabs:
+  - **Features:** Extruded / Revolved / Swept / Lofted Boss/Base, Extruded / Revolved Cut, Hole
+    (simple or counterbore), Fillet, Chamfer, Shell, Rib, Wrap, Thicken, Draft, sheet metal
+    (Base Flange, Edge Flange, Flat Pattern), Knit Surface, Trim, Structural Member, Mold
+    Cavity, Linear / Circular Pattern, Mirror, Reference Geometry (planes, axes, points,
+    coordinate systems), and the assembly tools: Mate (coincident, concentric, distance, angle,
+    parallel, perpendicular), Move with Triad, Motion Study, Display States, Exploded View.
+  - **Sketch:** Sketch (on a plane or a flat face; the view turns normal to it), Smart
+    Dimension, 3D Sketch, Line (chained), Centerline, Rectangle, Circle, Arc (3-point,
+    tangent), Slot, Polygon, Point, Trim / Extend / Convert / Offset / Mirror Entities, sketch
+    fillet and chamfer, For Construction, Exit Sketch.
+  - **Evaluate:** Measure (XYZ deltas, min distance, face area / perimeter), Section View,
+    X-ray, Appearance (colors and textures), Mass Properties, Section Properties, Draft /
+    Thickness / Undercut Analysis, Interference Detection, Make Drawing, Configurations,
+    Equations, Pack and Go, Customize Keys, What's Wrong, Check Model (lint), Flex Test.
+  - **Markup:** the pins, strokes, arrows and erase for talking to Claude.
+- **PropertyManager:** while a command or an edit runs, the left panel shows its options full
+  height (collapsible groups), with ✓ / ✗ in its header and in the corner of the view
+  (the confirmation corner). Enter repeats the last command; Esc backs out one step at a time.
+  A yellow preview shows the result while you pick and type; undo / redo work per field.
+- **Number boxes** take math and units (`10/2+3`, `1in`); a typed formula stays a parametric
+  expression.
+- **Sketches** have a solver: relations (added automatically while drawing: horizontal,
+  vertical, coincident; or by hand) and Smart Dimensions (length, distance, angle, diameter).
+  Under-defined geometry is blue and can be dragged; fully defined is black, and the status bar
+  says which. Drag or delete hand-drawn geometry like in SolidWorks.
+- **Extrudes:** Blind, Through All, Mid-Plane, Up To Next / Vertex / Surface, Offset From
+  Surface, Direction 2, draft while extruding, thin feature. Revolves go about a sketch
+  centerline.
+- **In the view:** drag an extrude's depth arrow (or double-click it to type), Instant3D arrows
+  on faces, fillet radii, chamfer distances and shell thickness; hover a feature for its
+  dimensions; Select Other; view cube with Previous / Next View; Isolate; mouse gestures
+  (Shift + right-drag flick for a view); the right-click menu starts with a context toolbar.
+- **Tree:** filter box, drag features into folders, a draggable rollback bar (always shown),
+  rebuild-error icons and a What's Wrong list, missing references reported instead of silently
+  moved picks. Rebuilds show progress and can be stopped (Esc).
+- **Assemblies:** parts with mates, triad dragging, interference and clearance, exploded views,
+  Edit Part in context (others faded), sub-assemblies that move as one, Motion Study (a motor
+  turns a part until the first collision), named display states.
+- **Drawings:** front / top / right / isometric views with hidden lines, overall dimensions, a
+  section view A-A with hatching, a detail view at 2:1, hole diameters and a title block;
+  exported as PDF or DXF.
+- **Configurations:** named sets of parameter values and suppressed features, edited as a
+  design table; Equations shows every parameter, its expression, value and where it is used.
+
 ## Editing features
 
 Double-click a feature in the tree, double-click one of its faces, or right-click it → **Edit
@@ -163,8 +221,9 @@ rectangles, circles and construction/guide lines. Its relation tools add paralle
 collinear, touch/tangent and equal relations: click the reference entity, then the entity to move.
 **Symmetry** takes a source, target, then guide line. Rectangle sides and straight path segments can be
 selected for line relations. Relations are saved with stable sketch-entity IDs and applied on every
-rebuild; old index-based relations still open. This is geometric relation editing, not a general-purpose
-constraint solver.
+rebuild; old index-based relations still open. One solver (Eigen) handles relations and
+dimensions both when rebuilding and while you drag free points; see *Modeling by hand* above for
+the full Sketch tab.
 
 The tree's **Reference geometry** section contains permanent Origin, XY, XZ and YZ datums. Plane fields
 offer these stable IDs directly. Custom face/frame references remain available in Expressions mode.
@@ -251,8 +310,11 @@ taking over all JSON files; the app also opens a file passed on the command line
 | `src/appmodel.*` | document + undo history (`engine/src/docops.h`), rebuilds on a worker thread |
 | `src/viewer.*` | OpenCascade view in a Qt widget, picking, highlights, change flashes |
 | `src/panels.*` | feature tree, properties, parameters |
-| `src/editfeature.*` | typed Edit Feature forms, live preview controls, resolved pick list |
+| `src/editfeature.*` | typed Edit Feature forms (the PropertyManager), live preview controls, resolved pick list |
+| `src/commandbar.*` | the SolidWorks-style command bar (Features / Sketch / Evaluate / Markup tabs) |
 | `src/sketcheditor.*` | on-model sketch geometry, direct dimensions, drawing and relation tools |
+| `src/sketchtools.*` | sketch drawing and editing tools (lines, arcs, slots, trim, offset, convert...) |
+| `src/drawing.*` | 2D drawings: views, hidden lines, sections, details, dimensions, PDF / DXF |
 | `src/mainwindow.*` | window, menus, files, autosave/recovery, theme |
 | `src/relay.*` | the MCP endpoint and the CAD tools |
 | `src/claudeprocess.*` | Claude Code sessions started by the app |
