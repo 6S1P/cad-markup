@@ -860,7 +860,7 @@ int main(int argc, char** argv) {
     }
     {  // Workflow: configurations, tree filter, gestures, appearances, drawings, pack and go, custom keys, progress, panel groups
       const QString bracket = examples.filePath("bracket.cad.json");
-      const QString out = QDir(QFileInfo(bracket).absolutePath() + "/../../_shots").absolutePath();
+      const QString out = tmp.path();  // drawings go to the test's temp folder, not the source tree
       QJsonObject wf = commandRun("workflow", bracket, R"(filter=hole;gesture=0,-60;meta=appearance:{"features":{"base":"#ff0000"}};wait=1000)");
       check(wf["treeVisibleFeatures"].toInt() == 2, "feature tree filter shows only the matching features");
       check(wf["viewDir"].toArray()[2].toDouble() == -1, "mouse gesture up turns to the Top view");
