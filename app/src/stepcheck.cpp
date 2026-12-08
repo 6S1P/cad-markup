@@ -9,6 +9,8 @@
 #include <QHash>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QSaveFile>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTimer>
 
@@ -31,17 +33,60 @@ bool isStep(const QString& file) {
   return re.match(file).hasMatch();
 }
 
+// The file (path, size, date) and the app version (a newer OpenCascade may read it differently).
 QString cacheKey(const QFileInfo& fi) {
-  return fi.absoluteFilePath() + "|" + QString::number(fi.size()) + "|" + QString::number(fi.lastModified().toMSecsSinceEpoch());
+  return fi.absoluteFilePath() + "|" + QString::number(fi.size()) + "|" + QString::number(fi.lastModified().toMSecsSinceEpoch()) +
+         "|" + QCoreApplication::applicationVersion();
 }
 
 struct Result {
   QString error;
   nlohmann::json report;
 };
-QHash<QString, Result>& cache() {
-  static QHash<QString, Result> c;
+
+// Files that passed are remembered on disk too, so opening a model with big boards does not
+// check them again every time (the MainBoard takes ~17 s).
+QString cacheBase() {
+  return qEnvironmentVariableIsSet("CAD_MARKUP_PROFILE") ? qEnvironmentVariable("CAD_MARKUP_PROFILE") + "/cache"
+                                                        : QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+}
+QString diskPath() { return cacheBase() + "/stepcheck.json"; }
+
+// The helper reads the STEP into the engine's STEP cache too (the same folder as the app's
+// engine uses), so the app then loads the fast binary copy instead of reading the STEP again.
+QStringList helperArgs(const QString& docPath, const QString& meshPath) {
+  return {docPath, "--mesh", meshPath, "--step-cache", QDir::fromNativeSeparators(cacheBase() + "/step")};
+}
+
+QHash<QString, Result> loadDisk() {
+  QHash<QString, Result> c;
+  QFile f(diskPath());
+  if (!f.open(QIODevice::ReadOnly)) return c;
+  auto j = nlohmann::json::parse(f.readAll().toStdString(), nullptr, false);
+  if (!j.is_object()) return c;
+  for (auto it = j.begin(); it != j.end(); ++it) c.insert(QString::fromStdString(it.key()), Result{{}, it.value()});
   return c;
+}
+
+QHash<QString, Result>& cache() {
+  static QHash<QString, Result> c = loadDisk();
+  return c;
+}
+
+void remember(const QString& key, const Result& r) {
+  cache().insert(key, r);
+  if (!r.error.isEmpty()) return;  // a refusal is checked again next time (it may have been a slow moment)
+  nlohmann::json j = nlohmann::json::object();
+  for (auto it = cache().cbegin(); it != cache().cend(); ++it) {
+    if (!it.value().error.isEmpty()) continue;
+    if (!QFileInfo::exists(it.key().section('|', 0, 0))) continue;  // forget files that are gone
+    j[it.key().toStdString()] = it.value().report;
+  }
+  QDir().mkpath(QFileInfo(diskPath()).absolutePath());
+  QSaveFile f(diskPath());
+  if (!f.open(QIODevice::WriteOnly)) return;
+  f.write(QByteArray::fromStdString(j.dump()));
+  f.commit();
 }
 
 // Writes the one-import document the helper loads. Returns its path ("" if it can't).
@@ -106,7 +151,7 @@ void checkLater(const QString& file, QObject* ctx, std::function<void(QString, n
     timer->stop();
     if (timedOut) { proc->kill(); proc->waitForFinished(3000); }
     Result r = interpret(*proc, timedOut, name);
-    cache().insert(key, r);
+    remember(key, r);
     proc->deleteLater();
     done(r.error, r.report);
   };
@@ -115,7 +160,7 @@ void checkLater(const QString& file, QObject* ctx, std::function<void(QString, n
     if (e == QProcess::FailedToStart) { proc->setProperty("handled", true); proc->deleteLater(); }
   });
   QObject::connect(timer, &QTimer::timeout, ctx, [finish]() { finish(true); });
-  proc->start(helper, {docPath, "--mesh", tmp->filePath("mesh.json")});  // meshing can crash too
+  proc->start(helper, helperArgs(docPath, tmp->filePath("mesh.json")));  // meshing can crash too
   timer->start(kTimeoutMs);
 }
 
@@ -141,7 +186,7 @@ QString check(const QString& file) {
   QObject::connect(&proc, &QProcess::finished, &loop, &QEventLoop::quit);
   QObject::connect(&proc, &QProcess::errorOccurred, &loop, [&](QProcess::ProcessError e) { if (e == QProcess::FailedToStart) loop.quit(); });
   QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
-  proc.start(helper, {docPath, "--mesh", tmp.filePath("mesh.json")});
+  proc.start(helper, helperArgs(docPath, tmp.filePath("mesh.json")));
   if (!proc.waitForStarted(5000)) return {};
   timer.start(kTimeoutMs);
   loop.exec(QEventLoop::ExcludeUserInputEvents);  // keep painting; no clicks meanwhile
@@ -152,7 +197,7 @@ QString check(const QString& file) {
     proc.waitForFinished(3000);
   }
   Result r = interpret(proc, timedOut, fi.fileName());
-  cache().insert(key, r);
+  remember(key, r);
   return r.error;
 }
 

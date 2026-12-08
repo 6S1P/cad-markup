@@ -6,6 +6,9 @@
 
 namespace cad {
 
-void applySketchRelations(json& entities, const json& relations, const Params& params);
+// Solves the relations (see solveSketch in sketchanalysis.h): free values move, numbers stay.
+// Returns a warning ("" when every relation holds); throws FeatureError for a broken relation
+// (a missing entity, a type that does not fit).
+std::string applySketchRelations(json& entities, const json& relations, const Params& params);
 
 }  // namespace cad

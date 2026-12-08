@@ -59,6 +59,10 @@ rl.on('line', (line) => {
     result();
   } else if (j.type === 'control_request' && j.request.subtype === 'interrupt') {
     result('error_during_execution');
+  } else if (j.type === 'control_request') {
+    // set_model, apply_flag_settings, ...: logged so the test can check how a chat was routed.
+    if (process.env.FAKE_CLAUDE_LOG) fs.appendFileSync(process.env.FAKE_CLAUDE_LOG, JSON.stringify({ control: j.request }) + '\n');
+    out({ type: 'control_response', response: { subtype: 'success', request_id: j.request_id, response: {} } });
   }
 });
 rl.on('close', () => process.exit(0));

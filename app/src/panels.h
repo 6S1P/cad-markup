@@ -33,6 +33,8 @@ public:
   QStringList datumIds() const;
   void setFolderSuppressed(const QString& part, const QString& path, bool suppressed);
   void selectIds(const QStringList& ids);
+  void setFilter(const QString& text);  // feature tree search (SolidWorks' filter box)
+  int visibleFeatureCount() const;
   // Assembly parts: the one under the mouse in the 3D view, and which are hidden / see-through.
   void setHoverPart(const QString& id);
   void setPartStates(const QSet<QString>& hidden, const QSet<QString>& transparent);
@@ -52,17 +54,37 @@ signals:
   void newSheet();
   // Assembly parts: action = select | move | assign (a feature to a part) | new | delete | rename:<name>
   void partAction(const QString& id, const QString& action);
+  void partsSelected(const QStringList& parts);  // Shift / Ctrl click on part rows
   void countChanged(int features, int meshes, int sheets);
 
 protected:
   void dropEvent(QDropEvent* e) override;
   void contextMenuEvent(QContextMenuEvent* e) override;
+  // The rollback bar (SolidWorks): drag it up to roll the model back, down to roll forward.
+  void mousePressEvent(QMouseEvent* e) override;
+  void mouseMoveEvent(QMouseEvent* e) override;
+  void mouseReleaseEvent(QMouseEvent* e) override;
+
+public:
+  // Drops the rollback bar under the row at viewport y (as the mouse would).
+  void dropRollbackBarAt(int y);
+  int rowCenterY(const QString& featureId) const;  // viewport y of a feature row (-1 = none)
 
 private:
   bool refreshing_ = false;
+  bool barDrag_ = false;
+  QString partAnchor_;          // the last part clicked without Shift (Shift selects from it)
+  QStringList selectedParts_;
+ public:
+  // A part row clicked with these modifiers: select it alone, add / remove it (Ctrl), or every
+  // part row from the anchor to it (Shift). Public for the test hook.
+  void clickPart(const QString& id, Qt::KeyboardModifiers mods);
+  QStringList selectedParts() const;  // part rows selected now
+ private:
   void applyCollapse();
   void toggleCollapsed(const QString& key);
   QSet<QString> collapsed_;  // part / folder rows that are closed (kept across refreshes)
+  QString filter_;           // the search box: only rows whose name, type or id has it
   bool partHasBoard(const QString& id) const;
   cad::json lastDoc_;        // the document shown (folder menus need every feature's folder)
   QSet<QString> hiddenParts_, transparentParts_;  // shown on the part rows (the viewer owns them)
@@ -107,6 +129,7 @@ signals:
   void editOps(const OpList& ops, const QString& label);
 
 private:
+  static cad::json paramOp(const QString& label, const cad::json& value);
   QTableWidget* table_;
   bool refreshing_ = false;
 };

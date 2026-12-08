@@ -30,18 +30,26 @@ public:
   bool running() const { return proc_ && proc_->state() != QProcess::NotRunning; }
   bool busy() const { return busy_; }
   QString resumeCommand() const;
-  // The model for this chat: "" (Claude Code's default), "opus", "sonnet", "haiku". Changing
-  // it restarts the process on the next message (the conversation resumes).
+  // The model for this chat: "auto", "" (Claude Code's default), "opus", "sonnet", "haiku".
+  // Changing it restarts the process on the next message (the conversation resumes).
+  // "auto" picks per message (see send): a fast model at low effort for edits, the default
+  // model at high effort to plan new parts, switched in place without a restart.
   QString model() const { return model_; }
   void setModel(const QString& model);
   static QString modelLabel(const QString& model);
+  // What this chat runs on now: the model label, or for "auto" the job it was routed to.
+  QString activeLabel() const;
+  QString activeJob() const { return job_; }  // "auto" only: "edit", "plan" or "" (nothing sent yet)
+  // Is this message a planning job (a new part, a sketchbook, "design ...") rather than an edit?
+  static bool isPlanning(const QString& text, bool emptyModel);
   // Starts Claude Code now (a chat was opened), so the first message doesn't wait for it.
   bool warm() { return start(); }
 
   // mcpUrl/token: the relay; systemPrompt: appended to Claude Code's own.
   void configure(const QString& mcpUrl, const QString& token, const QString& systemPrompt);
-  // text plus optional images (PNG screenshots of the markup).
-  void send(const QString& text, const QList<QImage>& images = {});
+  // text plus optional images (PNG screenshots of the markup). plan: route an "auto" chat to
+  // the planning model for this message (ignored for a chat with a fixed model).
+  void send(const QString& text, const QList<QImage>& images = {}, bool plan = false);
   void interrupt();
   void close();
 
@@ -76,7 +84,10 @@ private:
   void onLine(const QByteArray& line);
   void setBusy(bool b);
 
+  void route(bool plan);
+
   QString id_, name_, cwd_, model_;
+  QString job_;  // "auto": the job the running process is set up for
   bool started_;
   QString mcpUrl_, token_, systemPrompt_;
   QProcess* proc_ = nullptr;

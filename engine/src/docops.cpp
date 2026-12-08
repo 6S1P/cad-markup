@@ -168,14 +168,25 @@ void applyOne(json& root, const json& op, json& inverse, std::string& line, std:
     line = "Moved " + nameOf(feat);
   } else if (kind == "param") {
     std::string name = op.at("name").get<std::string>();
-    if (!root.contains("parameters") || !root["parameters"].is_object()) root["parameters"] = json::object();
-    json& ps = root["parameters"];
+    const std::string part = op.value("part", "");
+    json* owner = &root;
+    if (!part.empty()) {  // a part's own parameter
+      owner = nullptr;
+      if (root.contains("parts") && root["parts"].is_array())
+        for (auto& p : root["parts"])
+          if (p.value("id", "") == part) owner = &p;
+      if (!owner) throw DocError("no part \"" + part + "\"");
+    }
+    if (!owner->contains("parameters") || !(*owner)["parameters"].is_object()) (*owner)["parameters"] = json::object();
+    json& ps = (*owner)["parameters"];
     json old = ps.contains(name) ? ps[name] : json();
     json value = op.contains("value") ? op["value"] : json();
     if (value.is_null()) ps.erase(name);
     else ps[name] = value;
+    if (ps.empty() && !part.empty()) owner->erase("parameters");
     inverse = {{"op", "param"}, {"name", name}, {"value", old}};
-    line = "Parameter " + name + " " + show(old) + " → " + show(value);
+    if (!part.empty()) inverse["part"] = part;
+    line = "Parameter " + (part.empty() ? "" : part + ".") + name + " " + show(old) + " → " + show(value);
   } else if (kind == "rollback") {
     json old = root.contains("rollback") ? root["rollback"] : json();
     json value = op.contains("id") ? op["id"] : json();
@@ -197,8 +208,20 @@ void applyOne(json& root, const json& op, json& inverse, std::string& line, std:
     std::string what = kind == "meshes" ? "reference mesh" : kind == "sheets" ? "sketch sheet" : "part";
     line = after > before ? "Added a " + what : after < before ? "Removed a " + what
          : kind == "meshes" ? "Changed reference meshes" : kind == "sheets" ? "Edited a sketch sheet" : "Moved or renamed a part";
+  } else if (kind == "meta") {
+    // Document-level settings the rebuild ignores: material, appearance (colors), configurations,
+    // display states, tree folders.
+    static const std::set<std::string> keys = {"material", "appearance", "configurations", "configuration", "display_states", "folders"};
+    const std::string key = op.value("key", "");
+    if (!keys.count(key)) throw DocError("meta: \"key\" must be one of material, appearance, configurations, configuration, display_states, folders");
+    json old = root.contains(key) ? root[key] : json();
+    json value = op.contains("value") ? op["value"] : json();
+    if (value.is_null()) root.erase(key);
+    else root[key] = value;
+    inverse = {{"op", "meta"}, {"key", key}, {"value", old}};
+    line = "Changed " + key;
   } else {
-    throw DocError("unknown op \"" + kind + "\" (use set, insert, delete, move, param, rollback, meshes, sheets, parts)");
+    throw DocError("unknown op \"" + kind + "\" (use set, insert, delete, move, param, rollback, meshes, sheets, parts, meta)");
   }
 }
 

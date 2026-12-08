@@ -17,6 +17,10 @@ class EditFeaturePanel : public QWidget {
   Q_OBJECT
 public:
   explicit EditFeaturePanel(QWidget* parent = nullptr);
+  void pressEnter();  // Enter: leave the box being typed in, or (none) OK
+  // Esc backs out one step (SolidWorks): first leaves the number being typed (its old value
+  // back), then cancels the edit.
+  void pressEscape();
   void showFeature(const cad::json& feature, const cad::json& doc, BuildPtr build);
   void setStatus(const cad::FeatureStatus* status);
   void setBuild(BuildPtr build);
@@ -38,6 +42,7 @@ signals:
   void removePickRequested(int index);
   void hoverPickRequested(int index);
   void pickDisplayRequested(bool on);
+  void faceSelectorRequested(const QString& path);  // fill "path" with the face selected in the view
 
 private:
   QLineEdit* addText(const QString& path, const QString& label, bool numeric = false);
@@ -46,7 +51,7 @@ private:
   void addPlaneField(const QString& path, const QString& label);
   QCheckBox* addCheck(const QString& path, const QString& label, bool checked);
   void addGenericRows(const cad::json& node, const QString& path, int depth);
-  void addSketchFields(const QString& path);
+  void addSketchFields(const QString& path, const QString& label = "Sketch");
   void addSelectionFields(const QString& path, const QString& label);
   void updateEvaluated(const QString& path);
   bool fieldValue(const QString& path, cad::json& value) const;
@@ -65,6 +70,16 @@ private:
   QPushButton* repair_;
   QWidget* form_;
   QFormLayout* rows_;
+  // Collapsible group boxes (SolidWorks' PropertyManager): a header row; the rows after it, up to
+  // the next header, fold away. Folded titles are remembered.
+  QList<class QToolButton*> groups_;
+  void addGroup(const QString& title, const QString& icon);
+  void applyGroups();
+public:
+  QStringList groupTitles() const;
+  void setGroupCollapsed(const QString& title, bool collapsed);
+  int visibleRowCount() const;
+private:
   QLabel* selectionRule_ = nullptr;
   QListWidget* selection_ = nullptr;
   QCheckBox* pickDisplay_ = nullptr;

@@ -207,3 +207,25 @@ TEST_CASE("parts: add a part, put a feature in it, move it; a part in use can't 
   CHECK_THROWS(applyOps(doc, {{{"op", "parts"}, {"value", json::array({parts[0]})}}}));
   CHECK(doc == before);
 }
+
+TEST_CASE("a part's own parameter") {
+  json doc = sample();
+  doc["parts"] = json::array({{{"id", "main"}, {"name", "Main"}}});
+  const json before = doc;
+  auto a = applyOps(doc, {{{"op", "param"}, {"part", "main"}, {"name", "rib"}, {"value", 3}}});
+  CHECK(doc["parts"][0]["parameters"]["rib"] == 3);
+  CHECK(a.lines[0] == "Parameter main.rib (none) → 3");
+  applyOps(doc, a.inverse);
+  CHECK(doc == before);
+  CHECK_THROWS_AS(applyOps(doc, {{{"op", "param"}, {"part", "nope"}, {"name", "rib"}, {"value", 3}}}), DocError);
+  CHECK_THROWS_AS(applyOps(doc, {{{"op", "param"}, {"part", "main"}, {"name", "w"}, {"value", 3}}}), DocError);  // shared name
+}
+
+TEST_CASE("meta: document settings (material, appearance, ...) and their undo") {
+  json doc = sample();
+  auto a = applyOps(doc, {{{"op", "meta"}, {"key", "material"}, {"value", "Aluminum 6061"}}});
+  CHECK(doc["material"] == "Aluminum 6061");
+  applyOps(doc, a.inverse);
+  CHECK(doc == sample());
+  CHECK_THROWS(applyOps(doc, {{{"op", "meta"}, {"key", "features"}, {"value", 1}}}));
+}

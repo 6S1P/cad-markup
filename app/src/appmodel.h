@@ -25,8 +25,13 @@ struct BuildResult {
   std::vector<cad::FeatureStatus> features;
   std::vector<cad::PartResult> parts;  // assemblies: one per part (empty = a single part)
   std::map<std::string, cad::State> before;  // pre-feature bodies and owners for edit picking
-  std::map<std::string, cad::Frame> sketchFrames;  // evaluated planes for graphical sketch editing
+  std::map<std::string, cad::Frame> sketchFrames;  // evaluated planes: sketches and reference planes
+  std::map<std::string, std::pair<cad::Vec3, cad::Vec3>> refAxes;  // reference axes: point, direction
+  // The shared parameters plus every part's own whose name no other part uses (for values not
+  // tied to one feature); paramsOf(feature) is exact.
   std::map<std::string, double> params;
+  std::map<std::string, std::map<std::string, double>> partParams;  // parts with their own: shared + own
+  const std::map<std::string, double>& paramsOf(const std::string& featureId) const;
   QString error;  // the whole document failed (bad parameters, unreadable)
   double volume = 0;
   std::array<cad::Vec3, 2> bbox{};
@@ -74,7 +79,9 @@ public:
 
   cad::Kernel& kernelUnsafe() { return *kernel_; }  // only from the kernel thread
 
+  void cancelRebuild();  // stops the running rebuild after the feature it is on
 signals:
+  void progress(int done, int total);  // features done in the running rebuild
   void docChanged(const QString& label);
   void rebuilt(BuildPtr result);
   void busyChanged(bool busy);
@@ -90,6 +97,7 @@ private:
   QString path_;
   bool dirty_ = false;
   bool busy_ = false, again_ = false;
+  std::atomic<bool> cancel_{false};
   quint64 rebuildCount_ = 0, coalescedCount_ = 0, droppedResultCount_ = 0;
   BuildPtr last_;
   QThreadPool pool_;  // one thread: all kernel work

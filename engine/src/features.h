@@ -28,6 +28,8 @@ public:
 struct SketchData {
   Profile profile;
   Shape region;
+  std::vector<Loop> paths;  // open contours (sweep paths), in sketch coordinates
+  Shape wire3d;             // a 3D sketch: its polyline (world coordinates), else null
 };
 
 // Everything one step hands to the next. Geometry handles are shared; face metadata is copied.
@@ -36,6 +38,12 @@ struct State {
   std::vector<std::string> faceOwner;  // feature id per face of `body`
   std::vector<FaceLookPtr> faceLook;   // per face of `body`: color / component from an import (or null)
   std::map<std::string, std::shared_ptr<const SketchData>> sketches;
+  // Reference geometry by feature id: planes (sketch planes, mirror planes) and axes.
+  struct RefAxis {
+    Vec3 point, dir;
+  };
+  std::map<std::string, Frame> planes;
+  std::map<std::string, RefAxis> axes;
   std::set<std::string> failed;        // features that failed
   std::set<std::string> suppressed;    // features that were skipped on purpose
   // The solids each feature added or cut, so patterns and mirrors can repeat them.
@@ -44,6 +52,25 @@ struct State {
     std::string op;  // "add" or "cut"
   };
   std::map<std::string, std::vector<Tool>> tools;
+  // Sheet metal: the base flange and every edge flange, so a flat pattern can unfold them.
+  struct Flange {
+    Vec3 a, d;          // the edge's start (on the sheet's top face) and direction
+    double length = 0;  // along the edge
+    Vec3 n, s;          // the sheet's top normal, and outward across the edge
+    double L = 0, t = 0, r = 0;  // flange length, thickness, inner bend radius
+  };
+  struct Sheet {
+    Shape region;  // the base flange's sketch region
+    Vec3 normal;   // its extrude direction
+    double t = 0;
+    std::vector<Flange> flanges;
+  };
+  std::shared_ptr<const Sheet> sheet;
+  // Geometry checks: a full check after every add / cut is slow on big bodies, so by default
+  // an add / cut only marks the body unchecked and the engine checks each part's final body
+  // once. `checkEach` (set after that final check failed) checks every step, to name the culprit.
+  bool checkEach = false;
+  bool unchecked = false;
 };
 
 // Runs one feature, updating `state`. Returns a warning ("" if none). Throws

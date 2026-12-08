@@ -7,6 +7,7 @@
 
 #include <QWidget>
 #include <QImage>
+#include <QColor>
 #include <QHash>
 #include <QMap>
 #include <QSet>
@@ -14,6 +15,8 @@
 
 #include <AIS_ColoredShape.hxx>
 #include <AIS_InteractiveContext.hxx>
+#include <gp_Pnt.hxx>
+#include <gp_Trsf.hxx>
 #include <AIS_ViewController.hxx>
 #include <Graphic3d_ClipPlane.hxx>
 #include <Graphic3d_Camera.hxx>
@@ -46,6 +49,17 @@ public:
   QStringList showMeshes(const QList<MeshRef>& meshes);
   void setView(const QString& name);  // front back left right top bottom iso normal
   void fit();
+  // View history (SolidWorks Previous View, Ctrl+Shift+Z): the camera before each view change.
+  void rememberView();
+  bool previousView();
+  bool nextView();
+  int viewHistorySize() const { return int(viewBack_.size()); }
+  std::array<double, 3> viewDirection() const;  // from the eye toward the model
+  // Select Other (SolidWorks): everything under a point, front to back (faces and edges).
+  QList<Pick> picksUnder(const QPointF& at);
+  // Picks one of them (Ctrl: add to the selection).
+  void selectOther(const QPointF& at, int index, bool add);
+  bool viewCubeVisible() const { return !viewCube_.IsNull(); }
   void beginSketch(const cad::Frame& frame);
   void endSketch();
   bool sketchMode() const { return sketchMode_; }
@@ -53,6 +67,43 @@ public:
   bool hitsModel(const QPointF& p) { Hit h; return surfaceAt(p, h); }  // is the model (or a mesh) under this point?
   void setXray(bool on);
   void setSection(bool on);
+  // Section View (SolidWorks): a reference plane ("front" / "top" / "right" through the model's
+  // middle, or a flat face), then an offset along it and turns about its own X and Y; flip keeps
+  // the other side. Returns false when "face" has no flat face to use.
+  bool setSectionPlane(const QString& reference, int face, double offset, double rotX, double rotY, bool flip);
+  std::array<double, 6> sectionPlane() const;
+  // Draft analysis (SolidWorks): faces green with enough positive draft along the pull, red with
+  // negative, yellow when steeper than minDeg (they need draft to come out of a mold).
+  void setDraftAnalysis(bool on, const P3& pull = {0, 0, 1}, double minDeg = 1);
+  bool draftAnalysis() const { return draftOn_; }
+  // Mouse gestures (SolidWorks): Shift + right-drag a short way, then let go; the direction picks
+  // a view. Returns the view for a drag of (dx, dy) pixels ("" = too short) and turns to it.
+  QString gestureTo(double dx, double dy);
+  // Another model is being opened: drop what belonged to the last one (removed-material ghost,
+  // analysis colors, explode offsets).
+  void resetForNewModel();
+  int bodyObjects() const { return (shape_.IsNull() ? 0 : 1) + int(partShapes_.size()) + (ghost_.IsNull() ? 0 : 1); }
+  int shownObjects() const;  // everything in the 3D view that holds model shapes (tests)
+  // Appearances (SolidWorks): a color per feature or per part ("#rrggbb"); a feature's wins.
+  void setAppearances(const QHash<QString, QColor>& features, const QHash<QString, QColor>& parts);
+  // Textures (appearances): a pattern ("brushed", "wood", "carbon", "checker") per part, "" for a
+  // single-part model. texturedParts() counts the presentations wearing one.
+  void setTextures(const QHash<QString, QString>& partTextures);
+  int texturedParts() const { return texturedParts_; }
+  // Thickness / undercut analysis: faces (build face indices) in these colors; empty = off. A new
+  // model build turns it off (its faces are not the same).
+  void setFaceColors(const QHash<int, QColor>& colors);
+  int faceColorCount() const { return int(faceColors_.size()); }
+  // 3D sketch drawn by hand: in point mode a click gives the model point under it (or, off the
+  // model, on the view plane through the last point) instead of selecting.
+  void setPointPickMode(bool on);
+  bool pointAtScreen(const QPointF& p, P3& out);
+  void setPolylinePreview(const std::vector<P3>& points);
+  // The model's 3D sketches, drawn as dark lines (they make no faces of their own).
+  void setSketch3dLines(const std::vector<std::vector<P3>>& lines);
+  int sketch3dLineCount() const { return int(sketch3dObjs_.size()); }
+  int coloredFaces() const { return coloredFaces_; }
+  std::array<int, 3> draftCounts() const { return draftCounts_; }  // positive, negative, needs draft  // origin, normal of the cut (tests)
   void setEdges(bool on);
   // "edge" / "face" restricts picking for Edit Feature; empty restores normal picking.
   void setPickMode(const QString& kind);
@@ -60,6 +111,29 @@ public:
   bool section() const { return section_; }
   QList<Pick> picks() const { return picks_; }
   void clearPicks();
+  void setPicks(const QList<Pick>& picks) { picks_ = picks; }
+  // Reference geometry shown with the model: planes as see-through squares, axes as lines.
+  void setRefGeometry(const std::vector<cad::Frame>& planes, const std::vector<std::pair<cad::Vec3, cad::Vec3>>& axes);
+  int refGeometryCount() const { return int(refObjs_.size()); }
+  // While a feature is edited its faces are drawn yellow, as SolidWorks previews a feature.
+  void setPreviewFeature(const QString& id);
+  // While edges / faces are picked on the body before the feature, the feature's new faces from
+  // the latest build (r) drawn yellow over it, so the result shows before OK. null = hide.
+  void setPreviewOverlay(BuildPtr r, const QString& id);
+  int previewOverlayFaces() const { return overlayFaces_; }
+  // Extrude depth handle (SolidWorks): an arrow from base along dir, depth long. Dragging its
+  // tip changes the depth; double-clicking it asks for a value. off = hide.
+  void setDepthHandle(bool on, const P3& base = {}, const P3& dir = {}, double depth = 0);
+  bool depthHandleShown() const { return handleOn_; }
+  // As if the tip were dragged to screen point p: the depth it gives (for tests).
+  double depthAtScreen(const QPointF& p) const;
+  QPointF depthHandleTip() const;
+  QPointF depthHandleBase() const { return toScreen(handleBase_); }
+  double depthHandleDepth() const { return handleDepth_; }
+  // What the arrow sets ("Depth", "Radius", "Distance", "Thickness", "Offset"): its hint and typed-value box.
+  void setDepthHandleLabel(const QString& l) { handleLabel_ = l; }
+  QString depthHandleLabel() const { return handleLabel_; }
+  int previewFaceCount() const { return previewFaces_; }  // scripted selection (test runs)
   // The whole body (an assembly part, "" for a single-part model) as the selection.
   void selectBody(const QString& partId, const QStringList& featureIds);
   // Highlight every face owned by these features (tree selection, AI change cards).
@@ -79,6 +153,26 @@ public:
   void setPartHidden(const QString& id, bool on);
   void setPartTransparent(const QString& id, bool on);
   void showAllParts();
+  // Exploded view: each part's drawing moved by its offset (display only; empty = collapse).
+  void setExplode(const QHash<QString, cad::Vec3>& offsets);
+  int explodedParts() const { return int(explode_.size()); }
+  // A part moved / turned in the view only (a triad drag, a motion study), on top of its explode
+  // offset. clearPartMotion(true) waits for the next model shown (so a part does not jump back
+  // before its new placement is built).
+  void setPartMotion(const QString& id, const gp_Trsf& t);
+  void clearPartMotion(bool onNextResult = false);
+  // Triad (SolidWorks Move with Triad): three arrows (x red, y green, z blue) on a part. Dragging
+  // an arrow tip moves the part along it; Ctrl + drag turns it about that axis. triadMoved says
+  // how far (mm or degrees); the caller writes the placement when finished.
+  // ("#body": the whole body of a single-part model.)
+  void setTriad(const QString& part, const P3& center, double size);
+  void clearTriad();
+  QString triadPart() const { return triadPart_; }
+  QPointF triadTip(int axis) const;
+  // Test hook: presses on that arrow's tip, drags it frac of its on-screen length outward, releases.
+  void simulateTriadDrag(int axis, double frac, bool rotate = false);
+  // The drag as if the tip of arrow `axis` (pressed at `from`) went to `to` (also for tests).
+  void dragTriad(int axis, const QPointF& from, const QPointF& to, bool rotate, bool finished);
   const QSet<QString>& hiddenParts() const { return hiddenParts_; }
   const QSet<QString>& transparentParts() const { return transparentParts_; }
   // Renders the 3D view offscreen (works even when the window is covered).
@@ -95,23 +189,42 @@ public:
   void hideRecalled();
   int recalledCount() const { return int(recalled_.size()); }
   QPointF toScreenPublic(const P3& p) const { return toScreen(p); }
+  // Test hook: the Measure tool clicked at the screen points of a and b.
+  bool measureBetween(const P3& a, const P3& b);
+  // Convert Entities (SolidWorks): the model edge, or every loop of the face, under viewer point
+  // p, projected onto the sketch plane as sketch entities (lines, arcs, circles; other curves
+  // as short lines). "what" says what was hit ("edge" / "face" / "").
+  std::vector<cad::json> convertAt(const QPointF& p, const cad::Frame& frame, QString* what = nullptr);
   QPointF sketchPoint(const QPointF& p, const cad::Frame& frame) const;
   bool cancelDrafting();              // drops a mark being drawn; false if there was none
   QString hint() const;
+  QString measureInfo() const { return measureInfo_; }
   bool hasGeometry() const;
   BuildPtr displayedResult() const { return result_; }
   quint64 displayCount() const { return displayCount_; }
   quint64 skippedDisplayCount() const { return skippedDisplayCount_; }
+  // Part presentations kept (not rebuilt) by the last display, and in all displays so far.
+  int keptPartsLast() const { return keptPartsLast_; }
+  quint64 keptPartsTotal() const { return keptPartsTotal_; }
   cad::json visibilityStats() const;
 
   QPaintEngine* paintEngine() const override { return nullptr; }
 
 signals:
+  void escapedIdle();
+  // The mouse rested on a face of this feature (hover tooltip), or it was double-clicked.
+  void featureTipRequested(const QString& featureId, const QPoint& globalPos, bool pinned);  // Esc with nothing left to back out of in the view (exit isolate, analysis, ...)
   void picked(const QList<Pick>& picks);
   void bodyRequested(const QString& featureId, bool wholeBody);  // double-click a face; Alt selects its whole body
   void hoverPartChanged(const QString& partId);  // the part under the mouse ("" = none)
   void partMenuRequested(const QString& partId, const QPoint& globalPos);  // right-click without dragging
   void markClicked(int uid);
+  void depthDragged(double depth, bool finished);
+  void depthEditRequested();
+  void triadMoved(const QString& part, int axis, double amount, bool rotate, bool finished);
+  void triadTypeRequested(const QString& part, int axis, bool rotate);  // a double-click on an arrow
+  void pointTypeRequested();  // a right-click while picking points: type one
+  void pointPicked(const P3& point);
   void hintChanged(const QString& hint);
   void viewChanged();
 
@@ -136,6 +249,12 @@ private:
     QString owner;
     int face = -1;
   };
+  Hit measureFirst_;
+  QString measureInfo_;  // face area / perimeter, then the last result's XYZ deltas and minimum distance
+  QString faceInfo(const Hit& h) const;
+  QString measureExtras(const Mark& m, const Hit& a, const Hit& b) const;
+  // Turns a point-to-point measure into a face measure when the two faces allow it.
+  void smartMeasure(Mark& m, const Hit& a, const Hit& b) const;
   void init();
   void restyle();
   void restylePartStates(bool onlyChanged, const QSet<QString>& affectedParts = {});
@@ -165,19 +284,67 @@ private:
   Handle(V3d_Viewer) viewer_;
   Handle(V3d_View) view_;
   Handle(Graphic3d_Camera) cameraBeforeSketch_;
+  std::vector<Handle(Graphic3d_Camera)> viewBack_, viewForward_;
+  qint64 lastWheelMs_ = 0;
+  QHash<QString, cad::Vec3> explode_;
+  QHash<QString, gp_Trsf> motion_;
+  QHash<QString, QString> textures_;
+  int texturedParts_ = 0;
+  QHash<int, QColor> faceColors_;
+  void applyFaceColors();
+  bool pointMode_ = false;
+  P3 lastPoint_{};
+  bool hasLastPoint_ = false;
+  std::vector<Handle(AIS_InteractiveObject)> polyObjs_, sketch3dObjs_;
+  bool clearMotionOnResult_ = false;
+  void applyExplode();
+  void locatePart(const QString& id);
+  QString triadPart_;
+  P3 triadCenter_{};
+  double triadSize_ = 0;
+  int triadAxis_ = -1;
+  bool triadRotate_ = false;
+  QPointF triadFrom_;
+  std::vector<Handle(AIS_InteractiveObject)> triadObjs_;
+  void drawTriad(const gp_Trsf& moved = gp_Trsf());
+  int triadAxisAt(const QPointF& p) const;
+  Handle(AIS_InteractiveObject) viewCube_;
+  bool clickViewCube(const QPointF& at);
+  QList<Handle(SelectMgr_EntityOwner)> ownersUnder(const QPointF& at);
+  Pick pickOf(const Handle(SelectMgr_EntityOwner)& owner) const;
   bool sketchMode_ = false;
   Handle(AIS_InteractiveContext) ctx_;
   Handle(AIS_ColoredShape) shape_;
   QHash<QString, Handle(AIS_ColoredShape)> partShapes_;
+  // Lightweight parts (imported boards: only imports, many faces). Their exact shape is only
+  // loaded for picking (never drawn); what is drawn is one colored triangle mesh.
+  QHash<QString, Handle(AIS_InteractiveObject)> lightMeshes_;
+  bool lightweight(const QString& part, int faceCount) const;
+  Handle(AIS_InteractiveObject) buildLightMesh(const QVector<int>& faces) const;
+  void applyLightState(const QString& part, int state);
+  QSet<QString> reusedParts_;  // during showResult: parts whose presentation was kept
+  int keptPartsLast_ = 0;
+  quint64 keptPartsTotal_ = 0;
   QHash<QString, QString> displayedPartMap_;
   Handle(AIS_Shape) ghost_;
   Handle(Graphic3d_ClipPlane) clip_;
+  struct SectionSpec {
+    QString reference = "front";
+    int face = -1;
+    double offset = 0, rotX = 0, rotY = 0;
+    bool flip = false;
+  } sectionSpec_;
+  bool planarFace(int face, gp_Pnt& origin, gp_Dir& normal, gp_Dir& xdir) const;  // as placed in the view
   BuildPtr result_;
   quint64 displayCount_ = 0, skippedDisplayCount_ = 0;
   TopTools_IndexedMapOfShape faceMap_;
   TopTools_IndexedDataMapOfShapeListOfShape edgeMap_;
   QList<Pick> picks_;
   QTimer flashTimer_;
+  QTimer tipTimer_;
+  bool gesture_ = false;  // Shift + right-drag: a mouse gesture
+  QPointF gestureFrom_;     // hover dwell: then the feature under the mouse and its dimensions
+  QPointF tipAt_;
   bool xray_ = false, section_ = false, edges_ = true, dark_ = false, firstFit_ = true;
   QString pickMode_;
   int drawnW_ = -1, drawnH_ = -1;  // window size the view last drew at (see paintEvent)
@@ -191,6 +358,28 @@ private:
   Markup* markup_ = nullptr;
   QString tool_ = "select";
   std::vector<Handle(AIS_InteractiveObject)> markObjs_;
+  std::vector<Handle(AIS_InteractiveObject)> refObjs_;  // reference planes and axes
+  QString previewId_;
+  Handle(AIS_InteractiveObject) overlay_;
+  int overlayFaces_ = 0;
+  bool handleOn_ = false, handleDrag_ = false;
+  P3 handleBase_{}, handleDir_{};
+  double handleDepth_ = 0;
+  QString handleLabel_ = "Depth";
+  std::vector<Handle(AIS_InteractiveObject)> handleObjs_;
+  void drawDepthHandle();
+  bool previewFrame(gp_Pnt& center, gp_Trsf& placed) const;  // middle of the yellow faces, as shown
+  bool nearDepthHandle(const QPointF& p) const;
+  int previewFaces_ = 0;
+  void applyPreview();
+  bool draftOn_ = false;
+  gp_Dir draftPull_{0, 0, 1};
+  double draftMin_ = 1;
+  std::array<int, 3> draftCounts_{};
+  void applyDraftAnalysis();
+  QHash<QString, QColor> featureColors_, partColors_;  // appearances
+  void applyAppearances();
+  int coloredFaces_ = 0;
   Mark draft_;           // the mark being drawn (empty type = none)
   bool drafting_ = false;
   QPointF pressPos_;

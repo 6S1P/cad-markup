@@ -1,5 +1,5 @@
 // cadengine CLI: rebuild a .cad.json model, print a JSON report, optionally export.
-//   cadengine model.cad.json [--step out.step] [--stl out.stl] [--mesh out.json]
+//   cadengine model.cad.json [--step out.step] [--stl out.stl] [--mesh out.json] [--step-cache dir]
 // Exit code: 0 = all features ok, 1 = some feature failed, 2 = the file could not be used.
 #include <chrono>
 #include <cmath>
@@ -7,9 +7,12 @@
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <thread>
 
 #include "engine.h"
+#include "flex.h"
 #include "kernel.h"
+#include "lint.h"
 #include "model.h"
 
 using namespace cad;
@@ -17,7 +20,7 @@ using namespace cad;
 namespace {
 
 int usage() {
-  std::cerr << "usage: cadengine model.cad.json [--step out.step] [--stl out.stl] [--mesh out.json]\n";
+  std::cerr << "usage: cadengine model.cad.json [--step out.step] [--stl out.stl] [--mesh out.json] [--step-cache dir] [--flex] [--flex-range name=low:high]...\n";
   return 2;
 }
 
@@ -60,7 +63,9 @@ json meshJson(const Mesh& m, const std::vector<std::string>& owner, const std::v
 }  // namespace
 
 int main(int argc, char** argv) {
-  std::string input, stepOut, stlOut, meshOut;
+  std::string input, stepOut, stlOut, meshOut, stepCache, threadsArg;
+  bool flex = false;
+  std::map<std::string, std::pair<double, double>> flexRanges;
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
     auto value = [&](std::string& out) {
@@ -71,6 +76,21 @@ int main(int argc, char** argv) {
     if (a == "--step") { if (!value(stepOut)) return usage(); }
     else if (a == "--stl") { if (!value(stlOut)) return usage(); }
     else if (a == "--mesh") { if (!value(meshOut)) return usage(); }
+    else if (a == "--flex") flex = true;
+    else if (a == "--flex-range") {
+      std::string r;
+      if (!value(r)) return usage();
+      const size_t eq = r.find('='), colon = r.find(':', eq == std::string::npos ? 0 : eq);
+      if (eq == std::string::npos || colon == std::string::npos) return usage();
+      try {
+        flexRanges[r.substr(0, eq)] = {std::stod(r.substr(eq + 1, colon - eq - 1)), std::stod(r.substr(colon + 1))};
+      } catch (const std::exception&) {
+        return usage();
+      }
+      flex = true;
+    }
+    else if (a == "--step-cache") { if (!value(stepCache)) return usage(); }
+    else if (a == "--threads") { if (!value(threadsArg)) return usage(); }
     else if (a == "-h" || a == "--help") { usage(); return 0; }
     else if (!a.empty() && a[0] == '-') return usage();
     else if (input.empty()) input = a;
@@ -84,7 +104,11 @@ int main(int argc, char** argv) {
     Document doc = loadDocument(input);
     double parseMs = msSince(t0);
     auto kernel = makeOcctKernel();
+    kernel->setStepCache(stepCache);
     Engine engine(*kernel);
+    // Parts build in parallel (default: up to 4 threads; --threads 1 builds them one by one).
+    const int threads = threadsArg.empty() ? std::min(4, std::max(1, int(std::thread::hardware_concurrency()))) : std::max(1, std::atoi(threadsArg.c_str()));
+    engine.setParallel([stepCache] { auto k = makeOcctKernel(); k->setStepCache(stepCache); return k; }, threads);
     RebuildResult res = engine.rebuild(doc);
 
     report["ok"] = res.ok();
@@ -100,10 +124,18 @@ int main(int argc, char** argv) {
     }
     report["features"] = feats;
     report["parameters"] = res.parameters;
+    json lint = json::array();
+    for (const auto& i : lintDocument(doc)) lint.push_back({{"feature", i.feature}, {"rule", i.rule}, {"message", i.message}});
+    if (!lint.empty()) report["lint"] = lint;
     if (!res.parts.empty()) {
       json parts = json::array();
       for (const auto& p : res.parts) {
         json j = {{"id", p.id}, {"name", p.name}, {"volume", round3(p.volume)}, {"faces", p.faceCount}};
+        if (p.skeleton) j["skeleton"] = true;
+        if (!p.in.empty()) j["in"] = p.in;
+        if (!p.rev.empty()) j["rev"] = p.rev;
+        if (p.modified) j["modified"] = true;
+        if (!p.instanceOf.empty()) j["instance_of"] = p.instanceOf;
         if (!p.error.empty()) j["error"] = p.error;
         parts.push_back(j);
       }
@@ -122,6 +154,7 @@ int main(int argc, char** argv) {
       report["faces"] = 0;
     }
     report["cache"] = {{"rebuilt", res.rebuilt}, {"reused", res.reused}};
+    if (flex) report["flex"] = flexJson(flexTest(*kernel, doc, flexRanges));
 
     auto t1 = std::chrono::steady_clock::now();
     json outputs = json::object();

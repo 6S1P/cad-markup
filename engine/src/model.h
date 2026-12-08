@@ -2,6 +2,7 @@
 #pragma once
 
 #include <map>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -30,6 +31,21 @@ struct Feature {
 struct Part {
   std::string id, name;
   json placement = json::object();  // {"at": [x, y, z], "rotate": {"axis": "z", "angle": 90}}
+  // The skeleton: sketches only (key interfaces and envelope), no solid. Any part may build on
+  // its sketches; parts reference the skeleton, never each other.
+  bool skeleton = false;
+  // The part's own parameters (name -> number or expression). Its features and placement see
+  // them next to the document's shared parameters; a name may not be both.
+  json parameters = json::object();
+  // Sub-assemblies: the id of the part this one sits in ("" = the top level). A part is placed in
+  // its parent's coordinates, so moving the parent moves everything in it. A parent may have no
+  // features of its own (a pure group, like "Display module").
+  std::string in;
+  // Revision label ("C") and the part's geometry key when that revision was released.
+  std::string rev, revKey;
+  // Instancing: the id of the part this one is a copy of. It has no features of its own; its
+  // solid is that part's, built once, with its own placement.
+  std::string instanceOf;
 };
 
 struct Document {
@@ -61,6 +77,13 @@ Document loadDocument(const std::string& path);
 // Evaluates all parameters (they may refer to each other). Throws ParseError on
 // unknown names, cycles or bad expressions.
 std::map<std::string, double> resolveParameters(const json& parameters);
+
+// The parameters a part's features see: the shared ones plus the part's own. Throws ParseError.
+std::map<std::string, double> resolvePartParameters(const json& shared, const json& own, const std::string& partId);
+
+// For each shared parameter, the parts that use it (in features, placement or their own
+// parameters, directly or through other shared parameters). Empty when there are no parts.
+std::map<std::string, std::set<std::string>> parameterUsers(const Document& doc);
 
 // Ids of earlier features a feature refers to (sketch, selector "feature" fields).
 std::vector<std::string> featureRefs(const json& data);

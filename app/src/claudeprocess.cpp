@@ -34,6 +34,7 @@ QString ClaudeProcess::modelLabel(const QString& m) {
   if (m == "opus") return "Opus";
   if (m == "sonnet") return "Sonnet";
   if (m == "haiku") return "Haiku";
+  if (m == "auto") return "Auto";
   return m.isEmpty() ? "Default model" : m;
 }
 
@@ -89,12 +90,16 @@ bool ClaudeProcess::start() {
   QJsonObject mcp{{"mcpServers", QJsonObject{{"cad", server}}}};
   QStringList args = {"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                       "--include-partial-messages", "--name", name_,
-                      // All of Claude Code's tools and the user's own MCP servers, plus the app's CAD
-                      // tools (always allowed). Anything else that needs an OK asks in the chat.
+                      // All of Claude Code's own tools plus the app's CAD tools (always allowed).
+                      // Only the CAD server: the user's other MCP servers (KiCad alone has 250+
+                      // tools) would be re-sent with every step and slow each one down
+                      // (docs/ARCHITECTURE_TODO.md #15). Anything that needs an OK asks in the chat.
                       "--mcp-config", QString::fromUtf8(QJsonDocument(mcp).toJson(QJsonDocument::Compact)),
+                      "--strict-mcp-config",
                       "--allowedTools", "mcp__cad__*", "--permission-prompt-tool", "stdio"};
   args << (started_ ? "--resume" : "--session-id") << id_;
-  if (!model_.isEmpty()) args << "--model" << model_;
+  if (!model_.isEmpty() && model_ != "auto") args << "--model" << model_;
+  job_.clear();  // a new process starts on the default model; route() sets it per message
   if (!systemPrompt_.isEmpty()) args << "--append-system-prompt" << systemPrompt_;
 
   proc_ = new QProcess(this);
@@ -132,8 +137,40 @@ void ClaudeProcess::write(const QJsonObject& o) {
   if (proc_) proc_->write(QJsonDocument(o).toJson(QJsonDocument::Compact) + "\n");
 }
 
-void ClaudeProcess::send(const QString& text, const QList<QImage>& images) {
+// "auto": switch the running session's model and effort for this message (Claude Code's
+// set_model and apply_flag_settings control requests), only when the job changes.
+void ClaudeProcess::route(bool plan) {
+  if (model_ != "auto") return;
+  const QString job = plan ? "plan" : "edit";
+  if (job == job_) return;
+  job_ = job;
+  auto request = [this](const QJsonObject& r) {
+    write({{"type", "control_request"}, {"request_id", QUuid::createUuid().toString(QUuid::WithoutBraces)}, {"request", r}});
+  };
+  // Edits: Sonnet, little deliberation. Planning a new part: the session's default model, thinking hard.
+  request({{"subtype", "set_model"}, {"model", plan ? QJsonValue("default") : QJsonValue("sonnet")}});
+  request({{"subtype", "apply_flag_settings"}, {"settings", QJsonObject{{"effortLevel", plan ? "high" : "low"}}}});
+}
+
+QString ClaudeProcess::activeLabel() const {
+  if (model_ != "auto") return modelLabel(model_);
+  if (job_ == "edit") return "Auto · Sonnet, quick";
+  if (job_ == "plan") return "Auto · default model, planning";
+  return "Auto";
+}
+
+bool ClaudeProcess::isPlanning(const QString& text, bool emptyModel) {
+  if (emptyModel) return true;  // a new part from nothing
+  if (text.contains("Sketchbook (design intent")) return true;  // sheets describe a new part
+  static const QRegularExpression words(
+      R"(\b(design|redesign|from scratch|new part|plan|create|build|make an? (new )?\w+ (for|that|to|with|around)|add an? (enclosure|case|housing|lid|bracket|mount|holder))\b)",
+      QRegularExpression::CaseInsensitiveOption);
+  return words.match(text).hasMatch();
+}
+
+void ClaudeProcess::send(const QString& text, const QList<QImage>& images, bool plan) {
   if (!start()) return;
+  route(plan);
   setBusy(true);
   QJsonArray content{QJsonObject{{"type", "text"}, {"text", text}}};
   for (const QImage& img : images) {

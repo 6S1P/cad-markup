@@ -25,7 +25,7 @@ tools come next.
 Install [MSYS2](https://www.msys2.org/) (default `C:\msys64`), then in any shell:
 
 ```sh
-C:\msys64\usr\bin\bash.exe -lc "pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,opencascade,nlohmann-json,doctest}"
+C:\msys64\usr\bin\bash.exe -lc "pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,opencascade,nlohmann-json,eigen3,doctest}"
 ```
 
 Build and test from Git Bash (or the MSYS2 UCRT64 shell):
@@ -59,7 +59,7 @@ ctest --test-dir engine/build -C Release --output-on-failure
 ### Linux (Ubuntu 24.04)
 
 ```sh
-sudo apt install cmake ninja-build g++ nlohmann-json3-dev doctest-dev \
+sudo apt install cmake ninja-build g++ nlohmann-json3-dev libeigen3-dev doctest-dev \
   libocct-foundation-dev libocct-modeling-data-dev libocct-modeling-algorithms-dev \
   libocct-data-exchange-dev libocct-ocaf-dev libocct-visualization-dev libocct-draw-dev occt-misc
 cmake -S engine -B engine/build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -73,7 +73,7 @@ packages are listed. Works with OCCT 7.6 (Ubuntu) and 7.9 (MSYS2).
 ## CLI
 
 ```sh
-cadengine model.cad.json [--step out.step] [--stl out.stl] [--mesh out.json]
+cadengine model.cad.json [--step out.step] [--stl out.stl] [--mesh out.json] [--step-cache dir]
 ```
 
 Prints a JSON report on stdout:
@@ -101,9 +101,20 @@ A feature can also carry `"warning"` (it worked, but probably not as meant, e.g.
 that removes nothing). Exit code: `0` all features ok, `1` some feature failed (the body
 is still built from the others), `2` the file could not be used (`{"ok": false, "error": ...}`).
 
+The report also lists `"lint"`: modeling-practice hints read from the document, never
+errors: `{"feature", "rule", "message"}` with rule `unnamed` (no name), `fillet-mid-tree`
+(material added after a fillet/chamfer of the same part), `cosmetic-reference` (a feature that
+refers to a fillet/chamfer, e.g. a sketch on its face), `repeated-value` (the same number typed
+in 3+ features: make it a parameter) and `value-in-parts` (the same number typed in 2+ parts:
+make it a parameter or a skeleton sketch).
+
 `--mesh` writes `{"positions": [...], "normals": [...], "indices": [...], "faces":
 [{"start", "count", "feature"}]}`: triangle index ranges per B-rep face plus the feature
 that owns each face, so a viewer maps a click to a face and then to the feature to edit.
+
+`--step-cache dir` keeps a binary copy of every STEP file it imports in `dir` (keyed by the
+file's path, size and date), so the next import of the same file loads 4-5x faster. The app
+uses `<cache folder>/step`; it keeps the 30 most recently used files and is safe to delete.
 
 ## The `.cad.json` format
 
@@ -174,6 +185,13 @@ entity moves to satisfy the relation against the first; circles can be tangent o
 symmetry mirrors lines, circles, rectangles, polygons and paths. Relations are evaluated on
 every rebuild and parameters/expressions still work in the untouched fields.
 
+**Defined and free values.** Every number in a sketch is a dimension: typed on purpose, so the
+sketch editor shows it as defined (black) and it does not drag. Only values in an entity's
+`"free"` mark are undefined (blue, draggable): `"free": true` for all of its plain-number values, or
+a list such as `["a", "width", "center", "points.2", "segments.0.line", "segments.1.arc.to"]`.
+The editor marks geometry drawn by hand as free and removes a value from the mark when it is
+given a dimension. Expressions are never free. The engine ignores `"free"` when it builds.
+
 **`extrude`**: `sketch`, `depth` or `through_all: true`, `direction`
 (`normal` | `reverse` | `both`), `op` (`new` | `add` | `cut`).
 Defaults: `op` is `new` for the first solid, otherwise `add`. `add`/`new` go `normal`;
@@ -207,6 +225,17 @@ the `component` selector picks them). An import that starts its part keeps them;
 onto an existing body (`op: add`) doesn't. Solids with voids (`BREP_WITH_VOIDS`) load as their
 outer shell: OpenCascade 7.9 crashes on some of them. `source` is free for the app (the KiCad
 board a STEP came from); the engine ignores it.
+
+**Imported files** are part of the rebuild key: a `.cad.json` by its content, a STEP (or
+other) file by its size and modification time, so a new export of the same file rebuilds the
+import and everything after it.
+
+**Reference import**: `file` may be another `.cad.json`. The engine rebuilds that model and
+takes `source_part` (a part id; leave it out when the source has no parts): the part's own
+solid, before its placement there, with its colors. It is read only here: edit it at its
+source. The source file's content is part of the cache key, so a changed source rebuilds the
+import and what follows; an error in the source is reported on the import. References may
+nest (up to 8 deep).
 
 **`linear_pattern`**, **`circular_pattern`**, **`mirror`** repeat the solids that earlier
 features added or cut (`extrude`, `revolve`, `hole`, `import`, or another pattern / mirror),
@@ -260,6 +289,28 @@ A document can hold several parts. List them in `"parts"` and give each feature 
 - The result is a compound of the placed parts; every face still knows its feature. The CLI
   report lists `parts` with volume and face count. Parts don't cut or join each other.
 - A document without `"parts"` is a single part, exactly as before.
+- **Skeleton.** One part may be `{"id": "skel", "name": "Skeleton", "skeleton": true}`: it
+  holds only sketches (key interfaces and the envelope: PCB outline, window, gasket line) and
+  makes no solid. Every part may build on its sketches (`{"type": "extrude", "part": "case",
+  "sketch": "pcb_outline", ...}`); parts never refer to each other. A skeleton change rebuilds
+  exactly the steps that use it. Its features need `"part"` like any other part's.
+- **Sub-assemblies.** `{"id": "bezel", "in": "display", "at": [...]}` puts a part in another:
+  its placement is applied first, then the parent's (and so on up), so moving the parent moves
+  everything in it. A parent may have no features (a pure group). `parts[].in` in the report.
+- **Part parameters.** A part may have its own `"parameters"` (`{"id": "bezel", "parameters":
+  {"wall_t": 1.5, "inner": "case_w - 2 * wall_t"}}`): its features and placement see them next to
+  the document's shared parameters (which they may use); a name can't be both. Doc op:
+  `{"op": "param", "part": "bezel", "name": "wall_t", "value": 2}`. `parameterUsers(doc)` tells
+  which parts each shared parameter affects.
+- **Revisions.** A part may carry `"rev": "C"` and `"rev_key"` (its geometry key when rev C
+  was released). The report marks `"modified": true` when the geometry changed since (moving a
+  part is not a change). `releaseParts(parts, result)` gives every new or changed part the next
+  letter (A, B, ... Z, AA); the app's Release parts uses it, and part exports are named
+  `Bezel_revD.step`. Git stays the history; revisions are labels on top.
+- **Instances.** `{"id": "screw_2", "name": "Screw 2", "instance_of": "screw_1", "at": [...]}` is
+  a copy of another part: no features of its own, the same solid built once, its own placement
+  (and the same display mesh, since placing shares the geometry). Change it by changing the
+  part it copies. Not an instance of an instance, and not the first part.
 - Doc op: `{"op": "parts", "value": [...]}` sets the list (a part still used by features
   can't be removed). Move a feature with `{"op": "set", "id", "path": "part", "value": "lid"}`.
 
@@ -326,6 +377,21 @@ exclusions visible instead of silently changing which edges are rounded.
    that made them; that is the face→feature map.
 5. Warnings: an `add` that leaves a separate body, a cut that removes nothing.
 
+### Flex test
+
+`--flex` pushes every plain-number parameter to -20 % and +20 % (`--flex-range name=low:high`,
+repeatable, sets the ranges instead), rebuilds each case and adds `"flex"` to the report:
+`{"ok", "nominal_failed", "nominal_overlaps", "cases": [{"parameter", "value", "ok", "failed"?,
+"overlaps"?: [{"a", "b", "volume"}]}]}`. A case lists only features that fail there but not at
+the nominal values, and part overlaps that are new or bigger (mm³ shared by two placed parts).
+### Parallel parts
+
+Parts don't depend on each other, so `Engine::setParallel(makeKernel, threads)` builds them at
+the same time, one kernel per thread (the CLI: `--threads n`, default up to 4; the app uses up
+to 4). Results are the same as one after the other. OpenCascade's fillets, chamfers and shells
+and its STEP reader/writer are not safe on several threads at once, so those run one at a time.
+Dive computer case, warm STEP cache: 10.2 s → 7.3 s.
+
 ## Code map
 
 | file | what |
@@ -337,6 +403,8 @@ exclusions visible instead of silently changing which edges are rounded.
 | `src/features.*` | sketch planes, entities, the features |
 | `src/selectors.*` | selector rules |
 | `src/engine.*` | rebuild loop, cache, statuses |
+| `src/lint.*` | model lint (modeling-practice hints) |
+| `src/flex.*` | flex test (parameters to their ends, failures and overlaps) |
 | `src/main.cpp` | CLI |
 | `tests/` | doctest suite (`ctest`) |
 | `examples/` | `bracket` (M3 holes, fillets), `knob` (revolve), `enclosure` (shell), `flange` (circular pattern, mirror) |

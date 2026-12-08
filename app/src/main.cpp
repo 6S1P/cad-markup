@@ -1,4 +1,7 @@
 #include <QApplication>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #include <QIcon>
 #include <QSettings>
 #include <QTimer>
@@ -44,7 +47,18 @@ int main(int argc, char** argv) {
   MainWindow w;
   w.resize(1500, 920);
   if (!shot.isEmpty()) w.setAttribute(Qt::WA_ShowWithoutActivating);  // a screenshot run does not take the focus
+  // A screenshot run (the tests) is invisible and lets clicks through, so it never covers the
+  // user's work; the pictures are rendered from the window, not read off the screen.
+  // CAD_MARKUP_SHOT_ONSCREEN shows it, to watch a run.
+  const bool invisible = !shot.isEmpty() && !qEnvironmentVariableIsSet("CAD_MARKUP_SHOT_ONSCREEN");
+  if (invisible) w.setWindowOpacity(0.0);
   w.show();
+#ifdef _WIN32
+  if (invisible) {
+    HWND hwnd = HWND(w.winId());
+    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_LAYERED | WS_EX_TRANSPARENT);
+  }
+#endif
   // A file passed on the command line (double-click / "Open with") wins over recovery.
   if (!file.isEmpty()) QTimer::singleShot(0, &w, [&w, file]() { w.openFile(file); });
   else if (shot.isEmpty()) QTimer::singleShot(0, &w, &MainWindow::checkRecovery);

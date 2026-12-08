@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "units": "mm",
+  "parameters": {"w": 50, "d": 40, "lift": 20},
+  "parts": [
+    {"id": "case", "name": "Case"},
+    {"id": "display", "name": "Display module", "at": [0, 0, "lift"]},
+    {"id": "window", "name": "Window", "in": "display", "at": [0, 0, 2]},
+    {"id": "bezel", "name": "Bezel", "in": "display"}
+  ],
+  "features": [
+    {"id": "case_sketch", "type": "sketch", "name": "Case outline", "part": "case", "plane": "XY",
+     "entities": [{"type": "rectangle", "width": "w", "height": "d", "r": 4}]},
+    {"id": "case_body", "type": "extrude", "name": "Case body", "part": "case", "sketch": "case_sketch", "depth": 10},
+    {"id": "window_sketch", "type": "sketch", "name": "Window outline", "part": "window", "plane": "XY",
+     "entities": [{"type": "rectangle", "width": "w - 10", "height": "d - 10", "r": 2}]},
+    {"id": "window_plate", "type": "extrude", "name": "Window", "part": "window", "sketch": "window_sketch", "depth": 1},
+    {"id": "bezel_sketch", "type": "sketch", "name": "Bezel ring", "part": "bezel", "plane": "XY",
+     "entities": [{"type": "rectangle", "width": "w", "height": "d", "r": 4},
+                  {"type": "rectangle", "width": "w - 8", "height": "d - 8", "r": 2}]},
+    {"id": "bezel_ring", "type": "extrude", "name": "Bezel", "part": "bezel", "sketch": "bezel_sketch", "depth": 2}
+  ]
+}
