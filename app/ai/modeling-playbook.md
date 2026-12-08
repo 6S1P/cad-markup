@@ -103,9 +103,31 @@ Values may be numbers or expressions with parameters ("w/2 + 3", sin/cos in degr
     dimension drive geometry, mark those values "free".
 - extrude: {"sketch", "depth" | "through_all": true, "direction": "normal"|"reverse"|"both", "op": "new"|"add"|"cut"}
   (cut defaults to reverse, into the material; "both" with depth is symmetric)
+  End conditions: "end": "blind" (default, "depth") | "up_to_next" | "up_to_vertex" ("vertex": [x,y,z]
+  or a point feature id) | "up_to_surface" / "offset_from_surface" ("face": selector parallel to
+  the sketch, "offset"). Options: "depth2" (direction 2), "draft" (degrees), "thin" (wall thickness).
 - revolve: {"sketch", "axis": "x"|"y"|{"point","dir"}, "angle"?: 360, "op"}
-- hole: {"plane": like a sketch plane (usually {"face": ...}), "points": [[x,y],...], "size": "M3", "kind": "clearance"|"tap" | "d", "depth" | "through": true}
-- fillet: {"edges": selector, "r"} · chamfer: {"edges": selector, "d"}
+- hole: {"plane": like a sketch plane (usually {"face": ...}), "points": [[x,y],...], "size": "M3", "kind": "clearance"|"tap" | "d", "depth" | "through": true, "cbore_d"?, "cbore_depth"?}
+- fillet: {"edges": selector | "faces": selector (all their edges), "r", "r2"? (variable: r at start, r2 at end)}
+  · chamfer: {"edges" | "faces", "d", "d2"? (distance-distance)}
+- sweep: {"sketch" (profile), "path" (a sketch with an open path, or a sketch3d), "twist"?, "end_scale"?, "op"}
+  · sketch3d: {"points": [[x,y,z], ...], "corner_r"?} (a 3D path)
+- loft: {"sketches": [profile ids in order, 2+], "op"}
+- draft: {"faces" (to lean), "neutral" (face that keeps its size), "angle", "reverse"?}
+- rib: {"sketch" (an open line or chain), "thickness", "flip"?}: a wall from the line to the body
+- wrap: {"sketch", "face" (a cylinder), "depth", "kind": "emboss"|"deboss", "method"?: "unroll"|"project"}
+- thicken: {"faces", "thickness", "flip"?, "op": "add"|"cut"} · knit: {"sketches", "tolerance"?, "op"}
+  · trim: {"plane", "offset"?, "flip"?} (cuts away the side the normal points to)
+- Sheet metal: base_flange {"sketch", "thickness", "bend_radius"} · edge_flange {"edge" (straight),
+  "length", "thickness", "radius"} · flat_pattern {"k_factor"?: 0.44} (last: later cuts are not carried)
+- structural_member: {"sketch" (lines), "size", "wall", "corners": "miter"|"overlap"} (square tubes)
+- cavity: {"margin", "shrink" (%), "parting_z"} (mold core and cavity) · move_body: {"rotate": {"axis","angle","point"}, "translate"}
+- Reference geometry (features; refer to them by id as a plane / axis / vertex):
+  plane {"plane", "offset"} | {"plane", "axis", "angle"} | {"points": [3 points]} (also {"midplane": [face, face]}, {"normal_to": edge selector});
+  axis {"axis": "z"|{"point","dir"}|{"edge"}|{"face"}} | {"points": [2]}; point {"at"} | {"edge"} | {"face"};
+  coordinate_system {"origin", "x", "z"} (planes "<id>", "<id>/xz", "<id>/yz"; axes "<id>/x", "/y", "/z")
+  Prefer plain extrude / revolve / fillet / hole for ordinary parts; use these when the shape
+  calls for them (a swept handle, a lofted transition, molded draft, bent sheet).
 - shell: {"faces": selector (faces to remove), "thickness"} (inward)
 - linear_pattern: {"features": [ids] | "faces": selector, "direction": "x"|[dx,dy,dz]|{"edge": selector}, "count" (incl. the original), "spacing" | "extent", "direction2"?, "count2"?, "spacing2"?}
 - circular_pattern: {"features", "axis": "z"|{"point","dir"}|{"edge": selector}|{"face": selector (cylinder)}, "count", "angle"?: 360}
@@ -119,6 +141,10 @@ Values may be numbers or expressions with parameters ("w/2 + 3", sin/cos in degr
   patterns see only it) and is then turned about its origin and moved. Build each part at the
   origin in its own coordinates and place it with "at"; set the list with {op: "parts", value}.
   Use parts only when the user wants separate pieces (box + lid), not for features of one solid.
+  Mates on the moving part: "mates": [{"type": "coincident"|"distance"|"concentric"|"angle"|
+  "parallel"|"perpendicular", "face": selector, "to": {"part", "face"}, "distance"?, "angle"?}].
+  Configurations: document "configurations": {"Long": {"parameters": {...}, "suppressed": [ids]}},
+  "configuration": the active one.
 - Mating sizes (hole and pin, pocket and boss, groove and O-ring) are written from one parameter:
   "pin_d" for the pin, "pin_d + clearance" for its hole. Lint flags fits that are sized apart.
 - **Skeleton first** (assemblies of 2+ parts that fit together): before any part, put the key
