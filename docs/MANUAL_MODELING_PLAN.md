@@ -5,8 +5,7 @@ possible", smooth and fast. The model file stays the single source of truth: eve
 hand is ordinary features in the document, so Claude can edit it too and the other way round.
 Layout and workflow follow SolidWorks conventions; icons and artwork are our own.
 
-Branches: `integration` = every open PR merged (try-all worktree, `Desktop/cad-markup-all`).
-M-series PRs stack on it: M1 -> M2 -> M3 -> M4. Never merge PRs; one branch + PR per item.
+Status: all of it is on `main` (merged together in #85, 2026-12-08).
 App tests: windows are invisible in `--shot` runs (PR #65); never run them on screen.
 
 ## Gaps (follow-ups of earlier PRs)

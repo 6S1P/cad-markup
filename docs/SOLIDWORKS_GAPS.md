@@ -1,8 +1,6 @@
 # SolidWorks gaps: the full list (Charlie, 2026-12-07: "do all in this list")
 
-Rules: one branch + PR per item (stacked on the previous), never merge, never ask, keep it fast,
-test windows stay off-screen. Big items ship a working core first, noted under "later".
-Status: todo / doing / PR #n.
+Status: every item below is on `main` (the stacked PRs were merged together in #85, 2026-12-08).
 
 ## Critical
 1. Automatic sketch relations while drawing (H / V / coincident) - PR #76

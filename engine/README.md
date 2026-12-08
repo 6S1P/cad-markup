@@ -197,13 +197,20 @@ given a dimension. Expressions are never free. The engine ignores `"free"` when 
 Defaults: `op` is `new` for the first solid, otherwise `add`. `add`/`new` go `normal`;
 `cut` goes `reverse` (into the material); a `through_all` cut goes `both`. `both` with a
 `depth` is symmetric (half each side).
+End conditions: `end` = `blind` (default, `depth`), `up_to_next`, `up_to_vertex` (`vertex:
+[x,y,z]` or a reference point), `up_to_surface` / `offset_from_surface` (`face`: a face
+selector parallel to the sketch, plus `offset`). Options: `depth2` (direction 2, the other way
+too), `draft` (degrees, while extruding), `thin` (a wall this thick around the profile instead
+of the filled region).
 
 **`revolve`**: `sketch`, `axis` (`"x"`, `"y"` = the sketch axes, or
 `{"point": [x,y], "dir": [dx,dy]}` in sketch coordinates), `angle` (degrees, default
 360), `op`.
 
-**`fillet`**: `edges` (selector), `r`. **`chamfer`**: `edges`, `d`. If it fails, the
-engine searches for the largest value that works and puts it in the suggestion.
+**`fillet`**: `edges` (selector) or `faces` (all edges of those faces), `r`, optional `r2`
+(variable radius: `r` at each edge's start, `r2` at its end). **`chamfer`**: `edges` or
+`faces`, `d`, optional `d2` (distance-distance). One fillet may take several kinds of edges.
+If it fails, the engine searches for the largest value that works and puts it in the suggestion.
 
 **`shell`**: `faces` (selector: the faces to remove, i.e. the openings), `thickness`.
 Walls grow inward, so the outside stays where it was.
@@ -211,6 +218,7 @@ Walls grow inward, so the outside stays where it was.
 **`hole`**: `plane` (usually `{"face": ...}`), `points: [[x,y], ...]` in that plane,
 `size` (`"M2"` ... `"M12"`) with `kind` `clearance` (default) or `tap`, or `d` in mm;
 `depth` or `through: true`. Holes go into the material (against the plane normal).
+Counterbore (Hole Wizard): add `cbore_d` and `cbore_depth`.
 
 | size | M2 | M2.5 | M3 | M4 | M5 | M6 | M8 | M10 | M12 |
 |---|---|---|---|---|---|---|---|---|---|
@@ -262,7 +270,41 @@ can't be repeated: pattern what they round, then fillet the pattern.
 ```
 
 Errors say what to do instead (e.g. a pattern of a fillet lists the features that can be
-repeated). Sketch constraints come later.
+repeated).
+
+**More features** (SolidWorks equivalents; `op` is `add` / `cut` / `new` where it applies):
+
+| type | fields |
+|---|---|
+| `sweep` | `sketch` (profile), `path` (a sketch with an open contour, or a `sketch3d`), `twist` (degrees), `end_scale` |
+| `sketch3d` | `points: [[x,y,z], ...]`, `corner_r`: a 3D polyline, used as a sweep path |
+| `loft` | `sketches: [ids in order, 2 or more]` |
+| `draft` | `faces` (to lean), `neutral` (the face that keeps its size; its normal is the pull), `angle`, `reverse` |
+| `rib` | `sketch` (an open line or chain), `thickness`, `flip`: a wall from the line to the body |
+| `wrap` | `sketch`, `face` (a cylinder), `depth`, `kind` (`emboss` / `deboss`), `method` (`unroll`, default, or `project`) |
+| `thicken` | `faces`, `thickness`, `flip`, `op` (`add` / `cut`) |
+| `knit` | `sketches`, `tolerance`: flat sketch regions sewn into a closed solid |
+| `trim` | `plane` (as a sketch's), `offset`, `flip`: cut away the side the normal points to |
+| `base_flange` | `sketch`, `thickness`, `bend_radius`: a sheet-metal plate |
+| `edge_flange` | `edge` (straight, on the sheet), `length`, `thickness`, `radius`: bent up 90° |
+| `flat_pattern` | `k_factor` (default 0.44): the sheet unfolded into its blank |
+| `structural_member` | `sketch` (lines), `size`, `wall`, `corners` (`miter` / `overlap`): square tubes |
+| `cavity` | `margin`, `shrink` (%), `parting_z`: mold core and cavity around the part |
+| `move_body` | `rotate: {axis, angle, point}`, `translate: [x,y,z]` |
+| `plane` | `plane` + `offset`; or `plane` + `axis` + `angle`; or `points` (three); also `midplane`, `normal_to` |
+| `axis` | `axis` (`"z"`, `{point, dir}`, `{edge}`, `{face}`) or `points` (two) |
+| `point` | `at: [x,y,z]`, or `edge` (its middle), or `face` (its center) |
+| `coordinate_system` | `origin`, `x`, `z`; gives planes `<id>`, `<id>/xz`, `<id>/yz` and axes `<id>/x`, `/y`, `/z` |
+
+Reference planes, axes and points are features: sketches, mirrors, patterns and extrudes refer
+to them by id. A sketch's `"relations"` and dimensions are solved together (see *Defined and
+free values* above).
+
+**Configurations:** `configurations` (`{"Long": {"parameters": {...}, "suppressed": [...],
+"unsuppressed": [...]}}`) with `configuration` picking the active one; its parameter values
+and suppressions apply when the file is read. Other document-level keys are for the app and
+ignored by the build: `material` (mass properties; densities in `kernel.h`), `appearance`,
+`display_states` and `folders`.
 
 ### Assemblies (parts)
 
@@ -311,6 +353,10 @@ A document can hold several parts. List them in `"parts"` and give each feature 
   a copy of another part: no features of its own, the same solid built once, its own placement
   (and the same display mesh, since placing shares the geometry). Change it by changing the
   part it copies. Not an instance of an instance, and not the first part.
+- **Mates.** A part may have `"mates": [{"type": "coincident" | "distance" | "concentric" |
+  "angle" | "parallel" | "perpendicular", "face": selector on this part, "to": {"part": id,
+  "face": selector}, "distance": mm, "angle": degrees}]`. Applied after `rotate` / `at`, in
+  order, parts in document order; a sub-assembly moves as one.
 - Doc op: `{"op": "parts", "value": [...]}` sets the list (a part still used by features
   can't be removed). Move a feature with `{"op": "set", "id", "path": "part", "value": "lid"}`.
 
@@ -403,19 +449,21 @@ Dive computer case, warm STEP cache: 10.2 s → 7.3 s.
 | `src/features.*` | sketch planes, entities, the features |
 | `src/selectors.*` | selector rules |
 | `src/engine.*` | rebuild loop, cache, statuses |
+| `src/sketchrelations.*`, `src/sketchanalysis.*` | sketch relations, the solver (Eigen), definition status (DOF) |
 | `src/lint.*` | model lint (modeling-practice hints) |
 | `src/flex.*` | flex test (parameters to their ends, failures and overlaps) |
 | `src/main.cpp` | CLI |
 | `tests/` | doctest suite (`ctest`) |
-| `examples/` | `bracket` (M3 holes, fillets), `knob` (revolve), `enclosure` (shell), `flange` (circular pattern, mirror) |
+| `examples/` | `bracket` (M3 holes, fillets), `knob` (revolve), `enclosure` (shell), `flange` (circular pattern, mirror), `box_and_lid` (two parts), `skeleton_case` (skeleton part), `display_module` (sub-assembly), `part_parameters` (part parameters), `standoffs` (instances) |
 
 ## Known limits (v1)
 
 - One body per part. `op: "new"` only starts it; the next solid must `add` or `cut`. Parts
-  are placed side by side; they never cut or join each other, and there are no mates.
+  are placed (and mated); they never cut or join each other.
 - Sketch loops must not cross each other.
 - Selectors look at geometry rules only; there is no "this exact edge, tracked through
-  edits" naming yet.
-- Fillets/chamfers use one value for all selected edges; no variable radius.
+  edits" naming yet (a pick that no longer resolves is reported as a missing reference).
+- Not planned: sweep guide curves, trim by a curved surface, gravity / springs in Motion Study;
+  a flat pattern ignores cuts made after the flanges.
 - The cache holds only the latest rebuild's steps (fine for edit, rebuild, edit).
 - Not thread-safe: one `Engine` and one `Kernel` per thread.
