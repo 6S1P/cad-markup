@@ -1,17 +1,22 @@
 #pragma once
 
+#include <QElapsedTimer>
 #include <QFileSystemWatcher>
 #include <QSet>
 
 #include <QLabel>
 #include <QMainWindow>
+#include <gp_Ax1.hxx>
 #include <QPointer>
 #include <QSet>
 #include <QTimer>
 
 #include "appmodel.h"
+#include "drawing.h"
+#include "markup.h"
 
 class Viewer;
+class CommandBar;
 class SketchEditor;
 class FeatureTree;
 class PropertyPanel;
@@ -85,12 +90,97 @@ public:
 
 protected:
   void closeEvent(QCloseEvent* e) override;
+  bool eventFilter(QObject* watched, QEvent* event) override;
   void dragEnterEvent(QDragEnterEvent* e) override;
   void dropEvent(QDropEvent* e) override;
 
 private:
   void buildUi();
   QWidget* buildTopBar();
+  QWidget* buildCommandBar();
+  // SolidWorks-style commands (the command bar, S box, Enter to repeat): "extrude", "fillet",
+  // "sk-line", "measure", ...
+  void runCommand(const QString& id);
+  void insertFeature(const QString& command);
+  // A new, empty sketch on a plane ("XY", "XZ", "YZ" or {"face": selector}), opened for drawing.
+  void newSketch(const cad::json& plane);
+  void sketchOnFace(int face);
+  void showPlaneMenu();
+  void showShortcutBox();
+  void showViewMenu();
+  void placeCorner();
+  // Section View panel over the view: reference plane / face, offset, rotation, flip.
+  void applySection();
+  QFrame* sectionPanel_ = nullptr;
+  class QComboBox* secRef_ = nullptr;
+  class QDoubleSpinBox *secOffset_ = nullptr, *secRotX_ = nullptr, *secRotY_ = nullptr;
+  class QCheckBox* secFlip_ = nullptr;
+  class QLabel* secProps_ = nullptr;  // Section Properties: area and centroid of the cut
+  void updateSectionProps();
+  cad::json lastSectionProps_;
+  void toggleDraftAnalysis();
+  int secFace_ = -1;
+  void showLint();
+  // What's Wrong (SolidWorks): every rebuild error and warning, with how to fix it.
+  cad::json whatsWrongItems() const;
+  void showWhatsWrong();
+  // Mate (SolidWorks): two faces picked on two parts; the second part slides onto the first.
+  void addMate(const QString& type);
+  // Interference Detection (SolidWorks): parts that overlap (mm³) and the clearance between the others.
+  void checkInterference(bool showDialog);
+  void massProperties(bool showDialog);
+  void showConfigurations();
+  // Pack and Go (SolidWorks): the document and every file it references, copied into one folder
+  // with the references pointing at the copies. Returns "" or what went wrong.
+  QString packAndGo(const QString& folder);
+  QStringList fileReferences() const;  // files the document points to (absolute paths that exist)
+  void applyAppearances();          // the document's "appearance" colors, to the viewer
+  void setAppearance(const QColor& c);  // the selected features (or the picked faces' features, or the active part)  // configurations as a design table: rows = configurations, columns = parameters  // SolidWorks' Mass Properties: material, mass, center of gravity, moments
+  cad::json lastMass_;
+  bool isolated_ = false;
+  void resetModelState();  // before another model loads: nothing of the last one carries over
+  class QLineEdit* treeFilter_ = nullptr;
+  int lastPack_ = 0;
+  cad::json lastDrawing_;  // tests: the exported drawing's scale and line counts
+  int contextBarShown_ = 0;
+  // Customizable keyboard shortcuts (SolidWorks' Customize > Keyboard): a key per command, kept
+  // in the settings ("shortcuts/<command id>").
+  QHash<QString, QAction*> customKeys_;
+  void applyCustomShortcuts();
+  void setCustomShortcut(const QString& commandId, const QKeySequence& key);
+  void showCustomizeShortcuts();  // buttons on the last context toolbar (tests)
+  class QProgressBar* rebuildBar_ = nullptr;
+  QPushButton* stopRebuild_ = nullptr;
+  QElapsedTimer rebuildShowAt_;
+  std::pair<int, int> lastProgress_{0, 0};
+  QString featureTip(const QString& featureId) const;  // "Extrude1 (extrude): depth 10 mm, ..."
+  QString lastTip_;
+  void escapeStep();  // Esc in the view with nothing selected: leave analysis, edit-in-context, isolate
+  // Exploded view: parts move apart (a part's own "explode": [x, y, z], else away from the middle).
+  void toggleExplode();
+  bool exploded_ = false;
+  // Assemblies: the part a pick / tree selection is on ("" = none), Move with Triad, Motion Study
+  // (a rotary motor turning a part, with the first collision), Display States (saved hide /
+  // see-through / exploded sets).
+  QString selectedPart() const;
+  void toggleTriad(const QString& part);
+  void moveWithTriad(const QString& part, int axis, double amount, bool rotate);
+  void runMotion(const QString& part, bool animate);
+  // The Motion Study bar over the view: the axis (auto = the part's biggest round face, or X / Y / Z
+  // through its middle), a slider over the free range, Play and Close.
+  void showMotionBar(const QString& part, const gp_Ax1& ax, int maxDeg, const QString& result);
+  QWidget* motionBar_ = nullptr;
+  int motionAxis_ = -1;  // -1 auto, else 0 / 1 / 2
+  cad::json lastMotion_;
+  DrawingOptions drawingOptions_;  // test runs: views for the next drawing
+  QTimer* motionTimer_ = nullptr;
+  void saveDisplayState(const QString& name);
+  void applyDisplayState(const QString& name);
+  void displayStatesMenu();
+  QString displayState_;
+  cad::json lastInterference_;
+  QPushButton* whatsWrong_ = nullptr;
+  void runFlexTest();
   QWidget* buildLeftPanel();
   QWidget* buildStage();
   QWidget* buildWelcome();
@@ -126,6 +216,35 @@ private:
   void acceptEdit();
   void cancelEdit();
   void finishEditUi();
+  // The extrude depth arrow while an extrude is open; setDepth changes its depth (or its parameter).
+  void updateDepthHandle();
+  // The part a new feature goes in: the part of the feature named first (a picked face's owner,
+  // the sketch), else the selected part row, else a selected feature's part, else the last one's.
+  std::string targetPart(const QStringList& hints) const;
+  // Edit Part in context (SolidWorks): new sketches and features go into this part; the others
+  // are faded but can still be picked and referenced (Convert Entities, up-to-surface).
+  QString activePart_;
+  QString instantId_;
+  QString instantKeep_;  // after an Instant3D drag: pick that feature's face again once rebuilt
+  int instantFace_ = -1;
+  QString handleKey_ = "depth";  // the field Instant3D's arrow drags: extrude depth, fillet r, chamfer d, shell thickness
+  // Thickness (faces thinner than `minT` red, up to twice it yellow) and Undercut (trapped faces
+  // red, along the selected flat face's normal or +Z) analyses; counts for tests.
+  void thicknessAnalysis(double minT);
+  void undercutAnalysis(cad::Vec3 pull = {0, 0, 0});  // 0: the selected flat face's normal, else +Z
+  void showLegend(const QList<QPair<QColor, QString>>& rows);  // empty hides it
+  QLabel* legend_ = nullptr;
+  double thicknessMin_ = 1;
+  cad::json lastAnalysis_;
+  void setTexture(const QString& part, const QString& name);  // "" name = none
+  void applyTextures();
+  // 3D sketch drawn by hand: clicks on the model (or in space) add points; finishing makes the sketch3d.
+  void toggleDraw3d();
+  void addDraw3dPoint(const P3& p);
+  std::vector<P3> draw3d_;
+  bool drawing3d_ = false;  // Instant3D: the extrude whose end face is selected (its arrow drags its depth)
+  QSet<QString> fadedForContext_;
+  void setEditDepth(double depth);
   void closeEditForExternal(const QString& reason);
   void refreshEditSelection(BuildPtr build);
   void toggleEditPick(int index);
@@ -138,6 +257,11 @@ private:
   void restartForUpdate();
   void quitForUpdate();
 
+  CommandBar* commands_ = nullptr;
+  QWidget* corner_ = nullptr;   // confirmation corner: OK / Cancel over the 3D view
+  QString lastCommand_;         // Enter repeats it
+  int pickJobs_ = 0;            // edge / face picks being resolved on the kernel thread
+  QVector<int> queuedPicks_;    // edges / faces selected before Fillet, Chamfer, Shell: added one by one
   AppModel* model_;
   Markup* markup_;
   Viewer* viewer_;
@@ -197,6 +321,11 @@ private:
   bool updating_ = false;         // quitting for an update: no save prompt, keep the autosave
 
   QString editId_, editGroup_, editToolBefore_;
+  // Undo / redo inside the open edit (SolidWorks: Ctrl+Z steps back one change in the PropertyManager).
+  std::vector<cad::json> editUndo_, editRedo_;
+  bool editUndoing_ = false;
+  cad::json featureJson(const QString& id) const;
+  bool editStep(bool redo);
   QString editMode_ = "feature";
   cad::json editDocBefore_;
   QByteArray editLeftState_;
@@ -208,9 +337,11 @@ private:
   bool editSelectionBusy_ = false;
   bool editPrePick_ = true, editFullAfterPick_ = false;
   QVector<int> editSelectionIds_;
+  QString pendingSketchTool_;  // a sketch tool clicked with no sketch open: used once the sketch starts
   BuildPtr editPreDisplay_;
   cad::Shape editPreShape_;
   QString editPreDisplayId_;
   cad::json editPerfReport_;
+  bool demoOpsDone_ = false;  // CAD_MARKUP_DEMO_OPS applied
   cad::json editTestReport_;
 };

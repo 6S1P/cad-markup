@@ -676,7 +676,7 @@ void ChatPanel::rebuildMarks() {
     badge->setStyleSheet("QToolButton { padding: 0; }");
     int uid = m.uid;
     connect(badge, &QToolButton::clicked, this, [this, uid]() { emit markup_->focusRequested(uid); });
-    auto* kind = new QLabel(markTypeLabel(m.type) + (m.type == "measure" ? QString(" %1 mm").arg(m.length(), 0, 'f', 1) : QString()), row);
+    auto* kind = new QLabel(markTypeLabel(m.type) + (m.type == "measure" ? " " + m.measureText() : QString()), row);
     kind->setObjectName("panelHint");
     auto* note = new QLineEdit(m.note, row);
     note->setPlaceholderText(m.type == "measure" ? "Note (optional)" : m.intent == "remove" ? "What should go?" : m.intent == "add" ? "What should be added?" : "What should change here?");
@@ -811,7 +811,7 @@ void ChatPanel::deliver(const QString& sid, const Sent& msg) {
     // (docs/AGENT_SPEED.md). Built at send time, so a retry gets the current model too.
     // An "auto" chat plans new parts on the default model and does edits on a fast one.
     const bool plan = ClaudeProcess::isPlanning(msg.text, win_->model()->doc().value("features", json::array()).empty());
-    p->send(msg.text + "\n\n[The model now (what cad_read gives; no need to read it again):\n" + relay_->summary() + "]", msg.images, plan);
+    p->send(msg.text + "\n\n[The model now (what cad_read gives; no need to read it again):\n" + relay_->messageContext() + "]", msg.images, plan);
   } else {
     json m = {{"text", msg.text.toStdString()}};
     if (!msg.images.isEmpty()) m["image"] = Relay::pngBase64(msg.images.first()).toStdString();
@@ -1194,6 +1194,7 @@ QString ChatPanel::describeTool(const QString& name, const QJsonObject& in) cons
     return "Editing " + (list.isEmpty() ? QString("the model") : list) + (summary.isEmpty() ? QString() : " (" + summary + ")");
   }
   if (name == "cad_select") return "Testing a selector on the " + in["kind"].toString("faces");
+  if (name == "cad_flex") return QString("Flex-testing the parameters");
   if (name == "cad_view") return "Looking at the " + (in["view"].toString().isEmpty() ? QString("view") : in["view"].toString() + " view");
   if (name == "cad_export_step") return "Exporting a STEP file";
   if (name == "cad_save") return "Saving the model as \"" + in["name"].toString() + "\"";

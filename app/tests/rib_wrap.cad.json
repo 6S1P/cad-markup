@@ -1,0 +1,10 @@
+{"version": 1, "units": "mm", "parameters": {}, "features": [
+  {"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "corner": [0, -10], "width": 40, "height": 20}]},
+  {"id": "base", "type": "extrude", "sketch": "s1", "depth": 5},
+  {"id": "s2", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "corner": [0, -10], "width": 5, "height": 20}]},
+  {"id": "wall", "type": "extrude", "sketch": "s2", "depth": 40},
+  {"id": "rs", "type": "sketch", "plane": "XZ", "entities": [{"type": "line", "a": [5, 30], "b": [35, 5]}]},
+  {"id": "s3", "type": "sketch", "plane": "XY", "offset": 5, "entities": [{"type": "circle", "center": [25, 0], "r": 5}]},
+  {"id": "post", "type": "extrude", "sketch": "s3", "depth": 30},
+  {"id": "lbl", "type": "sketch", "plane": "YZ", "offset": 30, "entities": [{"type": "rectangle", "center": [0, 20], "width": 3, "height": 3}]}
+]}

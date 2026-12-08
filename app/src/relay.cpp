@@ -16,7 +16,9 @@
 
 #include "mainwindow.h"
 #include "selectors.h"
+#include "flex.h"
 #include "kicad.h"
+#include "lint.h"
 #include <QHttpServerConfiguration>
 #include "stepcheck.h"
 #include "viewer.h"
@@ -305,6 +307,11 @@ json Relay::toolList() {
   }
  },
  {
+  "name": "cad_flex",
+  "description": "Flex test: push parameters to their ends, rebuild each case, and report what breaks (features that fail, parts that start to overlap). Run it after building or changing an assembly. ranges: {\"name\": [low, high]}; without it, every plain-number parameter goes to -20 % and +20 %.",
+  "inputSchema": {"type": "object", "properties": {"ranges": {"type": "object", "description": "parameter -> [low, high]"}}}
+ },
+ {
   "name": "cad_view",
   "description": "See the 3D view as an image (what the user sees, or from a standard view). Use it to check a result visually.",
   "inputSchema": {"type": "object", "properties": {"view": {"type": "string", "enum": ["iso", "front", "back", "left", "right", "top", "bottom"]}, "width": {"type": "integer"}, "height": {"type": "integer"}}}
@@ -384,7 +391,36 @@ QString Relay::pngBase64(const QImage& img) {
   return QString::fromLatin1(png.toBase64());
 }
 
-QString Relay::summary() const {
+QString Relay::summary() const { return summaryFor(QString(), false); }
+
+QString Relay::focusPart() const {
+  const json& doc = win_->model()->doc();
+  if (!doc.contains("parts") || !doc["parts"].is_array() || doc["parts"].empty()) return QString();
+  const std::string first = doc["parts"][0].value("id", "");
+  auto partOf = [&](const std::string& id) -> std::string {
+    for (const auto& f : doc["features"])
+      if (f.value("id", "") == id) return f.value("part", first);
+    for (const auto& p : doc["parts"])
+      if (p.value("id", "") == id) return id;  // a whole part picked
+    return "";
+  };
+  for (const auto& pick : win_->selectionJson()) {
+    const std::string part = partOf(pick.value("feature", ""));
+    if (!part.empty()) return s(part);
+  }
+  for (const auto& p : doc["parts"])
+    if (s(p.value("id", "")) == lastEditPart_) return lastEditPart_;
+  return QString();
+}
+
+QString Relay::messageContext() const {
+  const QString focus = focusPart();
+  QString out = summaryFor(focus, true);
+  if (!lastEditReport_.isEmpty()) out += "\nLast edit's result: " + lastEditReport_;
+  return out;
+}
+
+QString Relay::summaryFor(const QString& focus, bool full) const {
   AppModel* m = win_->model();
   const json& doc = m->doc();
   BuildPtr b = m->last();
@@ -399,32 +435,78 @@ QString Relay::summary() const {
   }
   if (b && !b->error.isEmpty()) out << "Document error: " + b->error;
   QStringList params;
+  std::map<std::string, std::set<std::string>> users;  // shared parameter -> parts using it
+  try {
+    users = cad::parameterUsers(cad::parseDocument(doc.dump()));
+  } catch (const std::exception&) {
+  }
   for (auto it = doc["parameters"].begin(); it != doc["parameters"].end(); ++it) {
     QString v = it.value().is_string() ? s(it.value().get<std::string>()) : s(it.value().dump());
     if (b && it.value().is_string() && b->params.count(it.key())) v += " = " + fmt(b->params.at(it.key()));
+    auto u = users.find(it.key());
+    if (u != users.end()) {
+      QStringList parts;
+      for (const auto& p : u->second) parts << s(p);
+      v += " [" + (parts.isEmpty() ? QString("unused") : parts.join(", ")) + "]";
+    }
     params << s(it.key()) + "=" + v;
   }
-  out << "Parameters: " + (params.isEmpty() ? QString("(none)") : params.join(", "));
+  out << (users.empty() ? "Parameters: " : "Shared parameters [the parts each one affects]: ") +
+             (params.isEmpty() ? QString("(none)") : params.join(", "));
   const bool hasParts = doc.contains("parts") && doc["parts"].is_array() && !doc["parts"].empty();
   if (hasParts) {
     out << "Parts (an assembly: each part's features build its own solid, which is then placed; features without \"part\" belong to the first):";
     for (const auto& p : doc["parts"]) {
       QString line = QString("  %1 · \"%2\"").arg(s(p.value("id", "")), s(p.value("name", p.value("id", ""))));
+      if (p.value("skeleton", false)) line += " · skeleton: sketches only, every part may build on them";
+      if (p.contains("in")) line += " · in " + s(p.value("in", "")) + " (placed in its coordinates)";
+      if (p.contains("instance_of")) line += " · instance of " + s(p.value("instance_of", "")) + " (no features of its own)";
       if (p.contains("at")) line += " · at " + s(p["at"].dump());
       if (p.contains("rotate")) line += " · rotate " + s(p["rotate"].dump());
+      if (p.contains("parameters") && p["parameters"].is_object() && !p["parameters"].empty()) {
+        QStringList own;
+        for (auto it = p["parameters"].begin(); it != p["parameters"].end(); ++it)
+          own << s(it.key()) + "=" + (it.value().is_string() ? s(it.value().get<std::string>()) : s(it.value().dump()));
+        line += " · own parameters (set with {op: \"param\", part, name, value}): " + own.join(", ");
+      }
       if (b)
         for (const auto& pr : b->parts)
           if (pr.id == p.value("id", "")) {
             line += QString(" · %1 mm³").arg(fmt(pr.volume));
+            if (!pr.rev.empty()) line += " · rev " + s(pr.rev) + (pr.modified ? " (modified since released)" : "");
             if (!pr.error.empty()) line += " · ERROR: " + s(pr.error);
           }
       out << line;
     }
   }
-  out << "Features (numbered as in the app's feature tree; ids are permanent):";
+  // Full feature JSON for the part being worked on (or the whole single-part model), unless it is
+  // very large; other parts get one line each.
+  const QString firstPart = hasParts ? s(doc["parts"][0].value("id", "")) : QString();
+  const bool focused = full && hasParts && !focus.isEmpty();
+  bool withJson = full && (!hasParts || focused);
+  if (withJson) {
+    size_t size = 0;
+    for (const auto& f : doc["features"])
+      if (!focused || s(f.value("part", firstPart.toStdString())) == focus) size += f.dump().size();
+    if (size > 40000) withJson = false;
+  }
+  out << (focused ? "Features of part " + focus + " (numbered as in the app's feature tree; ids are permanent; full JSON below each):"
+                  : QString("Features (numbered as in the app's feature tree; ids are permanent") + (withJson ? "; full JSON below each):" : "):"));
+  std::map<QString, QStringList> otherIds;
+  std::map<QString, int> otherErrors;
   int number = 0;
   for (const auto& f : doc["features"]) {
     QString id = s(f.value("id", ""));
+    if (focused) {
+      const QString part = s(f.value("part", firstPart.toStdString()));
+      if (part != focus) {
+        ++number;
+        otherIds[part] << id;
+        if (const cad::FeatureStatus* st = b ? b->status(id.toStdString()) : nullptr)
+          if (st->status == "error") ++otherErrors[part];
+        continue;
+      }
+    }
     QString line = QString("  #%1 %2 · %3 · \"%4\"").arg(++number).arg(id, s(f.value("type", "")), s(f.value("name", f.value("id", ""))));
     if (f.contains("folder") && f["folder"].is_string()) line += " · folder \"" + s(f["folder"].get<std::string>()) + "\"";
     if (hasParts) line += " · part " + s(f.value("part", doc["parts"][0].value("id", "")));
@@ -435,15 +517,34 @@ QString Relay::summary() const {
       if (!st->warning.empty()) line += " · warning: " + s(st->warning);
     }
     out << line;
+    if (withJson) out << "    " + s(f.dump());
   }
+  for (const auto& [part, ids] : otherIds)
+    out << QString("Part %1: %2 feature(s) (%3)%4; read them with cad_read what=feature when needed")
+               .arg(part).arg(ids.size())
+               .arg(ids.size() > 6 ? ids.mid(0, 3).join(", ") + ", ... " + ids.back() : ids.join(", "))
+               .arg(otherErrors[part] ? QString(", %1 failing").arg(otherErrors[part]) : QString());
   if (doc.contains("rollback")) out << "Rolled back after: " + s(doc["rollback"].get<std::string>());
   if (doc.contains("meshes") && doc["meshes"].is_array() && !doc["meshes"].empty()) {
     out << "Reference meshes (shown for markup; not editable, not part of the solid):";
     for (const auto& m : doc["meshes"]) out << QString("  %1 · \"%2\" · %3").arg(s(m.value("id", "")), s(m.value("name", "")), s(m.value("file", "")));
   }
+  const QStringList hints = lint();
+  if (!hints.isEmpty()) out << "Model lint (modeling-practice hints; fix them when you touch those features):\n" + hints.join("\n");
   QString sel = win_->selectionContext();
   if (!sel.isEmpty()) out << "The user has selected: " + sel;
   return out.join("\n");
+}
+
+QStringList Relay::lint() const {
+  QStringList out;
+  try {
+    for (const auto& i : cad::lintDocument(cad::parseDocument(win_->model()->doc().dump())))
+      out << "- " + s(i.rule) + ": " + s(i.message);
+  } catch (const std::exception&) {
+    // a document that does not parse is reported as a rebuild error instead
+  }
+  return out;
 }
 
 QFuture<json> Relay::listen(RelaySession& sess, int timeoutS) {
@@ -484,7 +585,7 @@ void Relay::deliver(const QString& sessionId, const json& message) {
   RelaySession* sess = session(sessionId);
   if (!sess) return;
   QString text = "Message from the user in the CAD Markup app:\n" + s(message.value("text", "")) +
-                 "\n\n" + summary();
+                 "\n\n" + messageContext();
   if (!sess->playbookSent) {
     text += "\n\n--- Modeling playbook (read once) ---\n" + playbook();
     sess->playbookSent = true;
@@ -645,7 +746,16 @@ QFuture<json> Relay::callTool(const QString& sid, const QString& name, const jso
       QString label = "AI: " + s(args.value("summary", "edit"));
       QString group = "ai-" + (turn_.isEmpty() ? newTurn() : turn_) + "-" + sid;
       BuildPtr before = model->last();
+      const QStringList lintBefore = lint();
       QString err = win_->edit(ops, label, group);
+      // the part this edit worked on, for the next message's context
+      for (const json& op : ops) {
+        std::string part;
+        if (op.contains("feature") && op["feature"].is_object()) part = op["feature"].value("part", "");
+        for (const auto& f : model->doc()["features"])
+          if (part.empty() && op.contains("id") && f.value("id", "") == op.value("id", "")) part = f.value("part", "");
+        if (!part.empty()) lastEditPart_ = s(part);
+      }
       if (!err.isEmpty()) {
         emit step(sid, "Edit refused: " + err, true);
         return ready(done("Not applied (nothing changed): " + err, true));
@@ -653,7 +763,7 @@ QFuture<json> Relay::callTool(const QString& sid, const QString& name, const jso
       const cad::Change* change = model->history().nextUndo();
       win_->showAiChange(*change, before);
       emit edited(sid, group);
-      return model->built().then(this, [this](BuildPtr r) {
+      return model->built().then(this, [this, lintBefore](BuildPtr r) {
         QStringList out;
         int errors = 0;
         for (const auto& f : r->features) {
@@ -670,7 +780,13 @@ QFuture<json> Relay::callTool(const QString& sid, const QString& name, const jso
         QString head = !r->error.isEmpty() ? "Rebuild failed: " + r->error
                        : errors ? QString("Applied, but %1 feature(s) failed. Fix them before replying:").arg(errors)
                                 : QString("Applied and rebuilt OK. Volume %1 mm³, %2 faces.").arg(fmt(r->volume)).arg(r->faceCount);
-        return done(head + (out.isEmpty() ? "" : "\n" + out.join("\n")), errors > 0 || !r->error.isEmpty());
+        QStringList hints;
+        for (const QString& h : lint())
+          if (!lintBefore.contains(h)) hints << h;
+        if (!hints.isEmpty()) out << "New model lint (modeling-practice hints):" << hints;
+        const QString report = head + (out.isEmpty() ? "" : "\n" + out.join("\n"));
+        lastEditReport_ = report.left(2000);
+        return done(report, errors > 0 || !r->error.isEmpty());
       });
     }
     if (name == "cad_select") {
@@ -722,6 +838,45 @@ QFuture<json> Relay::callTool(const QString& sid, const QString& name, const jso
         emit step(sid, QString("Selected %1 %2").arg(idx.size()).arg(edges ? "edge(s)" : "face(s)"), false);
         QString box = r.contains("bbox") ? QString(" · bounding box %1 to %2 mm").arg(s(r["bbox"]["min"].dump()), s(r["bbox"]["max"].dump())) : QString();
         return done(QString("%1 match(es)%2: %3").arg(idx.size()).arg(box, s(r["matches"].dump())));
+      });
+    }
+    if (name == "cad_flex") {
+      std::map<std::string, std::pair<double, double>> ranges;
+      if (args.contains("ranges") && args["ranges"].is_object())
+        for (auto it = args["ranges"].begin(); it != args["ranges"].end(); ++it) {
+          const json& r = it.value();
+          if (!r.is_array() || r.size() != 2 || !r[0].is_number() || !r[1].is_number())
+            return ready(done("cad_flex: each range must be [low, high] numbers (" + s(it.key()) + ")", true));
+          ranges[it.key()] = {r[0].get<double>(), r[1].get<double>()};
+        }
+      emit step(sid, "Flex test", false);
+      const std::string text = model->doc().dump();
+      return model->onKernel<json>([text, ranges](cad::Kernel& k, BuildPtr) -> json {
+        try {
+          return cad::flexJson(cad::flexTest(k, cad::parseDocument(text), ranges));
+        } catch (const std::exception& e) {
+          return {{"error", e.what()}};
+        }
+      }).then(this, [this](const json& r) {
+        if (r.contains("error")) return done("Flex test failed: " + s(r["error"].get<std::string>()), true);
+        QStringList out;
+        int bad = 0;
+        for (const auto& c : r["cases"]) {
+          if (c["ok"].get<bool>()) continue;
+          ++bad;
+          QString line = QString("- %1 = %2:").arg(s(c["parameter"].get<std::string>()), fmt(c["value"].get<double>()));
+          if (c.contains("error")) line += " document error: " + s(c["error"].get<std::string>());
+          for (const auto& f : c.value("failed", json::array()))
+            line += " " + s(f["id"].get<std::string>()) + " fails (" + s(f["message"].get<std::string>()) + ");";
+          for (const auto& o : c.value("overlaps", json::array()))
+            line += QString(" parts %1 and %2 overlap by %3 mm³;").arg(s(o["a"].get<std::string>()), s(o["b"].get<std::string>()), fmt(o["volume"].get<double>()));
+          out << line;
+        }
+        QString head = bad ? QString("Flex test: %1 of %2 cases break:").arg(bad).arg(r["cases"].size())
+                           : QString("Flex test: all %1 cases rebuild cleanly, no new overlaps.").arg(r["cases"].size());
+        if (!r["nominal_failed"].empty()) out << "Already failing at the nominal values: " + s(r["nominal_failed"].dump());
+        if (!r["nominal_overlaps"].empty()) out << "Parts overlapping at the nominal values (reported only when it grows): " + s(r["nominal_overlaps"].dump());
+        return done(head + (out.isEmpty() ? "" : "\n" + out.join("\n")), bad > 0);
       });
     }
     if (name == "cad_view") {

@@ -368,6 +368,72 @@ TEST_CASE("sketch loops: nesting makes holes, rounded rectangles, paths with arc
   CHECK(b[0].z == doctest::Approx(-0.5).epsilon(1e-6));
 }
 
+TEST_CASE("sketch while drawing: empty, points and open contours shape nothing") {
+  Engine e(kernel());
+  // A new sketch starts empty: it builds (so the editor gets its plane) but has no profile.
+  auto r = build(e, doc(R"([
+    {"id": "s1", "type": "sketch", "plane": "XZ", "entities": []},
+    {"id": "e1", "type": "extrude", "sketch": "s1", "depth": 2}])"), false);
+  CHECK(status(r, "s1").status == "ok");
+  CHECK(r.sketchFrames.count("s1") == 1);
+  CHECK(status(r, "e1").status == "error");
+  CHECK(status(r, "e1").message.find("no closed profile") != std::string::npos);
+  // Points, centerlines and an open chain of lines sit next to a closed profile.
+  Engine e2(kernel());
+  auto d = build(e2, doc(R"([
+    {"id": "s1", "type": "sketch", "plane": "XY", "entities": [
+      {"type": "point", "at": [3, 3]},
+      {"type": "line", "a": [-20, 0], "b": [20, 0]},
+      {"type": "path", "open": true, "start": [0, 0], "segments": [{"line": [5, 0]}, {"line": [5, 5]}]},
+      {"type": "path", "start": [0, 0], "segments": [{"line": [10, 0]}, {"line": [10, 10]}, {"line": [0, 10]}, {"line": [0, 0]}]}]},
+    {"id": "e1", "type": "extrude", "sketch": "s1", "depth": 1}])"));
+  CHECK(kernel().volume(d.body) == doctest::Approx(100));
+}
+
+TEST_CASE("reference planes and axes") {
+  Engine e(kernel());
+  auto r = build(e, doc(R"([
+    {"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 20, "height": 20}]},
+    {"id": "base", "type": "extrude", "sketch": "s1", "depth": 10},
+    {"id": "Plane1", "type": "plane", "plane": "XY", "offset": 15},
+    {"id": "s2", "type": "sketch", "plane": "Plane1", "entities": [{"type": "circle", "r": 2}]},
+    {"id": "post", "type": "extrude", "sketch": "s2", "depth": 5, "direction": "reverse"},
+    {"id": "Axis1", "type": "axis", "points": [[5, 5, 0], [5, 5, 1]]},
+    {"id": "Plane2", "type": "plane", "plane": "YZ", "axis": "z", "angle": 90},
+    {"id": "tilted", "type": "plane", "points": [[0, 0, 0], [1, 0, 0], [0, 1, 1]]}])"));
+  CHECK(status(r, "post").status == "ok");
+  CHECK(r.sketchFrames.at("Plane1").origin.z == doctest::Approx(15));
+  auto b = kernel().bounds(r.body);
+  CHECK(b[1].z == doctest::Approx(15).epsilon(1e-6));
+  CHECK(kernel().volume(r.body) == doctest::Approx(4000 + kPi * 4 * 5).epsilon(1e-6));
+  CHECK(r.refAxes.at("Axis1").first.x == doctest::Approx(5));
+  CHECK(std::abs(r.sketchFrames.at("Plane2").normal.y) == doctest::Approx(1));  // YZ turned 90° about z
+  CHECK(std::abs(r.sketchFrames.at("tilted").normal.z) == doctest::Approx(std::sqrt(0.5)));
+  // A circular pattern about a reference axis.
+  Engine e2(kernel());
+  auto pat = build(e2, doc(R"([
+    {"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "circle", "center": [10, 0], "r": 1}]},
+    {"id": "pin", "type": "extrude", "sketch": "s1", "depth": 2},
+    {"id": "Axis1", "type": "axis", "axis": "z"},
+    {"id": "ring", "type": "circular_pattern", "features": ["pin"], "axis": "Axis1", "count": 4}])"));
+  CHECK(status(pat, "ring").status == "ok");
+  CHECK(kernel().solidCount(pat.body) == 4);
+  // A plane that is not an earlier feature is refused when the document is read.
+  Engine e3(kernel());
+  CHECK_THROWS(build(e3, doc(R"([{"id": "s1", "type": "sketch", "plane": "Nope", "entities": []}])"), false));
+}
+
+TEST_CASE("hole with a counterbore") {
+  Engine e(kernel());
+  auto r = build(e, doc(R"([
+    {"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 20, "height": 20}]},
+    {"id": "base", "type": "extrude", "sketch": "s1", "depth": 10},
+    {"id": "h", "type": "hole", "plane": {"face": {"feature": "base", "normal": "+z"}}, "points": [[0, 0]],
+     "d": 4, "through": true, "cbore_d": 8, "cbore_depth": 3}])"));
+  CHECK(status(r, "h").status == "ok");
+  CHECK(kernel().volume(r.body) == doctest::Approx(4000 - kPi * 4 * 7 - kPi * 16 * 3).epsilon(1e-6));
+}
+
 TEST_CASE("mesh has per-face ranges") {
   Engine e(kernel());
   auto r = build(e, doc(std::string("[") + kBox + R"(,
@@ -526,6 +592,16 @@ TEST_CASE("import: a STEP file is the base body, and later features build on it"
   CHECK(status(r2, "base").status == "ok");
   CHECK(status(r2, "cut1").status == "ok");
   CHECK(kernel().volume(r2.body) == doctest::Approx(kernel().volume(r.body) - kPi * 16 * 10).epsilon(1e-3));
+  // The same file again: reused. The file changed on disk (a new export from KiCad): rebuilt.
+  const std::string importDoc = R"([{"id": "base", "type": "import", "file": ")" + file + R"("}])";
+  auto again = build(e2, doc(importDoc));
+  CHECK(again.rebuilt == 0);
+  auto big = build(e, doc(std::string("[") + kBox + "]", R"({"w": 80, "h": 40, "t": 10})"));
+  kernel().writeStep(big.body, path, "imported");
+  std::filesystem::last_write_time(path, std::filesystem::last_write_time(path) + std::chrono::seconds(5));
+  auto changed = build(e2, doc(importDoc));
+  CHECK(changed.rebuilt == 1);
+  CHECK(kernel().volume(changed.body) == doctest::Approx(kernel().volume(big.body)).epsilon(1e-6));
   auto r3 = build(e2, doc(R"([{"id": "m", "type": "import", "file": "C:/nope/part.stl"}])"), false);
   CHECK(status(r3, "m").status == "error");
   CHECK(status(r3, "m").suggestion.find("reference mesh") != std::string::npos);
@@ -766,4 +842,462 @@ TEST_CASE("toggleFace: preserve the shell face rule without ids") {
   json restored = toggleFace(kernel(), removed, st, face, true);
   CHECK(selectFaces(kernel(), st, restored, {}).size() == 1);
   CHECK(restored.dump().find("\"ids\"") == std::string::npos);
+}
+
+TEST_CASE("extrude end conditions: up to vertex / surface, offset, direction 2, draft, thin") {
+  Engine e(kernel());
+  const std::string boss = R"(,
+    {"id": "s2", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+    {"id": "b2", "type": "extrude", "sketch": "s2", )";
+  // A 40 x 30 x 10 box, then a 10 x 10 boss from z = 0 that must reach z = 25.
+  auto v = build(e, doc(std::string("[") + kBox + boss + R"("end": "up_to_vertex", "vertex": [0, 0, 25]}])", kBoxParams));
+  CHECK(kernel().bounds(v.body)[1].z == doctest::Approx(25));
+  // Up to the box's top face (z = 10), and 3 mm short of it.
+  auto s = build(e, doc(std::string("[") + kBox + R"(,
+    {"id": "s2", "type": "sketch", "plane": "XY", "offset": -20, "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+    {"id": "b2", "type": "extrude", "sketch": "s2", "end": "up_to_surface", "face": {"feature": "base", "normal": "-z"}}])", kBoxParams));
+  CHECK(kernel().bounds(s.body)[0].z == doctest::Approx(-20));
+  CHECK(kernel().volume(s.body) == doctest::Approx(12000 + 100 * 20));
+  auto o = build(e, doc(std::string("[") + kBox + R"(,
+    {"id": "s2", "type": "sketch", "plane": "XY", "offset": -20, "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+    {"id": "b2", "type": "extrude", "sketch": "s2", "end": "offset_from_surface", "face": {"feature": "base", "normal": "-z"}, "offset": 3}])", kBoxParams));
+  CHECK(kernel().volume(o.body) == doctest::Approx(12000 + 100 * 17));
+  // Direction 2: 10 up and 4 down from the sketch.
+  auto d2 = build(e, doc(R"([{"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+    {"id": "b", "type": "extrude", "sketch": "s1", "depth": 10, "depth2": 4}])"));
+  CHECK(kernel().volume(d2.body) == doctest::Approx(1400));
+  CHECK(kernel().bounds(d2.body)[0].z == doctest::Approx(-4));
+  // Draft: a 10 x 10 profile, 10 deep, sides leaning in 5 degrees: smaller than the plain prism.
+  auto dr = build(e, doc(R"([{"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+    {"id": "b", "type": "extrude", "sketch": "s1", "depth": 10, "draft": 5}])"));
+  const double top = 10 - 2 * 10 * std::tan(5 * kPi / 180);
+  CHECK(kernel().volume(dr.body) == doctest::Approx(10.0 / 3 * (100 + top * top + 10 * top)).epsilon(1e-3));
+  // Thin: a 1 mm wall around a 10 x 10 profile, 5 deep.
+  auto th = build(e, doc(R"([{"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+    {"id": "b", "type": "extrude", "sketch": "s1", "depth": 5, "thin": 1}])"));
+  CHECK(kernel().volume(th.body) == doctest::Approx((100 - 64) * 5).epsilon(1e-3));
+}
+
+TEST_CASE("sweep and loft") {
+  Engine e(kernel());
+  // A circle r = 1 swept along a 10 mm line straight up (a path sketch on XZ).
+  auto s = build(e, doc(R"([{"id": "p", "type": "sketch", "plane": "XY", "entities": [{"type": "circle", "center": [0, 0], "r": 1}]},
+    {"id": "path", "type": "sketch", "plane": "XZ", "entities": [{"type": "line", "a": [0, 0], "b": [0, 10]}]},
+    {"id": "sw", "type": "sweep", "sketch": "p", "path": "path"}])"));
+  CHECK(kernel().volume(s.body) == doctest::Approx(kPi * 10).epsilon(1e-3));
+  // Loft: a 10 x 10 square up to a 6 x 6 square 10 mm higher (a frustum).
+  auto l = build(e, doc(R"([{"id": "a", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+    {"id": "b", "type": "sketch", "plane": "XY", "offset": 10, "entities": [{"type": "rectangle", "width": 6, "height": 6}]},
+    {"id": "lf", "type": "loft", "sketches": ["a", "b"]}])"));
+  CHECK(kernel().volume(l.body) == doctest::Approx(10.0 / 3 * (100 + 36 + 60)).epsilon(1e-3));
+}
+
+TEST_CASE("fillet: variable radius and face fillet; chamfer: distance-distance") {
+  Engine e(kernel());
+  auto boxWith = [&](const std::string& f) { return build(e, doc(std::string("[") + kBox + ",\n" + f + "]", kBoxParams)); };
+  // Distance-distance: 1 x 2 off each of the four 10 mm vertical edges.
+  CHECK(kernel().volume(boxWith(R"({"id": "c", "type": "chamfer", "edges": {"parallel": "z"}, "d": 1, "d2": 2})").body) ==
+        doctest::Approx(12000 - 4 * 10 * 1.0 * 2 / 2));
+  // Variable: r 1 -> 2 along the vertical edges, so between a plain r 1 and a plain r 2.
+  const double v1 = kernel().volume(boxWith(R"({"id": "f", "type": "fillet", "edges": {"parallel": "z"}, "r": 1})").body);
+  const double v2 = kernel().volume(boxWith(R"({"id": "f", "type": "fillet", "edges": {"parallel": "z"}, "r": 2})").body);
+  const double vv = kernel().volume(boxWith(R"({"id": "f", "type": "fillet", "edges": {"parallel": "z"}, "r": 1, "r2": 2})").body);
+  CHECK(vv < v1 - 1);
+  CHECK(vv > v2 + 1);
+  // Face fillet: every edge around the top face (140 mm of edge, r 1).
+  auto top = boxWith(R"({"id": "f", "type": "fillet", "faces": {"normal": "+z"}, "r": 1})");
+  CHECK(kernel().volume(top.body) == doctest::Approx(12000 - 140 * (1 - kPi / 4)).epsilon(1e-4));
+}
+
+TEST_CASE("draft: side faces lean, the neutral face keeps its size") {
+  Engine e(kernel());
+  // A 10 x 10 x 10 block; its four sides drafted 5 degrees from the bottom face: a frustum.
+  auto r = build(e, doc(R"([{"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+    {"id": "b", "type": "extrude", "sketch": "s1", "depth": 10},
+    {"id": "d", "type": "draft", "faces": [{"normal": "+x"}, {"normal": "-x"}, {"normal": "+y"}, {"normal": "-y"}], "neutral": {"normal": "-z"}, "angle": 5}])"));
+  const double top = 10 - 2 * 10 * std::tan(5 * kPi / 180);
+  CHECK(kernel().volume(r.body) == doctest::Approx(10.0 / 3 * (100 + top * top + 10 * top)).epsilon(1e-3));
+}
+
+TEST_CASE("rib: a gusset in the corner of an L") {
+  Engine e(kernel());
+  // Base 40 x 20 x 5 and a wall 5 x 20 x 40 at x = 0..5; a rib line on the mid plane (XZ) from the
+  // wall at z = 30 to the base at x = 35 fills the triangle (5,5)-(5,30)-(35,5), 4 mm thick.
+  const std::string L = R"([{"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "corner": [0, -10], "width": 40, "height": 20}]},
+    {"id": "base", "type": "extrude", "sketch": "s1", "depth": 5},
+    {"id": "s2", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "corner": [0, -10], "width": 5, "height": 20}]},
+    {"id": "wall", "type": "extrude", "sketch": "s2", "depth": 40})";
+  const double before = kernel().volume(build(e, doc(L + "]")).body);
+  auto r = build(e, doc(L + R"(,
+    {"id": "rs", "type": "sketch", "plane": "XZ", "entities": [{"type": "line", "a": [5, 30], "b": [35, 5]}]},
+    {"id": "rib", "type": "rib", "sketch": "rs", "thickness": 4}])"));
+  CHECK(kernel().volume(r.body) - before == doctest::Approx(0.5 * 25 * 30 * 4).epsilon(1e-6));
+}
+
+TEST_CASE("wrap: emboss and deboss a sketch on a cylinder") {
+  Engine e(kernel());
+  // A cylinder r 10 along z, 30 tall; a 4 x 4 square on the plane x = 10 (tangent), raised / sunk 1 mm.
+  const std::string c = R"([{"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "circle", "center": [0, 0], "r": 10}]},
+    {"id": "body", "type": "extrude", "sketch": "s1", "depth": 30},
+    {"id": "s2", "type": "sketch", "plane": "YZ", "offset": 10, "entities": [{"type": "rectangle", "center": [0, 15], "width": 4, "height": 4}]},
+    {"id": "w", "type": "wrap", "sketch": "s2", "face": {"type": "cylinder"}, "depth": 1, "kind": ")";
+  const double base = kPi * 100 * 30;
+  const double up = kernel().volume(build(e, doc(c + R"(emboss"}])")).body) - base;
+  const double down = base - kernel().volume(build(e, doc(c + R"(deboss"}])")).body);
+  // About the square's area times the depth (the face is curved, so a little off).
+  CHECK(up == doctest::Approx(16).epsilon(0.05));
+  CHECK(down == doctest::Approx(16).epsilon(0.05));
+}
+
+TEST_CASE("missing references: a pick whose face is gone says so") {
+  Engine e(kernel());
+  const std::string d = std::string("[") + kBox + R"(,
+    {"id": "s2", "type": "sketch", "plane": "XY", "offset": 10, "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+    {"id": "boss", "type": "extrude", "sketch": "s2", "depth": 5, "op": "cut"},
+    {"id": "f", "type": "fillet", "edges": {"near": [[-5, 0, 30]]}, "r": 1},
+    {"id": "g", "type": "fillet", "edges": {"feature": "s2"}, "r": 1}])";
+  auto r = build(e, doc(d, kBoxParams), false);
+  INFO(report(r));
+  CHECK(r.features.at(4).message.find("mm away") != std::string::npos);  // moved: nearest is far
+  CHECK(r.features.at(5).message.find("missing reference") != std::string::npos);  // a feature with no faces
+}
+
+TEST_CASE("assembly mates: coincident, distance, concentric") {
+  Engine e(kernel());
+  // A 20 x 20 x 10 box and a 10 x 10 x 4 plate with a pin, built off to the side.
+  auto build2 = [&](const std::string& mates) {
+    return build(e, parseDocument(R"({"version": 1, "units": "mm", "parameters": {}, "parts": [
+      {"id": "box", "name": "Box"},
+      {"id": "plate", "name": "Plate", "at": [50, 30, 7], "mates": )" + mates + R"(}],
+      "features": [
+      {"id": "s1", "type": "sketch", "part": "box", "plane": "XY", "entities": [{"type": "rectangle", "width": 20, "height": 20}, {"type": "circle", "center": [5, 5], "r": 2}]},
+      {"id": "b", "type": "extrude", "part": "box", "sketch": "s1", "depth": 10},
+      {"id": "s2", "type": "sketch", "part": "plate", "plane": "XY", "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+      {"id": "p", "type": "extrude", "part": "plate", "sketch": "s2", "depth": 4},
+      {"id": "s3", "type": "sketch", "part": "plate", "plane": "XY", "entities": [{"type": "circle", "center": [0, 0], "r": 2}]},
+      {"id": "pin", "type": "extrude", "part": "plate", "sketch": "s3", "depth": 6, "direction": "reverse"}]})"));
+  };
+  auto plate = [](const RebuildResult& r) { return r.parts.at(1); };
+  // The plate's bottom on the box's top.
+  auto c = build2(R"([{"type": "coincident", "face": {"feature": "p", "normal": "-z"}, "to": {"part": "box", "face": {"normal": "+z"}}}])");
+  CHECK(plate(c).error.empty());
+  CHECK(plate(c).bounds[0].z == doctest::Approx(4));  // pin goes 6 below the plate's bottom at z 10
+  // 3 mm above it.
+  auto d = build2(R"([{"type": "distance", "face": {"feature": "p", "normal": "-z"}, "to": {"part": "box", "face": {"normal": "+z"}}, "distance": 3}])");
+  CHECK(plate(d).bounds[0].z == doctest::Approx(7));
+  // And the pin in the hole: x, y follow the hole's axis (5, 5).
+  auto k = build2(R"([{"type": "coincident", "face": {"feature": "p", "normal": "-z"}, "to": {"part": "box", "face": {"normal": "+z"}}},
+                      {"type": "concentric", "face": {"feature": "pin", "type": "cylinder"}, "to": {"part": "box", "face": {"type": "cylinder"}}}])");
+  CHECK(plate(k).error.empty());
+  CHECK((plate(k).bounds[0].x + plate(k).bounds[1].x) / 2 == doctest::Approx(5));
+  CHECK((plate(k).bounds[0].y + plate(k).bounds[1].y) / 2 == doctest::Approx(5));
+  // Angle mates turn the part. A face of the plate with this area and this normal z, or false.
+  auto hasFace = [&](const RebuildResult& r, double area, double nz) {
+    for (const FaceInfo& f : kernel().faces(plate(r).shape))
+      if (f.kind == SurfaceKind::Plane && std::abs(f.area - area) < 0.01 && std::abs(f.normal.z - nz) < 1e-6) return true;
+    return false;
+  };
+  // Parallel: the plate's +x side (10 x 4) turns to face up, like the box's top.
+  auto pa = build2(R"([{"type": "parallel", "face": {"feature": "p", "normal": "+x"}, "to": {"part": "box", "face": {"normal": "+z"}}}])");
+  CHECK(plate(pa).error.empty());
+  CHECK(hasFace(pa, 40, 1));
+  // Angle 120: the plate's bottom (100 less the pin) leans so its normal is 120 degrees from up.
+  auto an = build2(R"([{"type": "angle", "angle": 120, "face": {"feature": "p", "normal": "-z"}, "to": {"part": "box", "face": {"normal": "+z"}}}])");
+  CHECK(plate(an).error.empty());
+  CHECK(hasFace(an, 100 - 4 * 3.14159265358979, -0.5));
+  // Then a coincident mate on the turned part: perpendicular, then the side now facing down onto the top.
+  auto pc = build2(R"([{"type": "perpendicular", "face": {"feature": "p", "normal": "-z"}, "to": {"part": "box", "face": {"normal": "+z"}}},
+                       {"type": "coincident", "face": {"feature": "p", "normal": "-z"}, "to": {"part": "box", "face": {"normal": "+z"}}}])");
+  CHECK(plate(pc).error.empty());
+  CHECK(plate(pc).bounds[0].z == doctest::Approx(10));  // selectors see the turned part: its old -x side is now down
+}
+
+TEST_CASE("sub-assembly mates: the group moves as one; its parts' own mates still apply") {
+  Engine e(kernel());
+  // A base box; a group "arm" holding two 4 mm cubes, built 30 mm up. The group mates through
+  // cube a: a's bottom on the base's top; cube b follows. Then b's own mate (flexible) slides it 5 up.
+  auto r = build(e, parseDocument(R"({"version": 1, "units": "mm", "parameters": {}, "parts": [
+    {"id": "base", "name": "Base"},
+    {"id": "arm", "name": "Arm", "mates": [{"type": "coincident", "of": "a", "face": {"normal": "-z"}, "to": {"part": "base", "face": {"normal": "+z"}}}]},
+    {"id": "a", "name": "A", "in": "arm", "at": [0, 0, 30]},
+    {"id": "b", "name": "B", "in": "arm", "at": [10, 0, 30],
+     "mates": [{"type": "distance", "face": {"normal": "-z"}, "to": {"part": "base", "face": {"normal": "+z"}}, "distance": 5}]}],
+    "features": [
+    {"id": "s0", "type": "sketch", "part": "base", "plane": "XY", "entities": [{"type": "rectangle", "width": 40, "height": 20}]},
+    {"id": "e0", "type": "extrude", "part": "base", "sketch": "s0", "depth": 10},
+    {"id": "s1", "type": "sketch", "part": "a", "plane": "XY", "entities": [{"type": "rectangle", "width": 4, "height": 4}]},
+    {"id": "e1", "type": "extrude", "part": "a", "sketch": "s1", "depth": 4},
+    {"id": "s2", "type": "sketch", "part": "b", "plane": "XY", "entities": [{"type": "rectangle", "width": 4, "height": 4}]},
+    {"id": "e2", "type": "extrude", "part": "b", "sketch": "s2", "depth": 4}]})"));
+  auto part = [&](const std::string& id) { for (const auto& p : r.parts) if (p.id == id) return p; return PartResult(); };
+  CHECK(part("arm").error.empty());
+  CHECK(part("a").bounds[0].z == doctest::Approx(10));  // on the base
+  CHECK(part("b").bounds[0].z == doctest::Approx(15));  // followed the group to 10, then its own mate: 5 above
+}
+
+TEST_CASE("reference geometry: mid plane, normal to edge, coordinate system, point") {
+  Engine e(kernel());
+  auto r = build(e, doc(std::string("[") + kBox + R"(,
+    {"id": "mid", "type": "plane", "midplane": [{"normal": "+z"}, {"normal": "-z"}]},
+    {"id": "nt", "type": "plane", "normal_to": {"parallel": "x", "near": [[0, -15, 10]]}},
+    {"id": "cs", "type": "coordinate_system", "origin": [1, 2, 3], "x": [0, 1, 0], "z": [0, 0, 1]},
+    {"id": "pt", "type": "point", "face": {"normal": "+z"}},
+    {"id": "s2", "type": "sketch", "plane": "mid", "entities": [{"type": "rectangle", "width": 4, "height": 4}]},
+    {"id": "e2", "type": "extrude", "sketch": "s2", "end": "up_to_vertex", "vertex": "pt", "op": "add"}])", kBoxParams));
+  CHECK(r.sketchFrames.at("mid").origin.z == doctest::Approx(5));
+  CHECK(std::abs(r.sketchFrames.at("nt").normal.x) == doctest::Approx(1));
+  CHECK(r.sketchFrames.at("cs").xdir.y == doctest::Approx(1));
+  CHECK(r.refAxes.at("cs/y").second.x == doctest::Approx(-1));
+  CHECK(r.refAxes.at("pt").first.z == doctest::Approx(10));
+}
+
+TEST_CASE("3D sketch: a bent path in space for a sweep") {
+  Engine e(kernel());
+  // A circle r 1 swept along 10 up, then 10 along x, then 10 along y (corners rounded r 3).
+  auto r = build(e, doc(R"([{"id": "p", "type": "sketch", "plane": "XY", "entities": [{"type": "circle", "center": [0, 0], "r": 1}]},
+    {"id": "path", "type": "sketch3d", "points": [[0, 0, 0], [0, 0, 10], [10, 0, 10], [10, 10, 10]], "corner_r": 3},
+    {"id": "sw", "type": "sweep", "sketch": "p", "path": "path"}])"));
+  // Length: 3 legs of 10 minus 2 x 3 per corner, plus two quarter arcs of r 3.
+  const double len = 30 - 4 * 3 + 2 * (kPi / 2 * 3);
+  CHECK(kernel().volume(r.body) == doctest::Approx(kPi * len).epsilon(0.01));
+}
+
+TEST_CASE("mass properties of a box") {
+  Engine e(kernel());
+  auto r = build(e, doc(R"([{"id": "s", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "center": [5, 10], "width": 10, "height": 20}]},
+    {"id": "x", "type": "extrude", "sketch": "s", "depth": 30}])"));
+  const MassProps m = kernel().massProps(r.body);
+  CHECK(m.volume == doctest::Approx(6000));
+  CHECK(m.area == doctest::Approx(2 * (200 + 300 + 600)));
+  CHECK(m.centroid.x == doctest::Approx(5));
+  CHECK(m.centroid.y == doctest::Approx(10));
+  CHECK(m.centroid.z == doctest::Approx(15));
+  // Ixx per unit density = V (b² + c²) / 12 with b 20, c 30.
+  CHECK(m.inertia[0] == doctest::Approx(6000 * (400 + 900) / 12.0));
+  CHECK(m.principal[0] == doctest::Approx(6000 * (100 + 400) / 12.0));
+  CHECK(densityOf("Aluminum 6061") == doctest::Approx(2.70));
+}
+
+TEST_CASE("section properties: the area of a cut") {
+  Engine e(kernel());
+  auto r = build(e, doc(R"([{"id": "s", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 10, "height": 20}]},
+    {"id": "x", "type": "extrude", "sketch": "s", "depth": 30}])"));
+  const MassProps m = kernel().sectionProps(r.body, {0, 0, 12}, {0, 0, 1});
+  CHECK(m.area == doctest::Approx(200));
+  CHECK(m.centroid.z == doctest::Approx(12));
+  CHECK(kernel().sectionProps(r.body, {0, 0, 50}, {0, 0, 1}).area == doctest::Approx(0));
+}
+
+TEST_CASE("configurations: the active one sets parameters and suppression") {
+  Engine e(kernel());
+  auto make = [](const std::string& active) {
+    return R"({"version": 1, "units": "mm", "parameters": {"w": 10},
+      "configurations": {"Long": {"parameters": {"w": 30}}, "Plain": {"suppressed": ["hole"]}},
+      "configuration": ")" + active + R"(",
+      "features": [{"id": "s", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": "w", "height": 10}]},
+        {"id": "x", "type": "extrude", "sketch": "s", "depth": 10},
+        {"id": "hs", "type": "sketch", "plane": "XY", "entities": [{"type": "circle", "center": [0, 0], "r": 2}]},
+        {"id": "hole", "type": "extrude", "sketch": "hs", "op": "cut", "through_all": true}]})";
+  };
+  auto vol = [&](const std::string& a) { auto r = build(e, parseDocument(make(a))); return kernel().volume(r.body); };
+  const double hole = kPi * 4 * 10;
+  CHECK(vol("") == doctest::Approx(1000 - hole));
+  CHECK(vol("Long") == doctest::Approx(3000 - hole));
+  CHECK(vol("Plain") == doctest::Approx(1000));
+  CHECK_THROWS_AS(parseDocument(make("Nope")), ParseError);
+}
+
+TEST_CASE("rebuild progress and cancel") {
+  Engine e(kernel());
+  std::atomic<bool> cancel{true};
+  int calls = 0, lastTotal = 0;
+  e.setProgress([&](int done, int total) { ++calls; lastTotal = total; (void)done; }, &cancel);
+  const Document d = doc(R"([{"id": "s", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+    {"id": "x", "type": "extrude", "sketch": "s", "depth": 10}])");
+  auto r = e.rebuild(d);
+  CHECK(!r.ok());
+  CHECK(r.features[0].message == "rebuild cancelled");
+  CHECK(calls == 2);
+  CHECK(lastTotal == 2);
+  cancel = false;  // the cancelled features were not cached: they build now
+  r = build(e, d);
+  CHECK(kernel().volume(r.body) == doctest::Approx(1000));
+  e.setProgress(nullptr, nullptr);
+}
+
+TEST_CASE("drawing views: hidden-line projection") {
+  Engine e(kernel());
+  auto r = build(e, doc(R"([{"id": "s", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 40, "height": 20}]},
+    {"id": "x", "type": "extrude", "sketch": "s", "depth": 10},
+    {"id": "hs", "type": "sketch", "plane": "XY", "entities": [{"type": "circle", "center": [0, 0], "r": 4}]},
+    {"id": "hole", "type": "extrude", "sketch": "hs", "op": "cut", "through_all": true}])"));
+  // Top view: the 40 x 20 outline and the hole's circle, nothing hidden that is not also visible.
+  const View2D top = kernel().project(r.body, {0, 0, 1}, {1, 0, 0}, true);
+  CHECK(top.box[2] - top.box[0] == doctest::Approx(40));
+  CHECK(top.box[3] - top.box[1] == doctest::Approx(20));
+  // Front view (looking along +y): 40 wide, 10 high; the hole shows as two hidden lines.
+  const View2D front = kernel().project(r.body, {0, -1, 0}, {1, 0, 0}, true);
+  CHECK(front.box[2] - front.box[0] == doctest::Approx(40));
+  CHECK(front.box[3] - front.box[1] == doctest::Approx(10));
+  CHECK(front.hidden.size() >= 2);
+}
+
+TEST_CASE("sheet metal, weldments, mold, thicken") {
+  Engine e(kernel());
+  // Base flange 40 x 20 x 2, then a 10 mm flange up along its +x edge.
+  auto r = build(e, doc(R"([{"id": "s", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "center": [20, 10], "width": 40, "height": 20}]},
+    {"id": "bf", "type": "base_flange", "sketch": "s", "thickness": 2},
+    {"id": "ef", "type": "edge_flange", "edge": {"near": [[40, 10, 2]]}, "thickness": 2, "length": 10}])"));
+  CHECK(kernel().volume(r.body) == doctest::Approx(40 * 20 * 2 + 2 * 20 * 12));
+  auto b = kernel().bounds(r.body);
+  CHECK(b[1].x == doctest::Approx(42));
+  CHECK(b[1].z == doctest::Approx(12));
+  // With a bend radius the volume changes but stays one solid.
+  auto rr = build(e, doc(R"([{"id": "s", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "center": [20, 10], "width": 40, "height": 20}]},
+    {"id": "bf", "type": "base_flange", "sketch": "s", "thickness": 2},
+    {"id": "ef", "type": "edge_flange", "edge": {"near": [[40, 10, 2]]}, "thickness": 2, "length": 10, "radius": 1}])"));
+  CHECK(kernel().solidCount(rr.body) == 1);
+  // Structural member: a 20 x 20 x 2 tube along a 100 mm line.
+  auto w = build(e, doc(R"([{"id": "s", "type": "sketch", "plane": "XY", "entities": [{"type": "path", "open": true, "start": [0, 0], "segments": [{"line": [100, 0]}]}]},
+    {"id": "m", "type": "structural_member", "sketch": "s", "size": 20, "wall": 2}])"));
+  CHECK(kernel().volume(w.body) == doctest::Approx(100 * (400 - 256)));
+  // Mold cavity: a 10 mm cube in a block with 5 mm margin.
+  auto c = build(e, doc(R"([{"id": "s", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+    {"id": "x", "type": "extrude", "sketch": "s", "depth": 10},
+    {"id": "cv", "type": "cavity", "margin": 5}])"));
+  CHECK(kernel().volume(c.body) == doctest::Approx(20 * 20 * 20 - 1000));
+  CHECK(kernel().solidCount(c.body) == 2);
+  // Thicken the top face of a cube by 3.
+  auto t = build(e, doc(R"([{"id": "s", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+    {"id": "x", "type": "extrude", "sketch": "s", "depth": 10},
+    {"id": "th", "type": "thicken", "faces": {"near": [[0, 0, 10]]}, "thickness": 3}])"));
+  CHECK(kernel().volume(t.body) == doctest::Approx(1300));
+}
+
+TEST_CASE("later items: flat pattern, miters, knit, trim, up to next, twisted sweep, unrolled wrap") {
+  Engine e(kernel());
+  // Flat pattern: 40 x 20 x 2 base, a 10 mm flange on the +x edge, sharp bend, K = 0.5:
+  // the blank runs 10 + pi/2 * 0.5 * 2 past the edge.
+  auto fp = build(e, doc(R"([{"id": "s", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "center": [20, 10], "width": 40, "height": 20}]},
+    {"id": "bf", "type": "base_flange", "sketch": "s", "thickness": 2},
+    {"id": "ef", "type": "edge_flange", "edge": {"near": [[40, 10, 2]]}, "thickness": 2, "length": 10},
+    {"id": "fp", "type": "flat_pattern", "k_factor": 0.5}])"));
+  const double ext = 10 + kPi / 2;
+  CHECK(kernel().bounds(fp.body)[1].x == doctest::Approx(40 + ext));
+  CHECK(kernel().bounds(fp.body)[1].z == doctest::Approx(2));
+  CHECK(kernel().volume(fp.body) == doctest::Approx(2 * 20 * (40 + ext)));
+  // With a 1 mm bend radius the blank is 2r shorter plus the bigger allowance.
+  auto fr = build(e, doc(R"([{"id": "s", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "center": [20, 10], "width": 40, "height": 20}]},
+    {"id": "bf", "type": "base_flange", "sketch": "s", "thickness": 2},
+    {"id": "ef", "type": "edge_flange", "edge": {"near": [[40, 10, 2]]}, "thickness": 2, "length": 10, "radius": 1},
+    {"id": "fp", "type": "flat_pattern", "k_factor": 0.5}])"));
+  CHECK(kernel().bounds(fr.body)[1].x == doctest::Approx(40 + 10 - 2 + kPi / 2 * 2));
+  // Mitered weldment: an L of two 100 mm lines, 20 mm solid bar: each bar is mitered at 45 degrees,
+  // so together they fill exactly the outer L (no overlap, no gap).
+  auto mw = build(e, doc(R"([{"id": "s", "type": "sketch", "plane": "XY", "entities": [{"type": "path", "open": true, "start": [0, 0], "segments": [{"line": [100, 0]}, {"line": [100, 100]}]}]},
+    {"id": "m", "type": "structural_member", "sketch": "s", "size": 20}])"));
+  CHECK(kernel().volume(mw.body) == doctest::Approx(20 * (100 * 20 + 100 * 20)).epsilon(1e-4));
+  CHECK(kernel().bounds(mw.body)[1].x == doctest::Approx(110));
+  CHECK(kernel().bounds(mw.body)[0].y == doctest::Approx(-10));
+  // Knit: six 10 x 10 patches sewn into a cube.
+  auto kn = build(e, doc(R"([{"id": "a", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+    {"id": "b", "type": "sketch", "plane": "XY", "offset": 10, "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+    {"id": "c", "type": "sketch", "plane": "YZ", "offset": 5, "entities": [{"type": "rectangle", "center": [0, 5], "width": 10, "height": 10}]},
+    {"id": "d", "type": "sketch", "plane": "YZ", "offset": -5, "entities": [{"type": "rectangle", "center": [0, 5], "width": 10, "height": 10}]},
+    {"id": "f", "type": "sketch", "plane": "XZ", "offset": 5, "entities": [{"type": "rectangle", "center": [0, 5], "width": 10, "height": 10}]},
+    {"id": "g", "type": "sketch", "plane": "XZ", "offset": -5, "entities": [{"type": "rectangle", "center": [0, 5], "width": 10, "height": 10}]},
+    {"id": "k", "type": "knit", "sketches": ["a", "b", "c", "d", "f", "g"]}])"));
+  CHECK(kernel().volume(kn.body) == doctest::Approx(1000).epsilon(1e-6));
+  // Trim: a 10 mm cube cut at z = 4.
+  auto tr = build(e, doc(R"([{"id": "s", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+    {"id": "x", "type": "extrude", "sketch": "s", "depth": 10},
+    {"id": "t", "type": "trim", "plane": "XY", "offset": 4}])"));
+  CHECK(kernel().volume(tr.body) == doctest::Approx(400));
+  // Up To Next: a boss from z = 0 up to the underside of a plate floating at z = 20..25.
+  auto un = build(e, doc(R"([{"id": "s", "type": "sketch", "plane": "XY", "offset": 20, "entities": [{"type": "rectangle", "width": 30, "height": 30}]},
+    {"id": "plate", "type": "extrude", "sketch": "s", "depth": 5},
+    {"id": "s2", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 4, "height": 4}]},
+    {"id": "boss", "type": "extrude", "sketch": "s2", "end": "up_to_next"}])"));
+  CHECK(kernel().volume(un.body) == doctest::Approx(30 * 30 * 5 + 16 * 20));
+  // Twisted sweep: a 4 x 2 rectangle along 20 mm, turning 90 degrees: same volume, twisted.
+  auto tw = build(e, doc(R"([{"id": "p", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 4, "height": 2}]},
+    {"id": "path", "type": "sketch", "plane": "XZ", "entities": [{"type": "line", "a": [0, 0], "b": [0, 20]}]},
+    {"id": "sw", "type": "sweep", "sketch": "p", "path": "path", "twist": 90}])"));
+  CHECK(kernel().volume(tw.body) == doctest::Approx(8 * 20).epsilon(0.02));
+  const auto tb = kernel().bounds(tw.body);
+  CHECK(tb[1].y - tb[0].y > 3.5);  // turned: the 2 mm side swings round to 4 mm
+  // Unrolled wrap: a 4 x 4 square on the tangent plane, rolled onto r 10: its sides cover 4 mm of arc.
+  const std::string c = R"([{"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "circle", "center": [0, 0], "r": 10}]},
+    {"id": "body", "type": "extrude", "sketch": "s1", "depth": 30},
+    {"id": "s2", "type": "sketch", "plane": "YZ", "offset": 10, "entities": [{"type": "rectangle", "center": [0, 15], "width": 4, "height": 4}]},
+    {"id": "w", "type": "wrap", "sketch": "s2", "face": {"type": "cylinder"}, "depth": 1, "kind": ")";
+  const double base = kPi * 100 * 30;
+  // Emboss: the ring sector 0.4 rad wide between r 10 and 11, 4 tall.
+  CHECK(kernel().volume(build(e, doc(c + R"(emboss"}])")).body) - base == doctest::Approx(4 * 0.2 * (121 - 100)).epsilon(1e-3));
+  CHECK(base - kernel().volume(build(e, doc(c + R"(deboss"}])")).body) == doctest::Approx(4 * 0.2 * (100 - 81)).epsilon(1e-3));
+  // A long strip wraps most of the way round (a projection could not).
+  auto lw = build(e, doc(R"([{"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "circle", "center": [0, 0], "r": 10}]},
+    {"id": "body", "type": "extrude", "sketch": "s1", "depth": 30},
+    {"id": "s2", "type": "sketch", "plane": "YZ", "offset": 10, "entities": [{"type": "rectangle", "center": [0, 15], "width": 50, "height": 4}]},
+    {"id": "w", "type": "wrap", "sketch": "s2", "face": {"type": "cylinder"}, "depth": 1, "kind": "emboss"}])"));
+  CHECK(kernel().volume(lw.body) - base == doctest::Approx(4 * 2.5 * (121 - 100)).epsilon(1e-3));
+}
+
+TEST_CASE("drawing section view: the far half, with the cut outline") {
+  Engine e(kernel());
+  // A 40 x 20 x 10 block with a 4 mm hole through it, cut on y = 0 and seen from the front.
+  auto r = build(e, doc(R"([{"id": "s", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 40, "height": 20}]},
+    {"id": "x", "type": "extrude", "sketch": "s", "depth": 10},
+    {"id": "hs", "type": "sketch", "plane": "XY", "entities": [{"type": "circle", "center": [0, 0], "r": 4}]},
+    {"id": "hole", "type": "extrude", "sketch": "hs", "op": "cut", "through_all": true}])"));
+  const View2D v = kernel().sectionView(r.body, {0, 0, 0}, {0, -1, 0}, {1, 0, 0}, false);
+  CHECK(v.box[2] - v.box[0] == doctest::Approx(40));
+  CHECK(v.box[3] - v.box[1] == doctest::Approx(10));
+  // The cut face is two 16 x 10 rectangles (the hole splits it): 8 straight edges, x from -20 to 20.
+  CHECK(v.cut.size() == 8);
+  double lo = 1e9, hi = -1e9;
+  for (const auto& l : v.cut)
+    for (const auto& p : l) { lo = std::min(lo, p[0]); hi = std::max(hi, p[0]); }
+  CHECK(lo == doctest::Approx(-20));
+  CHECK(hi == doctest::Approx(20));
+}
+
+TEST_CASE("thickness and undercut analysis") {
+  Engine e(kernel());
+  // Two 40 x 40 x 5 plates joined by a 10 x 10 post: z 0..5, post 5..10, plate 10..15.
+  auto r = build(e, doc(R"([{"id": "a", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 40, "height": 40}]},
+    {"id": "base", "type": "extrude", "sketch": "a", "depth": 5},
+    {"id": "b", "type": "sketch", "plane": "XY", "offset": 5, "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+    {"id": "post", "type": "extrude", "sketch": "b", "depth": 5},
+    {"id": "c", "type": "sketch", "plane": "XY", "offset": 10, "entities": [{"type": "rectangle", "width": 40, "height": 40}]},
+    {"id": "top", "type": "extrude", "sketch": "c", "depth": 5}])"));
+  const auto& faces = kernel().faces(r.body);
+  const std::vector<double> t = kernel().faceThickness(r.body);
+  REQUIRE(t.size() == faces.size());
+  for (size_t i = 0; i < faces.size(); ++i)
+    if (faces[i].kind == SurfaceKind::Plane && std::abs(faces[i].normal.z) > 0.9 && faces[i].area > 1000 && faces[i].area < 1599)
+      CHECK(t[i] == doctest::Approx(5));  // the plates' inner (ring) faces: one plate thick
+  // Pulled along z, the plates' inner faces (base top, plate underside) are trapped.
+  const std::vector<int> u = kernel().undercutFaces(r.body, {0, 0, 1});
+  int trapped = 0;
+  for (size_t i = 0; i < u.size(); ++i)
+    if (u[i]) {
+      ++trapped;
+      CHECK(std::abs(faces[i].centroid.z - (faces[i].normal.z > 0 ? 5 : 10)) < 1e-6);
+    }
+  CHECK(trapped == 2);
+}
+
+TEST_CASE("move body: turn about a point, then move") {
+  Engine e(kernel());
+  // A 10 x 20 x 5 block (x -5..5, y -10..10) turned 90 degrees about z through the origin
+  // (now 20 wide in x), then moved 100 along x.
+  auto r = build(e, doc(R"([{"id": "s", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 10, "height": 20}]},
+    {"id": "x", "type": "extrude", "sketch": "s", "depth": 5},
+    {"id": "m", "type": "move_body", "rotate": {"axis": [0, 0, 1], "angle": 90, "point": [0, 0, 0]}, "translate": [100, 0, 0]}])"));
+  const auto b = kernel().bounds(r.body);
+  CHECK(b[0].x == doctest::Approx(90));
+  CHECK(b[1].x == doctest::Approx(110));
+  CHECK(b[1].y == doctest::Approx(5));
+  CHECK(r.faceOwner.size() == 6);
 }

@@ -15,6 +15,15 @@ double Mark::length() const {
   return std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
 }
 
+QString Mark::measureText() const {
+  if (measure == "angle") return QString::number(angle, 'f', angle < 10 ? 2 : 1) + "°";
+  const double l = length();
+  const QString mm = QString::number(l, 'f', l < 10 ? 2 : 1) + " mm";
+  if (measure == "normal") return mm + " ⊥";
+  if (measure == "center") return mm + " center";
+  return mm;
+}
+
 QString markTypeLabel(const QString& type) {
   if (type == "pin") return "Pin";
   if (type == "stroke") return "Stroke";
@@ -79,7 +88,13 @@ QString Markup::describe(const std::function<QString(const QString&)>& ownerName
     else if (m.type == "arrow") {
       s += QString(" from %1 to %2").arg(pt(m.points.front()), pt(m.points.back()));
       if (m.points.size() == 2 && m.note.isEmpty()) s += " (pointing at the surface)";
-    } else if (m.type == "measure") s += QString(" %1 mm between %2 and %3").arg(num(m.length()), pt(m.points.front()), pt(m.points.back()));
+    } else if (m.type == "measure" && m.measure == "angle")
+      s += QString(" angle of %1° between the faces at %2 and %3").arg(QString::number(m.angle, 'f', 2), pt(m.points.front()), pt(m.points.back()));
+    else if (m.type == "measure" && m.measure == "normal")
+      s += QString(" %1 mm perpendicular distance between parallel faces, from %2 to %3").arg(num(m.length()), pt(m.points.front()), pt(m.points.back()));
+    else if (m.type == "measure" && m.measure == "center")
+      s += QString(" %1 mm from a hole / shaft axis (center), from %2 to %3").arg(num(m.length()), pt(m.points.front()), pt(m.points.back()));
+    else if (m.type == "measure") s += QString(" %1 mm between %2 and %3").arg(num(m.length()), pt(m.points.front()), pt(m.points.back()));
     else if (m.type == "stroke") {
       double x0 = 1e18, y0 = 1e18, z0 = 1e18, x1 = -1e18, y1 = -1e18, z1 = -1e18;
       for (const P3& p : m.points) {

@@ -1,7 +1,12 @@
 // The rebuild engine: .cad.json document -> solid body, with per-step caching.
 #pragma once
 
+#include <algorithm>
+#include <atomic>
+#include <functional>
 #include <map>
+#include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -28,8 +33,30 @@ struct PartResult {
   std::string id, name;
   int faceStart = 0, faceCount = 0;
   double volume = 0;
+  bool skeleton = false;  // the skeleton part: sketches only, no solid
+  std::string in;     // the part it sits in ("" = top level)
+  std::array<Vec3, 2> bounds{};  // of the placed part
+  std::string instanceOf;  // the part it is a copy of ("" = its own features)
   std::string error;  // bad placement
+  // Changes exactly when the placed part's shape changes (its features or its placement). A
+  // part whose key is unchanged comes out as the very same shape, so a viewer can keep it.
+  std::string key;
+  // Changes exactly when the part's geometry changes (not when it is only moved): what a
+  // released revision remembers.
+  std::string geometryKey;
+  std::string rev;        // its revision label ("" = never released)
+  bool modified = false;  // its geometry changed since that revision was released
+  Shape shape;            // the placed part
+  Shape body;         // the part's own solid, before placement (null when it has none)
 };
+
+struct RebuildResult;
+
+// Release: every part whose geometry is new or changed since its revision gets the next
+// revision (A, B, ... Z, AA) and remembers its geometry key; the others keep theirs. Returns the
+// new "parts" list; `changes` gets one line per bumped part ("Bezel: C → D").
+json releaseParts(const json& parts, const RebuildResult& result, std::vector<std::string>* changes = nullptr);
+std::string nextRevision(const std::string& rev);
 
 struct RebuildResult {
   Shape body;                          // null if no feature made a solid
@@ -38,8 +65,15 @@ struct RebuildResult {
   std::vector<FeatureStatus> features;
   std::vector<PartResult> parts;       // one per part (empty when the document has no parts)
   std::map<std::string, State> before;  // pre-feature bodies for fillet/chamfer/shell picking
-  std::map<std::string, Frame> sketchFrames;  // evaluated planes for the graphical sketch editor
-  std::map<std::string, double> parameters;
+  std::map<std::string, Frame> sketchFrames;  // evaluated planes: sketches and reference planes
+  std::map<std::string, std::pair<Vec3, Vec3>> refAxes;  // reference axes: point, direction
+  std::map<std::string, double> parameters;  // the shared (document) parameters
+  std::map<std::string, std::map<std::string, double>> partParameters;  // parts with their own: shared + own
+  // What a part's features see (the shared parameters for a part without its own).
+  const std::map<std::string, double>& paramsFor(const std::string& part) const {
+    auto it = partParameters.find(part);
+    return it == partParameters.end() ? parameters : it->second;
+  }
   int rebuilt = 0, reused = 0;
   double ms = 0;
   bool ok() const;  // no feature failed
@@ -53,16 +87,51 @@ public:
   // reused. Throws ParseError for bad parameters; feature failures are reported per
   // feature instead.
   RebuildResult rebuild(const Document& doc);
-  void clearCache() { cache_.clear(); }
+  void clearCache() {
+    cache_.clear();
+    placed_.clear();
+    checked_.clear();
+    checkEach_.clear();
+  }
   Kernel& kernel() { return kernel_; }
+  // Rebuild progress and cancel (SolidWorks' rebuild bar; Esc stops it). progress(done, total)
+  // runs after each feature (on the building thread); once *cancel is true the features not yet
+  // built fail with "rebuild cancelled" and are not cached, so the next rebuild does them.
+  void setProgress(std::function<void(int, int)> progress, const std::atomic<bool>* cancel) {
+    progress_ = std::move(progress);
+    cancel_ = cancel;
+  }
+  // Builds independent parts at the same time on up to `threads` threads, each with its own
+  // kernel from `makeKernel` (the calling thread uses this engine's kernel). Off by default.
+  void setParallel(std::function<std::unique_ptr<Kernel>()> makeKernel, int threads) {
+    makeKernel_ = std::move(makeKernel);
+    threads_ = std::max(1, threads);
+  }
 
 private:
+  std::function<void(int, int)> progress_;
+  const std::atomic<bool>* cancel_ = nullptr;
+  std::atomic<int> done_{0};
+  int total_ = 0;
+  void applyMates(const Document& doc, RebuildResult& res, std::map<std::string, State>& states, std::vector<Shape>& bodies);
   struct Step {
     State state;  // state after this feature
     FeatureStatus status;
   };
+  struct Placed {
+    std::string key;  // the part's last step key + its evaluated placement
+    Shape shape;
+    double volume = 0;
+    std::array<Vec3, 2> bounds{};
+  };
   Kernel& kernel_;
+  std::function<std::unique_ptr<Kernel>()> makeKernel_;
+  int threads_ = 1;
+  std::vector<std::unique_ptr<Kernel>> pool_;  // kernels of the other threads, kept between rebuilds
   std::map<std::string, Step> cache_;  // key = hash of everything this step depends on
+  std::map<std::string, Placed> placed_;  // part id -> its placed shape from the last rebuild
+  std::set<std::string> checked_;    // last-step keys of part bodies that passed the geometry check
+  std::set<std::string> checkEach_;  // parts whose final check failed: every step is checked
 };
 
 }  // namespace cad

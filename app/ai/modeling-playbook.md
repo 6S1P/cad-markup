@@ -71,6 +71,10 @@ Insert new features at the right place in that order (use "after"), not always a
   10 mm, 2.5 mm, not 9.83. Wall thickness for plastic parts 2–3 mm, fillets 0.5–3 mm.
 - Name every feature you add in plain words: "Motor mount boss", "M3 mounting holes",
   "Edge fillets". Ids are short and permanent (snake_case).
+- The summary and each cad_edit result list "model lint": hints about these rules (unnamed
+  features, fillets mid-tree, references to fillets, the same value typed in several features or
+  parts). Fix the ones your edit caused in the next step; mention older ones to the user only
+  when they matter for the request.
 
 ## Feature format (.cad.json)
 Values may be numbers or expressions with parameters ("w/2 + 3", sin/cos in degrees).
@@ -82,10 +86,21 @@ Values may be numbers or expressions with parameters ("w/2 + 3", sin/cos in degr
   - {"type": "polygon", "points": [[x,y], ...]}
   - {"type": "path", "start": [x,y], "segments": [{"line": [x,y]}, {"arc": {"through": [x,y], "to": [x,y]}}]}
   - Loops inside loops are holes. Front plane XZ: sketch x = world X, sketch y = world Z.
+  - Every number you write is a dimension (fixed). An entity's "free": true (or a list like
+    ["center", "width"]) marks values the user may drag; the editor sets it on hand-drawn geometry.
+    Don't add "free" unless you deliberately leave geometry for the user to place, and keep the
+    user's "free" marks unless you give those values a dimension.
   - Sketch entities may have a permanent short "id" (e.g. "e1"). Relations use those IDs, not array
     positions: {"type":"parallel","a":{"entity":"e1"},"b":{"entity":"e2","segment":0}}.
     Relation types: parallel, perpendicular, collinear, tangent (touch), equal, and symmetric (with
     "guide"). Legacy integer references still open, but new relations should use stable entity IDs.
+  - Dimensions are relations with a "value" (a number or an expression): "length" (one line),
+    "distance" (two points, a point and a line, or two parallel lines) and "angle" (two lines,
+    degrees). A point reference names the point: {"entity":"e1","point":"b"} ("a"/"b" of a line,
+    "center"). Example: {"type":"distance","a":{"entity":"e1","point":"a"},"b":{"entity":"e2"},"value":"wall"}.
+  - The solver moves only "free" values. Plain numbers are fixed: a relation that would have to
+    move them is a conflict, reported as a warning, and nothing moves. To let a relation or
+    dimension drive geometry, mark those values "free".
 - extrude: {"sketch", "depth" | "through_all": true, "direction": "normal"|"reverse"|"both", "op": "new"|"add"|"cut"}
   (cut defaults to reverse, into the material; "both" with depth is symmetric)
 - revolve: {"sketch", "axis": "x"|"y"|{"point","dir"}, "angle"?: 360, "op"}
@@ -104,6 +119,38 @@ Values may be numbers or expressions with parameters ("w/2 + 3", sin/cos in degr
   patterns see only it) and is then turned about its origin and moved. Build each part at the
   origin in its own coordinates and place it with "at"; set the list with {op: "parts", value}.
   Use parts only when the user wants separate pieces (box + lid), not for features of one solid.
+- Mating sizes (hole and pin, pocket and boss, groove and O-ring) are written from one parameter:
+  "pin_d" for the pin, "pin_d + clearance" for its hole. Lint flags fits that are sized apart.
+- **Skeleton first** (assemblies of 2+ parts that fit together): before any part, put the key
+  interfaces and the envelope in named parameters (overall size, wall, PCB size, window size,
+  gasket/O-ring line) and in a skeleton part, {"id": "skel", "name": "Skeleton", "skeleton": true},
+  that holds only sketches of those outlines (PCB outline, window, gasket line). Parts build on
+  the skeleton's sketches and parameters, never on each other, so one skeleton change updates
+  every part. Mating values (groove and O-ring, boss and screw) come from the same parameter.
+- **Flex test** (cad_flex): after building an assembly or changing its key parameters, run it.
+  It pushes each parameter to -20 %/+20 % (or the ranges you give) and reports features that
+  fail and parts that start to overlap. Fix what breaks (expressions instead of literals, the
+  skeleton) or tell the user which range the model does not take.
+- Sub-assemblies: a part with "in": "display" sits in part "display" and is placed in its
+  coordinates ("at"/"rotate" relative to it), so moving "display" moves all its parts. A group
+  can be a part with no features ({"id": "display", "name": "Display module", "at": [...]}).
+  Use it for modules that move as one (display = window + mask + bezel).
+- Parameters in assemblies: values only one part uses go in that part's own "parameters"
+  ({"id": "bezel", "parameters": {"wall_t": 1.5}}; set with {op: "param", part: "bezel", name,
+  value}); its features and placement see them by plain name. Only values that are really
+  shared (overall size, gasket, PCB size) stay in the document's "parameters"; the summary shows
+  which parts each shared one affects. A name can't be both shared and a part's own.
+- Revisions: parts may carry "rev" ("C") and "rev_key" (set by the app's Release parts, which
+  bumps only parts whose geometry changed). Don't write or change them yourself; a part shown
+  "modified since released" just means its next release gets a new letter.
+- Reference import: {"type": "import", "file": "C:/.../display.cad.json", "source_part": "window"}
+  brings in a part of another model by reference (its own body, not its placement there; "at"
+  moves it). It is read only here and rebuilds when its source file changes; change it in its
+  own file. Use it for parts reused across models; copy features only when the user wants a copy
+  to change. Without parts in the source, leave out "source_part" (the whole solid).
+- Instances: the same part used several times (screws, standoffs, two identical buttons) is one
+  real part plus {"id": "screw_2", "name": "Screw 2", "instance_of": "screw_1", "at": [x, y, z]}
+  entries in "parts". Instances have no features; edit the part they copy.
 - feature "suppressed": true skips it; document "rollback": id stops the rebuild after it.
 - feature "folder": "Boss ears" (or "Bezel/Boss ears" to nest) groups it in a collapsible folder in the
   tree. Display only: it never changes the build order or geometry. Use folders for big parts

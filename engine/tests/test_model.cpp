@@ -34,6 +34,11 @@ TEST_CASE("expressions") {
   CHECK(ev("(1 + 2) * 3") == doctest::Approx(9));
   CHECK(ev("2 ^ 3 ^ 2") == doctest::Approx(512));  // right-associative
   CHECK(ev("10 / 4") == doctest::Approx(2.5));
+  CHECK(ev("1in") == doctest::Approx(25.4));
+  CHECK(ev(R"(2" + 3cm)") == doctest::Approx(80.8));
+  CHECK(ev("10/2+3") == doctest::Approx(8));
+  CHECK(ev("1rad") == doctest::Approx(57.29578));
+  CHECK_THROWS(ev("3furlong"));
   CHECK(ev("w/2 + wall", {{"w", 60}, {"wall", 2}}) == doctest::Approx(32));
   CHECK(ev("pi") == doctest::Approx(3.14159265358979));
   CHECK(ev("sqrt(16) + abs(-2)") == doctest::Approx(6));
@@ -94,7 +99,7 @@ TEST_CASE("parser errors") {
             .find("depends on itself") != std::string::npos);
   CHECK(parseError(R"({"version": 2, "features": []})").find("newer") != std::string::npos);
   CHECK(parseError(R"({"version": 1, "units": "inch", "features": []})").find("mm") != std::string::npos);
-  CHECK(parseError(R"({"version": 1, "features": [{"id": "x", "type": "loft"}]})").find("unknown type") !=
+  CHECK(parseError(R"({"version": 1, "features": [{"id": "x", "type": "warp"}]})").find("unknown type") !=
         std::string::npos);
   CHECK(parseError(R"({"version": 1, "rollback": "nope", "features": []})").find("rollback") != std::string::npos);
   CHECK(parseError("{not json").find("not valid JSON") != std::string::npos);

@@ -1,8 +1,14 @@
 #include "appmodel.h"
 
+#include <algorithm>
+
+#include <QThread>
+
 #include <QFutureWatcher>
 #include <QPromise>
 #include <QDebug>
+#include <QDir>
+#include <QStandardPaths>
 
 bool BuildResult::ok() const {
   if (!error.isEmpty()) return false;
@@ -10,6 +16,14 @@ bool BuildResult::ok() const {
     if (f.status == "error") return false;
   }
   return true;
+}
+
+const std::map<std::string, double>& BuildResult::paramsOf(const std::string& featureId) const {
+  if (const cad::FeatureStatus* f = status(featureId)) {
+    auto it = partParams.find(f->part);
+    if (it != partParams.end()) return it->second;
+  }
+  return params;
 }
 
 const cad::FeatureStatus* BuildResult::status(const std::string& id) const {
@@ -29,7 +43,21 @@ AppModel::AppModel(QObject* parent) : QObject(parent) {
   pool_.setMaxThreadCount(1);
   pool_.setExpiryTimeout(-1);  // keep the one kernel thread alive
   kernel_ = cad::makeOcctKernel();
+  // Board / STEP imports load from a binary copy after the first time (MainBoard: 7 s -> 1.7 s).
+  const QString cache = qEnvironmentVariableIsSet("CAD_MARKUP_PROFILE") ? qEnvironmentVariable("CAD_MARKUP_PROFILE") + "/cache"
+                                                                     : QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+  kernel_->setStepCache(QDir::fromNativeSeparators(cache + "/step").toStdString());
   engine_ = std::make_unique<cad::Engine>(*kernel_);
+  engine_->setProgress([this](int done, int total) {
+    QMetaObject::invokeMethod(this, [this, done, total] { emit progress(done, total); }, Qt::QueuedConnection);
+  }, &cancel_);
+  // Parts build in parallel, one kernel per thread (dive computer case: 10.2 s -> 7.3 s).
+  const std::string stepCache = QDir::fromNativeSeparators(cache + "/step").toStdString();
+  engine_->setParallel([stepCache] {
+    auto k = cad::makeOcctKernel();
+    k->setStepCache(stepCache);
+    return k;
+  }, std::clamp(QThread::idealThreadCount(), 1, 4));
 }
 
 AppModel::~AppModel() { pool_.waitForDone(); }
@@ -91,8 +119,15 @@ void AppModel::changed(const QString& label) {
   scheduleRebuild();
 }
 
+void AppModel::cancelRebuild() {
+  if (!busy_) return;
+  cancel_ = true;
+  again_ = false;
+}
+
 void AppModel::scheduleRebuild() {
   if (busy_) { again_ = true; ++coalescedCount_; return; }
+  cancel_ = false;
   ++rebuildCount_;
   busy_ = true;
   emit busyChanged(true);
@@ -136,7 +171,18 @@ void AppModel::scheduleRebuild() {
       r->parts = rr.parts;
       r->before = std::move(rr.before);
       r->sketchFrames = std::move(rr.sketchFrames);
+      r->refAxes = std::move(rr.refAxes);
       r->params = rr.parameters;
+      r->partParams = rr.partParameters;
+      {
+        std::map<std::string, int> seen;
+        for (const auto& [part, values] : rr.partParameters)
+          for (const auto& [name, value] : values)
+            if (!rr.parameters.count(name)) ++seen[name];
+        for (const auto& [part, values] : rr.partParameters)
+          for (const auto& [name, value] : values)
+            if (seen.count(name) && seen[name] == 1) r->params[name] = value;
+      }
       r->rebuilt = rr.rebuilt;
       r->reused = rr.reused;
       r->ms = rr.ms;
@@ -144,8 +190,24 @@ void AppModel::scheduleRebuild() {
         // Fill the shape's face/edge caches here, so the UI thread only reads them.
         r->faceCount = int(kernel->faces(r->body).size());
         kernel->edges(r->body);
-        r->volume = kernel->volume(r->body);
-        r->bbox = kernel->bounds(r->body);
+        if (rr.parts.empty()) {
+          r->volume = kernel->volume(r->body);
+          r->bbox = kernel->bounds(r->body);
+        } else {
+          // From the parts: the engine keeps them for parts that did not change (a board's
+          // volume and box take seconds).
+          r->volume = 0;
+          bool first = true;
+          for (const auto& p : rr.parts) {
+            if (p.faceCount == 0) continue;
+            r->volume += p.volume;
+            const cad::Vec3 lo = p.bounds[0], hi = p.bounds[1];
+            if (first) r->bbox = p.bounds;
+            r->bbox[0] = {std::min(r->bbox[0].x, lo.x), std::min(r->bbox[0].y, lo.y), std::min(r->bbox[0].z, lo.z)};
+            r->bbox[1] = {std::max(r->bbox[1].x, hi.x), std::max(r->bbox[1].y, hi.y), std::max(r->bbox[1].z, hi.z)};
+            first = false;
+          }
+        }
       }
     } catch (const std::exception& e) {
       r->error = QString::fromStdString(e.what());

@@ -1,6 +1,14 @@
 #include "panels.h"
 
+#include <QApplication>
+#include <QMouseEvent>
+
+#include <set>
+
+#include "model.h"
+
 #include <QContextMenuEvent>
+#include <QRegularExpression>
 #include <QDropEvent>
 #include <QHeaderView>
 #include <QInputDialog>
@@ -103,15 +111,17 @@ public:
     QRectF r = QRectF(opt.rect).adjusted(6, 1, -6, -1);
     const QString kind = idx.data(KindRole).toString();
     if (kind == "rollback") {
-      p->setPen(QPen(t.accent, 1.5, Qt::DashLine));
+      const bool atEnd = idx.data(TypeRole).toString() == "end";  // nothing rolled back: a quiet bar
+      const QColor color = atEnd ? t.muted : t.accent;
+      p->setPen(QPen(color, atEnd ? 1.0 : 1.5, atEnd ? Qt::SolidLine : Qt::DashLine));
       p->drawLine(QPointF(r.left() + 4, r.center().y()), QPointF(r.right() - 4, r.center().y()));
       QFont f = opt.font;
       f.setPointSizeF(f.pointSizeF() - 1);
       p->setFont(f);
-      QString label = "  rolled back here  ";
+      QString label = atEnd ? "  rollback bar  " : "  rolled back here  ";
       QRectF lr(r.center().x() - QFontMetricsF(f).horizontalAdvance(label) / 2, r.top(), QFontMetricsF(f).horizontalAdvance(label), r.height());
       p->fillRect(lr, t.panel);
-      p->setPen(t.accent);
+      p->setPen(color);
       p->drawText(lr, Qt::AlignCenter, label);
       p->restore();
       return;
@@ -230,7 +240,10 @@ public:
 QString typeLabel(const QString& type) {
   static const QMap<QString, QString> m = {{"sketch", "sketch"}, {"extrude", "extrude"}, {"revolve", "revolve"}, {"fillet", "fillet"},
                                             {"chamfer", "chamfer"}, {"shell", "shell"}, {"hole", "hole"}, {"import", "imported"},
-                                            {"linear_pattern", "pattern"}, {"circular_pattern", "pattern"}, {"mirror", "mirror"}};
+                                            {"linear_pattern", "pattern"}, {"circular_pattern", "pattern"}, {"mirror", "mirror"},
+                                            {"sweep", "sweep"}, {"loft", "loft"}, {"draft", "draft"}, {"rib", "rib"}, {"wrap", "wrap"},
+                                            {"thicken", "thicken"}, {"cavity", "cavity"}, {"base_flange", "base flange"}, {"edge_flange", "edge flange"},
+                                            {"structural_member", "structural member"}, {"flat_pattern", "flat pattern"}, {"knit", "knit"}, {"trim", "trim"}, {"sketch3d", "3D sketch"}};
   return m.value(type, type);
 }
 }  // namespace
@@ -277,7 +290,7 @@ FeatureTree::FeatureTree(QWidget* parent) : QTreeWidget(parent) {
       // The chevron opens / closes the part; the rest of the row highlights it.
       int x = viewport()->mapFromGlobal(QCursor::pos()).x();
       if (x < 6 + kIndent * it->data(0, DepthRole).toInt() + 24) toggleCollapsed(it->data(0, HeaderKeyRole).toString());
-      else emit partAction(it->data(0, IdRole).toString(), "select");
+      else clickPart(it->data(0, IdRole).toString(), QApplication::keyboardModifiers());
     }
   });
   connect(this, &QTreeWidget::itemSelectionChanged, this, [this]() {
@@ -291,6 +304,8 @@ FeatureTree::FeatureTree(QWidget* parent) : QTreeWidget(parent) {
     QString id = it->data(0, Qt::UserRole).toString();
     if (id.isEmpty()) return;
     QString name = it->text(0).trimmed();
+    if (name.startsWith("↳ ")) name = name.mid(2).trimmed();
+    name.remove(QRegularExpression(" · rev [A-Z]+\\*?$"));
     if (name.isEmpty()) return;
     // Only a real rename: other row data changing must not become an edit.
     const QString kind = it->data(0, KindRole).toString();
@@ -316,11 +331,36 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
   // (what Claude's summary uses), so they can skip inside a part.
   std::vector<std::pair<int, int>> rows;  // (part index or -1, feature index or -1 for the header)
   const bool hasParts = doc.contains("parts") && doc["parts"].is_array() && !doc["parts"].empty();
+  // Sub-assemblies: a part sits under the part it is "in", indented, and folds with it.
+  std::map<int, int> partLevel;              // part index -> nesting depth (0 = top level)
+  std::map<int, QStringList> partAncestors;  // part index -> header keys of the parts it sits in
+  std::vector<int> partOrder;                // parents first, each followed by what sits in it
+  if (hasParts) {
+    const json& parts = doc["parts"];
+    std::map<std::string, int> index;
+    for (size_t p = 0; p < parts.size(); ++p) index[parts[p].value("id", "")] = int(p);
+    std::function<void(int, int, QStringList)> visit = [&](int p, int level, QStringList keys) {
+      if (partLevel.count(p) || level > 16) return;  // a broken "in" cycle shows flat
+      partLevel[p] = level;
+      partAncestors[p] = keys;
+      partOrder.push_back(p);
+      keys << "part:" + QString::fromStdString(parts[size_t(p)].value("id", ""));
+      for (size_t q = 0; q < parts.size(); ++q)
+        if (parts[q].value("in", "") == parts[size_t(p)].value("id", "") && !parts[q].value("in", "").empty()) visit(int(q), level + 1, keys);
+    };
+    for (size_t p = 0; p < parts.size(); ++p) {
+      const std::string in = parts[p].value("in", "");
+      if (in.empty() || !index.count(in)) visit(int(p), 0, {});
+    }
+    for (size_t p = 0; p < parts.size(); ++p)
+      if (!partLevel.count(int(p))) visit(int(p), 0, {});
+  }
   if (!hasParts) {
     for (size_t i = 0; i < features.size(); ++i) rows.push_back({-1, int(i)});
   } else {
     const json& parts = doc["parts"];
-    for (size_t p = 0; p < parts.size(); ++p) {
+    for (int pi : partOrder) {
+      const size_t p = size_t(pi);
       rows.push_back({int(p), -1});
       for (size_t i = 0; i < features.size(); ++i) {
         std::string part = features[i].value("part", std::string());
@@ -371,7 +411,7 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
     }
     return n;
   };
-  int number = 0, partNo = 0;
+  int number = 0, curLevel = 0;
   for (auto [pIndex, fIndex] : rows) {
     if (fIndex < 0) {
       const json& p = doc["parts"][pIndex];
@@ -379,23 +419,40 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
       curPart = pid;
       curFolder.clear();
       const QString key = "part:" + pid;
-      ancestors = {key};
+      curLevel = partLevel[pIndex];
+      ancestors = partAncestors[pIndex];
+      const QStringList above = ancestors;
+      ancestors << key;
+      const int partNo = pIndex + 1;  // document order, as Claude's summary numbers parts
       auto* it = new QTreeWidgetItem(this);
       it->setText(0, QString::fromStdString(p.value("name", p.value("id", ""))));
       it->setData(0, IdRole, pid);
-      it->setData(0, NumRole, ++partNo);
+      it->setData(0, NumRole, partNo);
+      it->setData(0, DepthRole, curLevel);
+      it->setData(0, AncestorsRole, above);
       it->setData(0, TypeRole, hiddenParts_.contains(pid) ? "hidden" : transparentParts_.contains(pid) ? "see-through" : "part");
       if (hiddenParts_.contains(pid)) it->setForeground(0, palette().color(QPalette::Disabled, QPalette::Text));
       it->setData(0, KindRole, "part");
       it->setData(0, HeaderKeyRole, key);
       it->setData(0, CollapsedRole, collapsed_.contains(key));
       QString tip = QString("Part P%1 · %2").arg(partNo).arg(pid);
+      if (p.contains("in")) {
+        QString parent = QString::fromStdString(p.value("in", ""));
+        for (const auto& q : doc["parts"])
+          if (q.value("id", "") == p.value("in", "")) parent = QString::fromStdString(q.value("name", q.value("id", "")));
+        tip += "\nin " + parent + " (placed in its coordinates, moves with it)";
+      }
       if (p.contains("at")) tip += "\nat " + QString::fromStdString(p["at"].dump());
       if (p.contains("rotate")) tip += "\nrotate " + QString::fromStdString(p["rotate"].dump());
       if (build)
         for (const auto& pr : build->parts)
           if (pr.id == pid.toStdString()) {
             tip += QString("\n%1 mm³").arg(pr.volume, 0, 'f', 1);
+            if (!pr.rev.empty()) {
+              // Shown after the name; the rename check below strips it again.
+              it->setText(0, it->text(0) + " · rev " + QString::fromStdString(pr.rev) + (pr.modified ? "*" : ""));
+              tip += "\nrev " + QString::fromStdString(pr.rev) + (pr.modified ? " · modified since its release (Release parts bumps it)" : " · released");
+            }
             if (!pr.error.empty()) { tip += "\n" + QString::fromStdString(pr.error); it->setData(0, StatusRole, "error"); }
           }
       it->setToolTip(0, tip + "\nRight-click to move it.");
@@ -405,7 +462,7 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
     const json& f = features[fIndex];
     number = fIndex + 1;
     // Folder rows this feature needs that are not open yet.
-    const int base = hasParts ? 1 : 0;
+    const int base = hasParts ? 1 + curLevel : 0;
     QStringList segs = QString::fromStdString(f.value("folder", std::string())).split('/', Qt::SkipEmptyParts);
     for (QString& s : segs) s = s.trimmed();
     int same = 0;
@@ -462,9 +519,16 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
       auto* bar = new QTreeWidgetItem(this);
       bar->setData(0, KindRole, "rollback");
       bar->setData(0, AncestorsRole, ancestors);
-      bar->setToolTip(0, "Features below the line are rolled back. Right-click a feature → Roll to end.");
+      bar->setToolTip(0, "Features below the line are rolled back. Drag the bar down (or right-click a feature → Roll to end) to bring them back.");
       bar->setFlags(Qt::ItemIsEnabled);
     }
+  }
+  if (rollbackAt < 0 && !features.empty()) {  // the bar at the end, ready to drag up
+    auto* bar = new QTreeWidgetItem(this);
+    bar->setData(0, KindRole, "rollback");
+    bar->setData(0, TypeRole, "end");
+    bar->setToolTip(0, "Rollback bar: drag it up to see the model as it was before the features below it.");
+    bar->setFlags(Qt::ItemIsEnabled);
   }
   number = int(features.size());
   int meshNo = 0;
@@ -536,15 +600,42 @@ void FeatureTree::applyCollapse() {
   // Changing row data fires itemChanged, which would otherwise look like a rename.
   const bool was = refreshing_;
   refreshing_ = true;
+  // Searching: a row shows when it matches; a part / folder row when anything under it does.
+  QSet<QString> openHeaders;
+  auto matches = [this](const QTreeWidgetItem* it) {
+    return it->data(0, Qt::DisplayRole).toString().contains(filter_, Qt::CaseInsensitive) ||
+           it->data(0, Qt::UserRole).toString().contains(filter_, Qt::CaseInsensitive) ||
+           it->data(0, Qt::ToolTipRole).toString().contains(filter_, Qt::CaseInsensitive);
+  };
+  if (!filter_.isEmpty())
+    for (int i = 0; i < topLevelItemCount(); ++i) {
+      const QTreeWidgetItem* it = topLevelItem(i);
+      if (it->data(0, HeaderKeyRole).toString().isEmpty() && matches(it))
+        for (const QString& a : it->data(0, AncestorsRole).toStringList()) openHeaders.insert(a);
+    }
   for (int i = 0; i < topLevelItemCount(); ++i) {
     QTreeWidgetItem* it = topLevelItem(i);
     QString key = it->data(0, HeaderKeyRole).toString();
-    if (!key.isEmpty()) it->setData(0, CollapsedRole, collapsed_.contains(key));
+    if (!key.isEmpty()) it->setData(0, CollapsedRole, filter_.isEmpty() && collapsed_.contains(key));
     bool hide = false;
-    for (const QString& a : it->data(0, AncestorsRole).toStringList()) hide |= collapsed_.contains(a);
+    if (!filter_.isEmpty()) hide = key.isEmpty() ? !matches(it) : !openHeaders.contains(key);
+    else
+      for (const QString& a : it->data(0, AncestorsRole).toStringList()) hide |= collapsed_.contains(a);
     it->setHidden(hide);
   }
   refreshing_ = was;
+}
+
+void FeatureTree::setFilter(const QString& text) {
+  filter_ = text.trimmed();
+  applyCollapse();
+}
+
+int FeatureTree::visibleFeatureCount() const {
+  int n = 0;
+  for (int i = 0; i < topLevelItemCount(); ++i)
+    n += !topLevelItem(i)->isHidden() && topLevelItem(i)->data(0, KindRole).toString() == "feature";
+  return n;
 }
 
 void FeatureTree::toggleCollapsed(const QString& key) {
@@ -608,6 +699,38 @@ void FeatureTree::selectIds(const QStringList& ids) {
   refreshing_ = false;
 }
 
+void FeatureTree::clickPart(const QString& id, Qt::KeyboardModifiers mods) {
+  QStringList order;  // part rows top to bottom
+  for (int i = 0; i < topLevelItemCount(); ++i)
+    if (topLevelItem(i)->data(0, KindRole).toString() == "part") order << topLevelItem(i)->data(0, IdRole).toString();
+  if ((mods & Qt::ShiftModifier) && order.contains(partAnchor_) && order.contains(id)) {
+    const int a = order.indexOf(partAnchor_), b = order.indexOf(id);
+    selectedParts_ = order.mid(std::min(a, b), std::abs(a - b) + 1);
+  } else if (mods & Qt::ControlModifier) {
+    if (selectedParts_.contains(id)) selectedParts_.removeAll(id);
+    else selectedParts_ << id;
+    partAnchor_ = id;
+  } else {
+    selectedParts_ = {id};
+    partAnchor_ = id;
+  }
+  if (selectedParts_.size() == 1 && !(mods & (Qt::ShiftModifier | Qt::ControlModifier))) emit partAction(id, "select");
+  else emit partsSelected(selectedParts_);
+  refreshing_ = true;  // the part rows show selected along with their features
+  for (int i = 0; i < topLevelItemCount(); ++i) {
+    auto* it = topLevelItem(i);
+    if (it->data(0, KindRole).toString() == "part") it->setSelected(selectedParts_.contains(it->data(0, IdRole).toString()));
+  }
+  refreshing_ = false;
+}
+
+QStringList FeatureTree::selectedParts() const {
+  QStringList out;
+  for (auto* it : selectedItems())
+    if (it->data(0, KindRole).toString() == "part") out << it->data(0, IdRole).toString();
+  return out;
+}
+
 QStringList FeatureTree::selectedIds() const {
   QStringList out;
   for (auto* it : selectedItems()) {
@@ -617,10 +740,81 @@ QStringList FeatureTree::selectedIds() const {
   return out;
 }
 
+void FeatureTree::mousePressEvent(QMouseEvent* e) {
+  QTreeWidgetItem* it = itemAt(e->position().toPoint());
+  if (e->button() == Qt::LeftButton && it && it->data(0, KindRole).toString() == "rollback") {
+    barDrag_ = true;
+    viewport()->setCursor(Qt::SizeVerCursor);
+    e->accept();
+    return;
+  }
+  QTreeWidget::mousePressEvent(e);
+}
+
+void FeatureTree::mouseMoveEvent(QMouseEvent* e) {
+  if (barDrag_) {
+    if (QTreeWidgetItem* it = itemAt(e->position().toPoint())) setCurrentItem(it, 0, QItemSelectionModel::NoUpdate);
+    e->accept();
+    return;
+  }
+  QTreeWidget::mouseMoveEvent(e);
+}
+
+void FeatureTree::mouseReleaseEvent(QMouseEvent* e) {
+  if (barDrag_) {
+    barDrag_ = false;
+    viewport()->unsetCursor();
+    dropRollbackBarAt(e->position().toPoint().y());
+    e->accept();
+    return;
+  }
+  QTreeWidget::mouseReleaseEvent(e);
+}
+
+int FeatureTree::rowCenterY(const QString& featureId) const {
+  for (int i = 0; i < topLevelItemCount(); ++i) {
+    QTreeWidgetItem* it = topLevelItem(i);
+    if (it->data(0, KindRole).toString() == "feature" && it->data(0, Qt::UserRole).toString() == featureId)
+      return visualItemRect(it).center().y();
+  }
+  return -1;
+}
+
+void FeatureTree::dropRollbackBarAt(int y) {
+  // The bar goes below the last feature row at or above y; below every feature = roll to end.
+  QString after;
+  bool belowAll = true;
+  for (int i = 0; i < topLevelItemCount(); ++i) {
+    QTreeWidgetItem* it = topLevelItem(i);
+    if (it->isHidden() || it->data(0, KindRole).toString() != "feature") continue;
+    const QRect r = visualItemRect(it);
+    if (r.center().y() <= y) after = it->data(0, Qt::UserRole).toString();
+    else belowAll = false;
+  }
+  if (belowAll || after.isEmpty()) {
+    if (lastDoc_.value("rollback", json()).is_string()) emit editOps({{{"op", "rollback"}, {"id", nullptr}}}, "Roll to end");
+    return;
+  }
+  if (lastDoc_.value("rollback", "") != after.toStdString()) emit editOps({{{"op", "rollback"}, {"id", after.toStdString()}}}, "Rollback");
+}
+
 void FeatureTree::dropEvent(QDropEvent* e) {
   QStringList before;
   for (int i = 0; i < topLevelItemCount(); ++i) before << topLevelItem(i)->data(0, Qt::UserRole).toString();
   QString moved = currentItem() ? currentItem()->data(0, Qt::UserRole).toString() : QString();
+  // Dropped onto a folder row: the feature goes into that folder (SolidWorks), order unchanged.
+  if (QTreeWidgetItem* target = itemAt(e->position().toPoint());
+      target && target->data(0, KindRole).toString() == "folder" && !moved.isEmpty() && currentItem() &&
+      currentItem()->data(0, KindRole).toString() == "feature") {
+    e->setDropAction(Qt::IgnoreAction);
+    e->accept();
+    std::vector<json> ops;
+    for (QTreeWidgetItem* s : selectedItems())
+      if (s->data(0, KindRole).toString() == "feature")
+        ops.push_back({{"op", "set"}, {"id", s->data(0, Qt::UserRole).toString().toStdString()}, {"path", "folder"}, {"value", target->data(0, FolderRole).toString().toStdString()}});
+    if (!ops.empty()) emit editOps(OpList(ops), "Move to folder " + target->data(0, FolderRole).toString());
+    return;
+  }
   QTreeWidget::dropEvent(e);
   if (moved.isEmpty()) return;
   QString after;
@@ -667,10 +861,14 @@ void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
     const bool hidden = hiddenParts_.contains(id), clear = transparentParts_.contains(id);
     m.addAction(hidden ? "Show" : "Hide", [this, id, hidden]() { emit partAction(id, hidden ? "show" : "hide"); });
     m.addAction(clear ? "Make opaque" : "Make transparent", [this, id, clear]() { emit partAction(id, clear ? "opaque" : "transparent"); });
+    m.addAction("Isolate", [this, id]() { emit partAction(id, "isolate"); });
+    m.addAction("Edit Part (in context)", [this, id]() { emit partAction(id, "editpart"); });
     if (!hiddenParts_.isEmpty() || !transparentParts_.isEmpty()) m.addAction("Show all parts", [this]() { emit partAction({}, "showall"); });
     m.addSeparator();
     if (partHasBoard(id)) m.addAction("Refresh from KiCad", [this, id]() { emit partAction(id, "kicad"); });
     m.addAction("Move or turn…", [this, id]() { emit partAction(id, "move"); });
+    m.addAction("Export this part as STEP…", [this, id]() { emit partAction(id, "export"); });
+    m.addAction("Release parts (bump changed revisions)", [this]() { emit partAction({}, "release"); });
     m.addAction("Rename", [this, it]() { editItem(it, 0); });
     m.addAction("New part", [this]() { emit partAction({}, "new"); });
     m.addSeparator();
@@ -753,6 +951,10 @@ void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
       emit editOps(OpList(ops), "Move to folder");
     });
     m.addAction("Move to part…", [this, id]() { emit partAction(id, "assign"); });
+    for (const auto& f : lastDoc_["features"])
+      if (QString::fromStdString(f.value("id", "")) == id && f.value("type", "") == "import" &&
+          QString::fromStdString(f.value("file", "")).endsWith(".cad.json", Qt::CaseInsensitive))
+        m.addAction("Open referenced model (edit it there)", [this, id]() { emit partAction(id, "open-source"); });
   }
   m.addAction("New part", [this]() { emit partAction({}, "new"); });
   m.addAction("New sketch sheet", [this]() { emit newSheet(); });
@@ -897,41 +1099,79 @@ ParamsPanel::ParamsPanel(QWidget* parent) : QWidget(parent) {
   });
   connect(table_, &QTableWidget::cellChanged, this, [this](int row, int col) {
     if (refreshing_ || col != 1) return;
-    std::string name = table_->item(row, 0)->text().toStdString();
-    emit editOps({{{"op", "param"}, {"name", name}, {"value", parseTyped(table_->item(row, 1)->text())}}}, "Edit parameter " + QString::fromStdString(name));
+    const QString label = table_->item(row, 0)->text();
+    emit editOps({paramOp(label, parseTyped(table_->item(row, 1)->text()))}, "Edit parameter " + label);
   });
   table_->setContextMenuPolicy(Qt::CustomContextMenu);
   connect(table_, &QWidget::customContextMenuRequested, this, [this](const QPoint& p) {
     int row = table_->rowAt(p.y());
     if (row < 0) return;
-    std::string name = table_->item(row, 0)->text().toStdString();
+    const QString label = table_->item(row, 0)->text();
     QMenu m(this);
-    m.addAction("Delete parameter", [this, name]() { emit editOps({{{"op", "param"}, {"name", name}, {"value", nullptr}}}, "Delete parameter"); });
+    m.addAction("Delete parameter", [this, label]() { emit editOps({paramOp(label, nullptr)}, "Delete parameter"); });
     m.exec(table_->viewport()->mapToGlobal(p));
   });
+}
+
+// A row is "name" (shared) or "part.name" (a part's own parameter).
+json ParamsPanel::paramOp(const QString& label, const json& value) {
+  const int dot = label.indexOf('.');
+  json op = {{"op", "param"}, {"name", (dot < 0 ? label : label.mid(dot + 1)).toStdString()}, {"value", value}};
+  if (dot >= 0) op["part"] = label.left(dot).toStdString();
+  return op;
 }
 
 void ParamsPanel::refresh(const json& doc, BuildPtr build) {
   refreshing_ = true;
   table_->setRowCount(0);
+  auto addRow = [&](const QString& label, const json& value, const std::map<std::string, double>* values, const std::string& name,
+                    const QString& tip) {
+    int r = table_->rowCount();
+    table_->insertRow(r);
+    auto* item = new QTableWidgetItem(label);
+    item->setFlags(item->flags() & ~Qt::ItemIsEditable);
+    item->setToolTip(tip);
+    table_->setItem(r, 0, item);
+    table_->setItem(r, 1, new QTableWidgetItem(showValue(value)));
+    QString val;
+    if (values) {
+      auto p = values->find(name);
+      if (p != values->end()) val = QString::number(p->second, 'g', 8);
+    }
+    auto* v = new QTableWidgetItem(val);
+    v->setFlags(v->flags() & ~Qt::ItemIsEditable);
+    v->setForeground(QColor("#9a9993"));
+    table_->setItem(r, 2, v);
+  };
+  // Shared parameters, with the parts each one affects.
+  std::map<std::string, std::set<std::string>> users;
+  try {
+    users = cad::parameterUsers(cad::parseDocument(doc.dump()));
+  } catch (const std::exception&) {
+  }
   if (doc.contains("parameters")) {
     for (auto it = doc["parameters"].begin(); it != doc["parameters"].end(); ++it) {
-      int r = table_->rowCount();
-      table_->insertRow(r);
-      auto* name = new QTableWidgetItem(QString::fromStdString(it.key()));
-      name->setFlags(name->flags() & ~Qt::ItemIsEditable);
-      table_->setItem(r, 0, name);
-      table_->setItem(r, 1, new QTableWidgetItem(showValue(it.value())));
-      QString val;
-      if (build) {
-        auto p = build->params.find(it.key());
-        if (p != build->params.end()) val = QString::number(p->second, 'g', 8);
+      QString tip;
+      if (users.count(it.key())) {
+        QStringList parts;
+        for (const auto& p : users[it.key()]) parts << QString::fromStdString(p);
+        tip = parts.isEmpty() ? "Shared; no part uses it" : "Shared; changing it affects: " + parts.join(", ");
       }
-      auto* v = new QTableWidgetItem(val);
-      v->setFlags(v->flags() & ~Qt::ItemIsEditable);
-      v->setForeground(QColor("#9a9993"));
-      table_->setItem(r, 2, v);
+      addRow(QString::fromStdString(it.key()), it.value(), build ? &build->params : nullptr, it.key(), tip);
     }
+  }
+  // Each part's own parameters, as part.name.
+  for (const auto& part : doc.value("parts", json::array())) {
+    if (!part.contains("parameters") || !part["parameters"].is_object()) continue;
+    const std::string pid = part.value("id", "");
+    const std::map<std::string, double>* values = nullptr;
+    if (build) {
+      auto it = build->partParams.find(pid);
+      if (it != build->partParams.end()) values = &it->second;
+    }
+    for (auto it = part["parameters"].begin(); it != part["parameters"].end(); ++it)
+      addRow(QString::fromStdString(pid + "." + it.key()), it.value(), values, it.key(),
+             "Only part " + QString::fromStdString(part.value("name", pid)) + " sees it");
   }
   refreshing_ = false;
 }
