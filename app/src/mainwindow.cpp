@@ -163,6 +163,15 @@ void MainWindow::buildUi() {
   propertyStack_ = new QStackedWidget(this);
   propertyStack_->addWidget(props_);
   propertyStack_->addWidget(editPanel_);
+  prompt_ = new SelectionPrompt(this);
+  propertyStack_->addWidget(prompt_);
+  connect(prompt_, &SelectionPrompt::cancelled, this, &MainWindow::closePrompt);
+  connect(prompt_, &SelectionPrompt::accepted, this, [this](const QString& command, const QStringList& ids) {
+    closePrompt();
+    forcedSelection_ = ids;
+    runCommand(command);
+    forcedSelection_.clear();
+  });
   params_ = new ParamsPanel(this);
   chat_ = new ChatPanel(this, relay_, markup_);
   chat_->setObjectName("sidePanel");

@@ -220,7 +220,7 @@ void MainWindow::toggleTriad(const QString& part) {
   if (b)
     for (const auto& q : b->parts)
       if (q.id == part.toStdString() && q.shape) pr = &q;
-  if (!pr) { noteStatus("Move with Triad: select a part of an assembly first (click one of its faces)"); return; }
+  if (!pr) { promptInfo("Move with Triad", "Click a face of the part you want to move, then click Move with Triad again."); return; }
   const cad::Vec3 c = (pr->bounds[0] + pr->bounds[1]) * 0.5, span = pr->bounds[1] - pr->bounds[0];
   viewer_->setTriad(part, {c.x, c.y, c.z}, std::max(5.0, 0.4 * std::max({span.x, span.y, span.z})));
   noteStatus("Drag an arrow tip to move " + part + " along it; Ctrl + drag to turn it. Click Move with Triad again to finish");
@@ -372,7 +372,11 @@ void MainWindow::moveWithTriad(const QString& part, int axis, double amount, boo
 // another part.
 void MainWindow::runMotion(const QString& part, bool animate) {
   const BuildPtr b = model_->last();
-  if (!b || b->parts.size() < 2 || part.isEmpty()) { noteStatus("Motion Study: select a part of an assembly first (click one of its faces)"); return; }
+  if (!b || b->parts.size() < 2 || part.isEmpty()) {
+    promptInfo("Motion Study", b && b->parts.size() >= 2 ? "Click a round face of the part the motor should turn, then click Motion Study again."
+                                                          : "Motion Study needs an assembly: at least two parts.");
+    return;
+  }
   if (motionTimer_) { motionTimer_->stop(); motionTimer_->deleteLater(); motionTimer_ = nullptr; viewer_->clearPartMotion(); }
   lastMotion_ = json();
   const std::string id = part.toStdString();
@@ -544,7 +548,11 @@ void MainWindow::addMate(const QString& typeIn) {
   QList<Pick> faces;
   for (const Pick& p : viewer_->picks())
     if (p.kind == "face" && p.index >= 0) faces << p;
-  if (faces.size() != 2) { noteStatus("Mate: Ctrl-click a face on the part to move, then a face on the part to mate it to"); return; }
+  if (faces.size() != 2) {
+    promptInfo("Mate", "Click a face on the part to move, then Ctrl-click a face on the part to mate it to, then click Mate again. "
+                       "Flat faces: coincident (or distance / angle); round faces: concentric.");
+    return;
+  }
   const BuildPtr b = model_->last();
   if (!b) return;
   auto partOfFace = [&](int face) -> std::string {

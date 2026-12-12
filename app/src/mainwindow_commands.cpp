@@ -21,6 +21,7 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSettings>
+#include <QSplitter>
 #include <QTableWidget>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -303,6 +304,7 @@ void MainWindow::insertFeature(const QString& command) {
     {"ref-csys", {"coordinate_system", "", "Coordinate System"}}, {"ref-point", {"point", "", "Point"}}};
   const Kind kind = kinds.value(command);
   if (!kind.type) return;
+  if (propertyStack_->currentWidget() == prompt_) closePrompt();  // another command replaces the prompt
   // In a sketch, Extrude / Revolve use that sketch (and close it), as in SolidWorks.
   QString sketchId = !editId_.isEmpty() && editMode_ == "sketch" ? editId_ : QString();
   if (!editId_.isEmpty()) acceptEdit();
@@ -319,7 +321,8 @@ void MainWindow::insertFeature(const QString& command) {
   if (!pickKind.isEmpty())
     for (const Pick& p : viewer_->picks())
       if (p.kind == pickKind && p.index >= 0) picks << p.index;
-  const QStringList selected = tree_->selectedIds();
+  const QStringList selected = forcedSelection_.isEmpty() ? tree_->selectedIds() : forcedSelection_;
+  if (!forcedSelection_.isEmpty()) tree_->selectIds(forcedSelection_);
   QStringList solidSources;  // features a pattern or mirror repeats
   QStringList selectedSketches;  // sweep (profile, path) and loft (profiles in order)
   if (!sketchId.isEmpty()) selectedSketches << sketchId;
@@ -335,7 +338,11 @@ void MainWindow::insertFeature(const QString& command) {
   std::string part;
   if (type == "extrude" || type == "revolve") {
     if (sketchId.isEmpty()) {
-      noteStatus(QString("Select a sketch first, then click %1").arg(QString(kind.name).replace('-', ' ')));
+      const bool cut = std::string(kind.op) == "cut";
+      promptSelection(command, QString(kind.name).replace('-', ' '),
+                      QString("Pick the sketch to %1. You can also select it in the tree or on the model before clicking the command.")
+                          .arg(type == "extrude" ? (cut ? "cut with" : "extrude") : (cut ? "revolve as a cut" : "revolve")),
+                      {{"Sketch", sketchChoices()}});
       return;
     }
     f["sketch"] = sketchId.toStdString();
@@ -356,8 +363,17 @@ void MainWindow::insertFeature(const QString& command) {
     if (std::string(kind.op) == "cut") f["op"] = "cut";
   } else if (type == "sweep" || type == "loft") {
     if (selectedSketches.size() < 2) {
-      noteStatus(type == "sweep" ? "Select the profile sketch, then Shift-select the path sketch, then click Sweep"
-                                 : "Select two or more profile sketches in order, then click Loft");
+      if (type == "sweep") {
+        const auto sketches = sketchChoices();
+        promptSelection(command, "Sweep",
+                        "Pick the profile (the closed shape that is swept) and the path (the open line or curve it follows). "
+                        "They must be two different sketches.",
+                        {{"Profile (closed shape)", sketches, false, 0}, {"Path (line or curve)", sketches}}, 2);
+      } else {
+        promptSelection(command, "Loft",
+                        "Check two or more profile sketches. The loft goes through them in the order you check them.",
+                        {{"Profiles", sketchChoices(), true}}, 2);
+      }
       return;
     }
     part = featureOf(selectedSketches[0]).value("part", std::string());
@@ -377,7 +393,10 @@ void MainWindow::insertFeature(const QString& command) {
     QList<int> faces;
     for (const Pick& p : viewer_->picks())
       if (p.kind == "face" && p.index >= 0) faces << p.index;
-    if (faces.size() != 2) { noteStatus("Mid Plane: Ctrl-click two parallel faces first"); return; }
+    if (faces.size() != 2) {
+      promptInfo("Mid Plane", "Ctrl-click two parallel faces on the model, then click Mid Plane again. The plane goes halfway between them.");
+      return;
+    }
     f["midplane"] = json::array({{{"ids", {faces[0]}}}, {{"ids", {faces[1]}}}});
   } else if (type == "plane") {
     // Offset from the plane selected in the tree (a reference plane or a sketch's plane).
@@ -410,7 +429,7 @@ void MainWindow::insertFeature(const QString& command) {
     for (const auto& g : model_->doc().value("features", json::array()))
       sheet = sheet || (g.value("type", "") == "base_flange" && (f.value("part", "").empty() || g.value("part", "") == f.value("part", "")));
     if (!sheet) {
-      noteStatus("Flat Pattern unfolds sheet metal: make the part with Base Flange (and Edge Flange) first");
+      promptInfo("Flat Pattern", "Flat Pattern unfolds sheet metal. Make the part with Base Flange (and Edge Flange) first, then click Flat Pattern.");
       return;
     }
   } else if (type == "trim") {
@@ -421,7 +440,9 @@ void MainWindow::insertFeature(const QString& command) {
     for (const QString& id : selected)
       if (featureOf(id).value("type", "") == "sketch") ids.push_back(id.toStdString());
     if (ids.size() < 2) {
-      noteStatus("Select the sketches to knit (their regions are the surface patches) in the tree first");
+      promptSelection(command, "Knit Surface",
+                      "Check the sketches to knit. Each sketch's closed regions become surface patches; together they must close a solid.",
+                      {{"Sketches", sketchChoices(), true}}, 2);
       return;
     }
     f["sketches"] = ids;
@@ -438,7 +459,11 @@ void MainWindow::insertFeature(const QString& command) {
       if (g.value("type", "") == "base_flange" && g.contains("thickness")) f["thickness"] = g["thickness"];
   } else if (type == "base_flange" || type == "structural_member" || type == "rib" || type == "wrap") {
     if (sketchId.isEmpty()) {
-      noteStatus(QString("Select a sketch first, then click %1").arg(kind.name));
+      const QString need = type == "base_flange" ? "Pick the sketch with the sheet's outline (a closed shape)."
+                         : type == "structural_member" ? "Pick the layout sketch: its lines become square tubes."
+                         : type == "rib" ? "Pick the rib sketch: an open line from wall to wall, on a plane through the part."
+                                         : "Pick the sketch to wrap onto a cylinder. After that, choose the cylinder face.";
+      promptSelection(command, kind.name, need, {{"Sketch", sketchChoices()}});
       return;
     }
     f["sketch"] = sketchId.toStdString();
@@ -464,7 +489,11 @@ void MainWindow::insertFeature(const QString& command) {
     f["through"] = true;
   } else {
     if (solidSources.isEmpty()) {
-      noteStatus(QString("Select the features to %1 in the tree first").arg(type == "mirror" ? "mirror" : "repeat"));
+      const bool mirror = type == "mirror";
+      promptSelection(command, mirror ? "Mirror" : type == "linear_pattern" ? "Linear Pattern" : "Circular Pattern",
+                      QString("Check the features to %1. Holes, cuts and bosses all work; fillets and chamfers are added after the pattern.")
+                          .arg(mirror ? "mirror" : "repeat"),
+                      {{mirror ? "Features to mirror" : "Features to repeat", solidChoices(), true}});
       return;
     }
     json ids = json::array();
@@ -844,4 +873,47 @@ void MainWindow::showConfigurations() {
     edit(ops, "Delete configuration " + QString::fromStdString(name));
   });
   d->show();
+}
+
+// ── Selection prompt ──────────────────────────────────────────────────────────────
+
+void MainWindow::promptSelection(const QString& command, const QString& title, const QString& text,
+                                 const QList<SelectionPrompt::Slot>& fields, int minimum) {
+  if (!editId_.isEmpty()) return;  // a feature is being edited: its PropertyManager stays
+  if (propertyStack_->currentWidget() != prompt_) promptDetailsBefore_ = details_->isVisible();
+  prompt_->show(command, title, text, fields, minimum);
+  detailsAct_->setChecked(true);
+  details_->setCurrentWidget(propertyStack_);
+  details_->tabBar()->hide();
+  if (QWidget* treeBox = leftSplit_->widget(0)) treeBox->hide();
+  propertyStack_->setCurrentWidget(prompt_);
+  noteStatus(title + ": " + text);
+}
+
+void MainWindow::promptInfo(const QString& title, const QString& text) { promptSelection({}, title, text, {}); }
+
+void MainWindow::closePrompt() {
+  if (propertyStack_->currentWidget() != prompt_) return;
+  propertyStack_->setCurrentWidget(props_);
+  details_->tabBar()->show();
+  if (QWidget* treeBox = leftSplit_->widget(0)) treeBox->show();
+  detailsAct_->setChecked(promptDetailsBefore_);
+}
+
+QList<SelectionPrompt::Choice> MainWindow::sketchChoices() const {
+  QList<SelectionPrompt::Choice> out;
+  for (const auto& f : model_->doc().value("features", json::array()))
+    if (f.value("type", "") == "sketch")
+      out.push_back({QString::fromStdString(f.value("id", "")), QString::fromStdString(f.value("name", f.value("id", "")))});
+  return out;
+}
+
+QList<SelectionPrompt::Choice> MainWindow::solidChoices() const {
+  static const QSet<std::string> notSolid = {"sketch", "plane", "axis", "point", "coordinate_system"};
+  QList<SelectionPrompt::Choice> out;
+  for (const auto& f : model_->doc().value("features", json::array()))
+    if (!notSolid.contains(f.value("type", "")))
+      out.push_back({QString::fromStdString(f.value("id", "")),
+                     QString::fromStdString(f.value("name", f.value("id", ""))) + "  (" + QString::fromStdString(f.value("type", "")) + ")"});
+  return out;
 }

@@ -326,6 +326,8 @@ void apply(bool isDark) {
     QTabBar::tab { background: transparent; padding: 6px 12px; border: 0; color: {muted}; }
     QTabBar::tab:selected { color: {text}; border-bottom: 2px solid {accent}; }
     QCheckBox::indicator { width: 15px; height: 15px; }
+    QListWidget::indicator { width: 13px; height: 13px; border: 1px solid {muted}; border-radius: 3px; background: {panel}; }
+    QListWidget::indicator:checked { background: {accent}; border-color: {accent}; }
   )"));
 }
 

@@ -14,6 +14,7 @@
 #include "appmodel.h"
 #include "drawing.h"
 #include "markup.h"
+#include "selectionprompt.h"
 
 class Viewer;
 class CommandBar;
@@ -102,6 +103,14 @@ private:
   // "sk-line", "measure", ...
   void runCommand(const QString& id);
   void insertFeature(const QString& command);
+  // A command clicked without the selection it needs: the PropertyManager area says what to pick
+  // and lists what can be used; Continue runs the command with that selection.
+  void promptSelection(const QString& command, const QString& title, const QString& text,
+                       const QList<SelectionPrompt::Slot>& fields, int minimum = 1);
+  void promptInfo(const QString& title, const QString& text);  // only instructions and Cancel
+  void closePrompt();
+  QList<SelectionPrompt::Choice> sketchChoices() const;   // sketches, in tree order
+  QList<SelectionPrompt::Choice> solidChoices() const;    // features with geometry (not sketches or datums)
   // A new, empty sketch on a plane ("XY", "XZ", "YZ" or {"face": selector}), opened for drawing.
   void newSketch(const cad::json& plane);
   void sketchOnFace(int face);
@@ -270,6 +279,9 @@ private:
   PropertyPanel* props_;
   EditFeaturePanel* editPanel_ = nullptr;
   QStackedWidget* propertyStack_ = nullptr;
+  SelectionPrompt* prompt_ = nullptr;
+  bool promptDetailsBefore_ = false;
+  QStringList forcedSelection_;  // the prompt's choice, used once by insertFeature instead of the tree selection
   ParamsPanel* params_;
   ChatPanel* chat_;
   Relay* relay_;
