@@ -1155,7 +1155,13 @@ bool EditFeaturePanel::fieldValue(const QString& path, json& value) const {
     value = nullptr;
     return true;
   }
-  if (vectors_.contains(path)) return parseVector(text, value);
+  if (vectors_.contains(path)) {
+    if (text.startsWith('[')) {  // JSON typed or pasted in: keep it working
+      value = parseTyped(text);
+      return value.is_array();
+    }
+    return parseVector(text, value);
+  }
   if (pointLists_.contains(path) && !text.startsWith('[')) {
     value = json::array();
     for (const QString& point : text.split(';', Qt::SkipEmptyParts)) {
