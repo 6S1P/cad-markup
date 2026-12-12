@@ -1036,6 +1036,38 @@ int main(int argc, char** argv) {
       check(hidden.isEmpty() && transparent.isEmpty(), "part states restored: show and opaque restore both parts");
     }
   }
+  {  // Usability: a command without its selection asks for it; the PropertyManager shows only what applies
+    const QString bracket = examples.filePath("bracket.cad.json");
+    const QString asm_ = examples.filePath("box_and_lid.cad.json");
+    auto ids = [](const QJsonValue& v) {
+      QStringList out;
+      for (const QJsonValue& x : v.toArray()) out << x.toString();
+      return out;
+    };
+    const QJsonObject ask = commandRun("prompt-extrude", bracket, "extrude");
+    check(ask["prompt"].toString() == "extrude" && ask["editing"].toString().isEmpty(),
+          "Extrude with nothing selected asks for the sketch instead of doing nothing");
+    const QJsonObject go = commandRun("prompt-extrude-go", bracket, "extrude;prompt=base_sketch");
+    const QJsonObject goFeature = go["editedSketch"].toObject();
+    check(go["editing"].toString() == "extrude1" && goFeature["sketch"].toString() == "base_sketch" && go["prompt"].toString().isEmpty(),
+          "choosing a sketch in the prompt opens Extrude on it");
+    const QJsonObject sweep = commandRun("prompt-sweep", bracket, "sweep;prompt=base_sketch,wall_sketch");
+    check(sweep["editedSketch"].toObject()["sketch"].toString() == "base_sketch" && sweep["editedSketch"].toObject()["path"].toString() == "wall_sketch",
+          "Sweep prompt: profile and path keep their order");
+    const QJsonObject pattern = commandRun("prompt-pattern", bracket, "linear-pattern;prompt=base_holes");
+    check(ids(pattern["editedSketch"].toObject()["features"]) == QStringList({"base_holes"}),
+          "Linear Pattern prompt: the checked feature is repeated");
+    const QJsonObject mate = commandRun("prompt-mate", asm_, "mate");
+    check(mate["promptTitle"].toString() == "Mate", "Mate with nothing picked says what to click");
+    const QJsonObject shell = commandRun("pick-hint-shell", bracket, "shell");
+    check(shell["editMessageHint"].toBool() && shell["editMessage"].toString().startsWith("Click"),
+          "a new Shell says which faces to click, as a hint, not an error");
+    const QStringList blind = ids(go["panelLabels"]);
+    check(blind.contains("Depth") && !blind.contains("Vertex [x, y, z]") && !blind.contains("Surface") && !blind.contains("Offset distance"),
+          "Extrude (Blind) shows Depth, not the Up To fields");
+    const QJsonObject csys = commandRun("csys-fields", bracket, "ref-csys");
+    check(ids(csys["panelLabels"]).contains("Origin (x, y, z in mm)"), "Coordinate System fields are labeled, not raw JSON");
+  }
   if (failures) {
     tmp.setAutoRemove(false);
     std::printf("kept the images in %s\n", qPrintable(QDir::toNativeSeparators(tmp.path())));
