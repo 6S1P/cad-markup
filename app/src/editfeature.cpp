@@ -4,6 +4,7 @@
 #include <QComboBox>
 #include <QHBoxLayout>
 #include <QLineEdit>
+#include <QRegularExpression>
 #include <QScrollArea>
 #include <QSettings>
 #include <QShortcut>
@@ -42,6 +43,32 @@ void setAt(json& root, const QString& path, const json& value) {
   if (node->is_array()) (*node)[size_t(parts.last().toInt())] = value;
   else (*node)[parts.last().toStdString()] = value;
 }
+
+bool numberList(const json& v, size_t minSize, size_t maxSize) {
+  return v.is_array() && v.size() >= minSize && v.size() <= maxSize &&
+         std::all_of(v.begin(), v.end(), [](const json& x) { return x.is_number(); });
+}
+
+QString vectorText(const json& v) {
+  QStringList parts;
+  for (const json& x : v) parts << QString::number(x.get<double>(), 'g', 10);
+  return parts.join(", ");
+}
+
+// "1, 2, 3" or "1 2 3" -> [1, 2, 3]; false when a part is not a number.
+bool parseVector(const QString& text, json& out) {
+  out = json::array();
+  for (const QString& part : text.split(QRegularExpression("[,\\s]+"), Qt::SkipEmptyParts)) {
+    bool ok = false;
+    const double d = part.toDouble(&ok);
+    if (!ok || !std::isfinite(d)) return false;
+    out.push_back(d);
+  }
+  return !out.empty();
+}
+
+const char* kErrorStyle = "background: rgba(217,83,79,.12); border: 1px solid rgba(217,83,79,.45); border-radius: 6px; padding: 6px;";
+const char* kHintStyle = "background: rgba(66,133,244,.10); border: 1px solid rgba(66,133,244,.40); border-radius: 6px; padding: 6px;";
 
 QString pretty(const QString& text) {
   QString out = text;
@@ -102,7 +129,7 @@ EditFeaturePanel::EditFeaturePanel(QWidget* parent) : QWidget(parent) {
   error_ = new QLabel(this);
   error_->setWordWrap(true);
   error_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-  error_->setStyleSheet("background: rgba(217,83,79,.12); border: 1px solid rgba(217,83,79,.45); border-radius: 6px; padding: 6px;");
+  error_->setStyleSheet(kErrorStyle);
   error_->hide();
   fix_ = new QPushButton(this);
   fix_->hide();
@@ -218,6 +245,9 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
   originals_.clear();
   numeric_.clear();
   consumed_.clear();
+  vectors_.clear();
+  pointLists_.clear();
+  hiddenFields_.clear();
   selectionRule_ = nullptr;
   selection_ = nullptr;
   pickDisplay_ = nullptr;
@@ -321,9 +351,7 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
       const bool both = mode == "mid" || mode == "through-both";
       const bool upTo = mode.startsWith("up_to") || mode == "offset_from_surface";
       reverse->setEnabled(!both && (!upTo || mode == "up_to_next"));
-      auto show = [this](const char* key, bool on) {
-        if (containers_.contains(key)) rows_->setRowVisible(containers_[key], on);
-      };
+      auto show = [this](const char* key, bool on) { setFieldVisible(key, on); };
       show("depth", mode == "blind" || mode == "mid");
       show("vertex", mode == "up_to_vertex");
       show("face", mode == "up_to_surface" || mode == "offset_from_surface");
@@ -470,6 +498,7 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
     addText("k_factor", "K-factor (0.44 = typical; 0.5 = neutral axis in the middle)", true);
   } else if (type_ == "knit") {
     consumed_ << "tolerance" << "op" << "sketches";
+    addIdListField("sketches", "Sketches to knit (their regions are the patches)", true);
     addText("tolerance", "Knit tolerance (gaps up to this close)", true);
     op();
   } else if (type_ == "trim") {
@@ -512,7 +541,8 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
     addText("end_scale", "End size (× the profile)", true);
     op();
   } else if (type_ == "loft") {
-    consumed_ << "op";
+    consumed_ << "op" << "sketches";
+    addIdListField("sketches", "Profiles (lofted in this order)", true);
     op();
   } else if (type_ == "shell") {
     consumed_ << "thickness" << "faces";
@@ -525,7 +555,8 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
   } else if (type_ == "hole") {
     consumed_ << "plane" << "points" << "size" << "kind" << "d" << "depth" << "through" << "cbore_d" << "cbore_depth";
     addPlaneField("plane", "Plane / face");
-    addText("points", "Points [[x, y], …]");
+    pointLists_ << "points";
+    addText("points", "Hole centers (x, y in mm; ; between holes)");
     if (feature_.contains("size")) {
       auto* size = addCombo("size", "Thread size", {"M2", "M2.5", "M3", "M4", "M5", "M6", "M8", "M10", "M12"},
                             QString::fromStdString(feature_.value("size", "M3")));
@@ -547,7 +578,7 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
       edits_["depth"]->setText("10");
       originals_["depth"] = "10";
     }
-    auto depthVisible = [this, end]() { if (containers_.contains("depth")) containers_["depth"]->setVisible(end->currentData().toString() != "true"); };
+    auto depthVisible = [this, end]() { setFieldVisible("depth", end->currentData().toString() != "true"); };
     connect(end, &QComboBox::activated, this, depthVisible);
     depthVisible();
     // Hole type (Hole Wizard): simple, or counterbore with its own diameter and depth.
@@ -576,19 +607,19 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
     });
   } else if (type_ == "linear_pattern") {
     consumed_ << "features" << "direction" << "count" << "spacing" << "extent" << "direction2" << "count2" << "spacing2" << "extent2";
-    addText("features", "Features [id, …]");
-    addText("direction", "Direction");
+    addIdListField("features", "Features to repeat", false);
+    addAxisField("direction", "Direction");
     addText("count", "Count (including original)", true);
     addText("spacing", "Spacing", true);
     if (feature_.contains("extent")) addText("extent", "Extent", true);
-    if (feature_.contains("direction2")) addText("direction2", "Second direction");
+    if (feature_.contains("direction2")) addAxisField("direction2", "Second direction");
     if (feature_.contains("count2")) addText("count2", "Second count", true);
     if (feature_.contains("spacing2")) addText("spacing2", "Second spacing", true);
     if (feature_.contains("extent2")) addText("extent2", "Second extent", true);
   } else if (type_ == "circular_pattern") {
     consumed_ << "features" << "axis" << "count" << "angle";
-    addText("features", "Features [id, …]");
-    addText("axis", "Axis");
+    addIdListField("features", "Features to repeat", false);
+    addAxisField("axis", "Axis");
     addText("count", "Count (including original)", true);
     addText("angle", "Angle (degrees)", true);
     if (!feature_.contains("angle")) {
@@ -597,12 +628,19 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
     }
   } else if (type_ == "mirror") {
     consumed_ << "features" << "plane";
-    addText("features", "Features [id, …]");
+    addIdListField("features", "Features to mirror", false);
     addPlaneField("plane", "Mirror plane");
   } else if (type_ == "plane") {
     consumed_ << "plane" << "offset" << "angle" << "axis" << "points";
     if (feature_.contains("points")) addText("points", "Through points [[x, y, z] ×3]");
-    else {
+    else if (feature_.contains("midplane")) {
+      consumed_ << "midplane";
+      auto* note = new QLabel("Halfway between the two parallel faces you picked. To use other faces, Cancel, "
+                              "Ctrl-click the two faces and click Mid Plane again.", form_);
+      note->setWordWrap(true);
+      note->setObjectName("panelHint");
+      rows_->addRow(note);
+    } else {
       addPlaneField("plane", "Reference");
       addText("offset", "Offset distance", true);
       addText("angle", "Angle (degrees)", true);
@@ -611,7 +649,24 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
   } else if (type_ == "axis") {
     consumed_ << "axis" << "points";
     if (feature_.contains("points")) addText("points", "Through points [[x, y, z] ×2]");
-    else addText("axis", "Axis (x / y / z, an axis id, or JSON)");
+    else addAxisField("axis", "Axis");
+  } else if (type_ == "coordinate_system") {
+    consumed_ << "origin" << "x" << "z";
+    addText("origin", "Origin (x, y, z in mm)");
+    addText("x", "X direction (x, y, z)");
+    addText("z", "Z direction (x, y, z)");
+  } else if (type_ == "point") {
+    consumed_ << "at" << "face";
+    if (feature_.contains("face")) {
+      auto* note = new QLabel("At the center of the face you picked.", form_);
+      note->setObjectName("panelHint");
+      rows_->addRow(note);
+    } else {
+      addText("at", "Position (x, y, z in mm)");
+    }
+    auto* face = new QPushButton("Use the center of the face selected in the view", form_);
+    rows_->addRow("", face);
+    connect(face, &QPushButton::clicked, this, [this]() { emit faceSelectorRequested("face"); });
   } else if (type_ == "sketch") {
     consumed_ << "plane" << "entities" << "relations";
     addPlaneField("plane", "Plane");
@@ -655,12 +710,39 @@ void EditFeaturePanel::setStatus(const cad::FeatureStatus* status) {
   fix_->hide();
   repair_->hide();
   fixOp_ = json();
+  messageHint_ = false;
   if (!status || (status->message.empty() && status->warning.empty())) return;
-  // A new fillet / chamfer / shell has nothing picked yet: the Edges / Faces box already says to
-  // click the model, so that is not shown as an error.
-  if (status->message.find("needs \"edges\" or \"faces\"") != std::string::npos) return;
+  // Nothing picked yet (a new fillet, shell, draft, thicken, edge flange): say what to click, as a
+  // hint, not as a red error with "Ask AI to fix".
+  if (awaitingPicks()) {
+    const QString what = type_ == "shell" ? "the faces to remove (open faces)"
+                       : type_ == "draft" ? "the side faces to draft"
+                       : type_ == "thicken" ? "the faces to thicken"
+                       : type_ == "edge_flange" ? "one straight edge of the sheet"
+                       : pickKind() == "face" ? "the faces" : "the edges";
+    error_->setText("Click " + what + " on the model. They are listed below as you pick them.");
+    error_->setStyleSheet(kHintStyle);
+    error_->show();
+    messageHint_ = true;
+    return;
+  }
+  error_->setStyleSheet(kErrorStyle);
   QString text = QString::fromStdString(status->message.empty() ? "⚠ " + status->warning : status->message);
-  if (!status->suggestion.empty()) text += "\n→ " + QString::fromStdString(status->suggestion);
+  QString suggestion = QString::fromStdString(status->suggestion);
+  error_->setToolTip({});
+  // Engine messages a user can't act on, said in terms of what they see in this panel.
+  if (type_ == "hole" && text.contains("removes nothing")) {
+    error_->setToolTip(text);
+    text = "⚠ This hole doesn't reach the part yet. Pick the Plane / face it goes into, then type the hole centers (x, y in mm on that plane).";
+    suggestion.clear();
+  } else if (text.contains("StdFail_NotDone") || text.contains("command not done")) {
+    error_->setToolTip(text);  // the kernel's words, for whoever debugs it
+    text = "The geometry kernel couldn't build this shape with these values.";
+    if (suggestion.isEmpty())
+      suggestion = type_ == "revolve" ? "Check that the sketch is closed and lies on one side of the axis."
+                                      : "Check that the sketch is closed and the sizes are reasonable, or Ask AI to fix.";
+  }
+  if (!suggestion.isEmpty()) text += "\n→ " + suggestion;
   error_->setText(text);
   error_->show();
   if (status->status == "error") repair_->show();
@@ -716,8 +798,15 @@ void EditFeaturePanel::setSelection(const QString& rule, const QStringList& rows
 
 QLineEdit* EditFeaturePanel::addText(const QString& path, const QString& label, bool numeric) {
   if (numeric) numeric_.insert(path);
-  auto* edit = new QLineEdit(editableValue(valueAt(feature_, path), build_, numeric, expressionMode()), form_);
+  const json current = valueAt(feature_, path);
+  if (!expressionMode() && numberList(current, 2, 3)) vectors_.insert(path);
+  auto* edit = new QLineEdit(displayValue(path), form_);
   edit->setObjectName("edit:" + path);
+  edit->setCursorPosition(0);  // a long name shows its start, not its end
+  if (current.is_null()) {
+    edit->setPlaceholderText("optional");
+    edit->setToolTip("Optional: leave empty when not used");
+  }
   edit->setMinimumWidth(80);
   auto* evaluated = new QLabel(form_);
   evaluated->setObjectName("panelHint");
@@ -883,9 +972,136 @@ void EditFeaturePanel::applyGroups() {
   for (int i = 0; i < groups_.size(); ++i) {
     if (starts[i] < 0) continue;
     const int end = i + 1 < starts.size() && starts[i + 1] >= 0 ? starts[i + 1] : rows_->rowCount();
-    for (int r = starts[i] + 1; r < end; ++r) rows_->setRowVisible(r, groups_[i]->isChecked());
+    for (int r = starts[i] + 1; r < end; ++r) {
+      QLayoutItem* field = rows_->itemAt(r, QFormLayout::FieldRole);
+      const bool hidden = field && field->widget() && hiddenFields_.contains(field->widget());
+      rows_->setRowVisible(r, groups_[i]->isChecked() && !hidden);
+    }
   }
 }
+
+void EditFeaturePanel::setFieldVisible(const QString& path, bool on) {
+  QWidget* w = containers_.value(path);
+  if (!w) return;
+  if (on) hiddenFields_.remove(w);
+  else hiddenFields_.insert(w);
+  rows_->setRowVisible(w, on);
+  applyGroups();  // a folded group keeps the row hidden
+}
+
+void EditFeaturePanel::addIdListField(const QString& path, const QString& label, bool sketches) {
+  if (expressionMode()) {
+    addText(path, label + " (JSON list of ids)");
+    return;
+  }
+  static const QSet<std::string> notSolid = {"sketch", "plane", "axis", "point", "coordinate_system"};
+  auto* list = new QListWidget(form_);
+  list->setObjectName("edit:" + path);
+  list->setToolTip(sketches ? "Check the sketches to use" : "Check the features to use");
+  const json current = valueAt(feature_, path);
+  QStringList chosen;
+  if (current.is_array())
+    for (const json& v : current)
+      if (v.is_string()) chosen << QString::fromStdString(v.get<std::string>());
+  int shown = 0;
+  for (const auto& f : doc_.value("features", json::array())) {
+    const std::string id = f.value("id", "");
+    if (id == id_.toStdString()) break;
+    const std::string type = f.value("type", "");
+    if (sketches ? type != "sketch" : notSolid.contains(type)) continue;
+    const QString qid = QString::fromStdString(id);
+    auto* item = new QListWidgetItem(QString::fromStdString(f.value("name", id)), list);
+    item->setData(Qt::UserRole, qid);
+    item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsUserCheckable);
+    item->setCheckState(chosen.contains(qid) ? Qt::Checked : Qt::Unchecked);
+    item->setToolTip(QString::fromStdString(type) + " · " + qid);
+    ++shown;
+  }
+  if (!shown) new QListWidgetItem(sketches ? "No sketches before this feature" : "No features before this one", list);
+  list->setFixedHeight(std::min(160, 8 + 22 * std::max(1, shown)));
+  list->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+  auto* title = new QLabel(label, form_);
+  title->setWordWrap(true);
+  rows_->addRow(title);
+  rows_->addRow(list);
+  containers_[path] = list;
+  connect(list, &QListWidget::itemChanged, this, [this, list, path](QListWidgetItem*) {
+    if (refreshing_) return;
+    // Keep the order already chosen (it matters for a loft); newly checked ones go at the end.
+    QStringList checked;
+    for (int i = 0; i < list->count(); ++i)
+      if (list->item(i)->checkState() == Qt::Checked) checked << list->item(i)->data(Qt::UserRole).toString();
+    json out = json::array();
+    const json before = valueAt(feature_, path);
+    if (before.is_array())
+      for (const json& v : before)
+        if (v.is_string() && checked.contains(QString::fromStdString(v.get<std::string>()))) out.push_back(v);
+    for (const QString& id : checked)
+      if (std::find(out.begin(), out.end(), json(id.toStdString())) == out.end()) out.push_back(id.toStdString());
+    emitNow(path, out);
+  });
+}
+
+void EditFeaturePanel::addAxisField(const QString& path, const QString& label) {
+  const json current = valueAt(feature_, path);
+  if (expressionMode()) {
+    addText(path, label + " (x / y / z, an axis id, or JSON)");
+    return;
+  }
+  auto* combo = new QComboBox(form_);
+  combo->setObjectName("edit:" + path);
+  combo->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+  auto add = [combo](const QString& text, const json& v) { combo->addItem(text, QString::fromStdString(v.dump())); };
+  add("X axis (global)", "x");
+  add("Y axis (global)", "y");
+  add("Z axis (global)", "z");
+  for (const auto& f : doc_.value("features", json::array())) {
+    if (f.value("id", "") == id_.toStdString()) break;
+    if (f.value("type", "") == "axis") add(QString::fromStdString(f.value("name", f.value("id", ""))) + " (reference axis)", f.value("id", ""));
+  }
+  int index = combo->findData(QString::fromStdString(current.dump()));
+  if (index < 0 && current.is_string()) {  // "-x", "X": same axis written another way
+    const QString c = QString::fromStdString(current.get<std::string>()).toLower();
+    if (c == "x" || c == "y" || c == "z") index = combo->findData(QString::fromStdString(json(c.toStdString()).dump()));
+  }
+  if (index < 0 && !current.is_null()) {
+    add("Custom: " + showValue(current), current);
+    index = combo->count() - 1;
+  }
+  combo->setCurrentIndex(std::max(0, index));
+  combo->setToolTip("Turn on Expressions to type another direction");
+  rows_->addRow(label, combo);
+  containers_[path] = combo;
+  connect(combo, &QComboBox::activated, this, [this, combo, path](int) {
+    if (refreshing_) return;
+    try {
+      emitNow(path, json::parse(combo->currentData().toString().toStdString()));
+    } catch (...) {
+    }
+  });
+}
+
+bool EditFeaturePanel::awaitingPicks() const {
+  const QString kind = pickKind();
+  if (kind.isEmpty()) return false;
+  auto empty = [this](const char* key) {
+    return !feature_.contains(key) || feature_[key].is_null() || (feature_[key].is_array() && feature_[key].empty());
+  };
+  if (kind == "face") return empty("faces");
+  return empty("edges") && empty("edge");
+}
+
+QStringList EditFeaturePanel::visibleLabels() const {
+  QStringList out;
+  for (int r = 0; r < rows_->rowCount(); ++r) {
+    QLayoutItem* label = rows_->itemAt(r, QFormLayout::LabelRole);
+    if (label && label->widget() && label->widget()->isVisibleTo(form_))
+      if (auto* l = qobject_cast<QLabel*>(label->widget())) out << l->text();
+  }
+  return out;
+}
+
+QString EditFeaturePanel::message() const { return error_->isVisibleTo(this) ? error_->text() : QString(); }
 
 QStringList EditFeaturePanel::groupTitles() const {
   QStringList out;
@@ -934,6 +1150,21 @@ void EditFeaturePanel::addSelectionFields(const QString&, const QString& label) 
 
 bool EditFeaturePanel::fieldValue(const QString& path, json& value) const {
   if (!edits_.contains(path)) return false;
+  const QString text = edits_[path]->text().trimmed();
+  if (text.isEmpty()) {  // an empty box means "not set" (the key is removed)
+    value = nullptr;
+    return true;
+  }
+  if (vectors_.contains(path)) return parseVector(text, value);
+  if (pointLists_.contains(path) && !text.startsWith('[')) {
+    value = json::array();
+    for (const QString& point : text.split(';', Qt::SkipEmptyParts)) {
+      json p;
+      if (!parseVector(point, p) || p.size() < 2 || p.size() > 3) return false;
+      value.push_back(p);
+    }
+    return !value.empty();
+  }
   if (numeric_.contains(path) && !expressionMode()) {
     bool ok = false;
     const double number = edits_[path]->text().trimmed().toDouble(&ok);
@@ -946,7 +1177,15 @@ bool EditFeaturePanel::fieldValue(const QString& path, json& value) const {
 }
 
 QString EditFeaturePanel::displayValue(const QString& path) const {
-  return editableValue(valueAt(feature_, path), build_, numeric_.contains(path), expressionMode());
+  const json v = valueAt(feature_, path);
+  if (v.is_null()) return {};
+  if (vectors_.contains(path) && numberList(v, 1, 4)) return vectorText(v);
+  if (pointLists_.contains(path) && v.is_array() && std::all_of(v.begin(), v.end(), [](const json& p) { return numberList(p, 2, 3); })) {
+    QStringList points;
+    for (const json& p : v) points << vectorText(p);
+    return points.join("; ");
+  }
+  return editableValue(v, build_, numeric_.contains(path), expressionMode());
 }
 
 void EditFeaturePanel::updateEvaluated(const QString& path) {
@@ -954,6 +1193,16 @@ void EditFeaturePanel::updateEvaluated(const QString& path) {
   QLabel* label = evaluated_[path];
   label->clear();
   label->setToolTip({});
+  if (edits_[path]->text().trimmed().isEmpty()) return;  // not set
+  if (vectors_.contains(path) || pointLists_.contains(path)) {
+    json value;
+    if (!fieldValue(path, value)) {
+      label->setText("?");
+      label->setToolTip(pointLists_.contains(path) ? "Type x, y for each hole, with ; between holes: 10, 5; 20, 5"
+                                                   : "Type numbers separated by commas: 0, 0, 1");
+    }
+    return;
+  }
   if (numeric_.contains(path) && !expressionMode()) {
     json value;
     if (!fieldValue(path, value)) {
