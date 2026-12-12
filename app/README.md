@@ -315,7 +315,14 @@ taking over all JSON files; the app also opens a file passed on the command line
 | `src/sketcheditor.*` | on-model sketch geometry, direct dimensions, drawing and relation tools |
 | `src/sketchtools.*` | sketch drawing and editing tools (lines, arcs, slots, trim, offset, convert...) |
 | `src/drawing.*` | 2D drawings: views, hidden lines, sections, details, dimensions, PDF / DXF |
-| `src/mainwindow.*` | window, menus, files, autosave/recovery, theme |
+| `src/mainwindow.*` | the window: layout and signal wiring, top bar, menus, stage, theme, updates (the class is declared in `mainwindow.h`; its methods are split over the files below) |
+| `src/mainwindow_commands.cpp` | command bar, running commands, inserting features, starting sketches, shortcuts, configurations |
+| `src/mainwindow_tree.cpp` | feature tree and feature editing: edits and undo, rebuild results, the PropertyManager edit session |
+| `src/mainwindow_document.cpp` | new / open / import / save / export, KiCad boards, recent files, drag and drop, autosave/recovery, Pack and Go, Sketchbook sheets |
+| `src/mainwindow_chat.cpp` | what the chat and the relay call: AI change display, repair requests, selection as context, screenshots |
+| `src/mainwindow_evaluate.cpp` | Evaluate tab: section, draft / thickness / undercut, mass properties, interference, What's wrong, lint, flex test |
+| `src/mainwindow_assembly.cpp` | assemblies: part actions, triad, mates, motion, exploded view, display states, appearances / textures |
+| `src/mainwindow_testhooks.cpp` | the `--shot` and edit-performance runs used by the app tests |
 | `src/relay.*` | the MCP endpoint and the CAD tools |
 | `src/claudeprocess.*` | Claude Code sessions started by the app |
 | `src/chatpanel.*` | the chat sidebar: marks with notes, change cards, sign-in |
