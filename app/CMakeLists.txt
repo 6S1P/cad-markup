@@ -25,6 +25,13 @@ add_executable(cadmarkup WIN32
   src/panels.cpp
   src/editfeature.cpp
   src/mainwindow.cpp
+  src/mainwindow_commands.cpp
+  src/mainwindow_tree.cpp
+  src/mainwindow_document.cpp
+  src/mainwindow_chat.cpp
+  src/mainwindow_evaluate.cpp
+  src/mainwindow_assembly.cpp
+  src/mainwindow_testhooks.cpp
   src/relay.cpp
   src/chatpanel.cpp
   src/claudeprocess.cpp
