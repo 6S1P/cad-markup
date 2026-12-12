@@ -311,6 +311,7 @@ taking over all JSON files; the app also opens a file passed on the command line
 | `src/viewer.*` | OpenCascade view in a Qt widget, picking, highlights, change flashes |
 | `src/panels.*` | feature tree, properties, parameters |
 | `src/editfeature.*` | typed Edit Feature forms (the PropertyManager), live preview controls, resolved pick list |
+| `src/selectionprompt.*` | what a command needs when it is clicked without a selection: the usable sketches / features, then ✓ |
 | `src/commandbar.*` | the SolidWorks-style command bar (Features / Sketch / Evaluate / Markup tabs) |
 | `src/sketcheditor.*` | on-model sketch geometry, direct dimensions, drawing and relation tools |
 | `src/sketchtools.*` | sketch drawing and editing tools (lines, arcs, slots, trim, offset, convert...) |
