@@ -304,6 +304,7 @@ void MainWindow::showEditTarget(const json& feature, bool sketch, int pick) {
   // PropertyManager (SolidWorks): the feature's options fill the left panel; the tree comes
   // back on OK / Cancel. The confirmation corner shows over the 3D view.
   tree_->hide();
+  if (QWidget* treeBox = leftSplit_->widget(0)) treeBox->hide();  // the filter box too: the options get the full height
   details_->tabBar()->hide();
   details_->setCurrentWidget(propertyStack_);
   corner_->show();
@@ -580,6 +581,7 @@ void MainWindow::finishEditUi() {
   edgesAct_->setChecked(editEdgesBefore_);
   propertyStack_->setCurrentWidget(props_);
   tree_->show();
+  if (QWidget* treeBox = leftSplit_->widget(0)) treeBox->show();
   details_->tabBar()->show();
   corner_->hide();
   leftSplit_->restoreState(editLeftState_);

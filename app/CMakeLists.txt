@@ -44,6 +44,7 @@ add_executable(cadmarkup WIN32
   src/sketchtools.cpp
   src/commandbar.cpp
   src/featurelinks.cpp
+  src/selectionprompt.cpp
   src/drawing.cpp
   app.qrc
   app.rc)

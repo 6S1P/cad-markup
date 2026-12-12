@@ -451,6 +451,15 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
           for (int i : now) picks.push_back(Pick{kind, i, {}});
           emit viewer_->picked(picks);
         }
+        else if (item.startsWith("prompt=")) {  // prompt=id1,id2: choose these in the selection prompt, then Continue
+          const QString command = prompt_->command();
+          if (propertyStack_->currentWidget() == prompt_ && !command.isEmpty()) {
+            closePrompt();
+            forcedSelection_ = item.mid(7).split(',', Qt::SkipEmptyParts);
+            runCommand(command);
+            forcedSelection_.clear();
+          }
+        }
         else if (item == "accept") acceptEdit();
         else if (item == "undo") undoAct_->trigger();
         else if (item == "prevview") viewer_->previousView();
@@ -758,6 +767,11 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       for (const QString& id : tree_->selectedIds()) selected.push_back(id.toStdString());
       report["selected"] = selected;
       report["editing"] = editId_.toStdString();
+      report["prompt"] = propertyStack_->currentWidget() == prompt_ ? prompt_->command().toStdString() : std::string();
+      report["promptTitle"] = propertyStack_->currentWidget() == prompt_ ? prompt_->title().toStdString() : std::string();
+      report["editMessage"] = editPanel_->message().toStdString();
+      report["editMessageHint"] = editPanel_->messageIsHint();
+      { json l = json::array(); for (const QString& t : editPanel_->visibleLabels()) l.push_back(t.toStdString()); report["panelLabels"] = l; }
       report["editPicks"] = int(editSelectionIds_.size());
       report["sketchTool"] = sketchEditor_->tool().toStdString();
       {

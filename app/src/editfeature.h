@@ -53,6 +53,13 @@ private:
   void addGenericRows(const cad::json& node, const QString& path, int depth);
   void addSketchFields(const QString& path, const QString& label = "Sketch");
   void addSelectionFields(const QString& path, const QString& label);
+  // A checklist of earlier features (or sketches) for a list-of-ids field: patterns, mirror, loft, knit.
+  void addIdListField(const QString& path, const QString& label, bool sketches);
+  // X / Y / Z or a reference axis, for a direction or axis field.
+  void addAxisField(const QString& path, const QString& label);
+  // Shows or hides a field row (end conditions, hole depth); folding a group keeps it hidden.
+  void setFieldVisible(const QString& path, bool on);
+  bool awaitingPicks() const;  // a pick-based feature with nothing picked yet
   void updateEvaluated(const QString& path);
   bool fieldValue(const QString& path, cad::json& value) const;
   QString displayValue(const QString& path) const;
@@ -79,6 +86,9 @@ public:
   QStringList groupTitles() const;
   void setGroupCollapsed(const QString& title, bool collapsed);
   int visibleRowCount() const;
+  QStringList visibleLabels() const;   // the labels of the rows shown (for the app tests)
+  QString message() const;             // the text above the form ("" = none)
+  bool messageIsHint() const { return messageHint_; }
 private:
   QLabel* selectionRule_ = nullptr;
   QListWidget* selection_ = nullptr;
@@ -86,10 +96,14 @@ private:
   cad::json fixOp_;
   cad::FeatureStatus status_;
   bool hasStatus_ = false;
+  bool messageHint_ = false;
   QTimer debounce_;
   QMap<QString, QLineEdit*> edits_;
   QMap<QString, QLabel*> evaluated_;
   QMap<QString, QWidget*> containers_;
   QMap<QString, QString> originals_;
   QSet<QString> pending_, numeric_;
+  QSet<QString> vectors_;          // fields shown as "x, y, z" (a list of numbers)
+  QSet<QString> pointLists_;       // fields shown as "x, y; x, y" (a list of points)
+  QSet<QWidget*> hiddenFields_;    // rows hidden by the feature's options
 };
