@@ -27,6 +27,7 @@ public:
   void setPickDisplay(bool on);
   void setSelection(const QString& rule, const QStringList& rows);
   void flush();
+  void focusPrimaryNumber();
   void discardPending();
   void setExpressionMode(bool on);
   bool expressionMode() const;

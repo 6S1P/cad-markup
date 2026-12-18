@@ -1199,6 +1199,10 @@ void MainWindow::toggleDraftAnalysis() {
 }
 
 void MainWindow::placeCorner() {
+  if (referenceControls_ && viewer_) {
+    referenceControls_->move(12, 12);
+    referenceControls_->raise();
+  }
   if (viewPresets_) {
     const QRect v = viewer_->geometry();
     viewPresets_->adjustSize();
@@ -2748,10 +2752,29 @@ QWidget* MainWindow::buildStage() {
   h->addWidget(rail, 0, Qt::AlignTop);
   h->addWidget(viewer_, 1);
 
-  // Keep the standard views beside the lower-left orientation triad.
+  referenceControls_ = new QFrame(viewArea_);
+  referenceControls_->setObjectName("segment");
+  referenceControls_->setAttribute(Qt::WA_NativeWindow);
+  auto* referenceRow = new QHBoxLayout(referenceControls_);
+  referenceRow->setContentsMargins(3, 2, 3, 2);
+  referenceRow->setSpacing(2);
+  for (const QString& plane : {QString("Origin"), QString("XY"), QString("XZ"), QString("YZ")}) {
+    auto* button = new QToolButton(referenceControls_);
+    button->setText(plane);
+    button->setCheckable(true);
+    button->setChecked(true);
+    button->setToolTip("Show or hide the " + plane + (plane == "Origin" ? " origin" : " plane"));
+    referenceRow->addWidget(button);
+    viewer_->setBasePlaneVisible(plane, true);
+    connect(button, &QToolButton::toggled, viewer_, [this, plane](bool visible) { viewer_->setBasePlaneVisible(plane, visible); });
+  }
+  referenceControls_->adjustSize();
+
+  // Keep the standard views available in menus, not over the model viewport.
   auto* seg = new QFrame(viewArea_);
   viewPresets_ = seg;
   seg->setObjectName("segment");
+  seg->hide();
   seg->setAttribute(Qt::WA_NativeWindow);
   seg->setAttribute(Qt::WA_StyledBackground);
   auto* row = new QHBoxLayout(seg);
@@ -2871,7 +2894,7 @@ QWidget* MainWindow::buildStage() {
     connect(a, &QAction::triggered, this, [this, w]() {
       if (w == "shortcuts") showShortcutBox();
       else if (w == "views") showViewMenu();
-      else if (!editId_.isEmpty()) acceptEdit();
+      else if (!editId_.isEmpty()) editPanel_->pressEnter();
       else if (!lastCommand_.isEmpty()) runCommand(lastCommand_);
     });
     viewArea_->addAction(a);
@@ -3306,6 +3329,7 @@ void MainWindow::showEditTarget(const json& feature, bool sketch, int pick) {
   viewer_->setPreviewFeature(sketch ? QString() : editId_);
   updateDepthHandle();
   editPanel_->showFeature(feature, model_->doc(), model_->last());
+  QTimer::singleShot(0, editPanel_, [this]() { editPanel_->focusPrimaryNumber(); });
   editPanel_->setStatus(model_->last() ? model_->last()->status(editId_.toStdString()) : nullptr);
   propertyStack_->setCurrentWidget(editPanel_);
   // PropertyManager (SolidWorks): the feature's options fill the left panel; the tree comes
@@ -3314,6 +3338,7 @@ void MainWindow::showEditTarget(const json& feature, bool sketch, int pick) {
   details_->tabBar()->hide();
   details_->setCurrentWidget(propertyStack_);
   markupRail_->setVisible(!sketch);
+  referenceControls_->setVisible(!sketch);
   viewPresets_->setVisible(!sketch);
   corner_->setVisible(!sketch);
   sketchCorner_->setVisible(sketch);

@@ -114,6 +114,7 @@ public:
   void setPicks(const QList<Pick>& picks) { picks_ = picks; }
   // Reference geometry shown with the model: planes as see-through squares, axes as lines.
   void setRefGeometry(const std::vector<cad::Frame>& planes, const std::vector<std::pair<cad::Vec3, cad::Vec3>>& axes);
+  void setBasePlaneVisible(const QString& plane, bool visible);
   int refGeometryCount() const { return int(refObjs_.size()); }
   // While a feature is edited its faces are drawn yellow, as SolidWorks previews a feature.
   void setPreviewFeature(const QString& id);
@@ -359,6 +360,8 @@ private:
   QString tool_ = "select";
   std::vector<Handle(AIS_InteractiveObject)> markObjs_;
   std::vector<Handle(AIS_InteractiveObject)> refObjs_;  // reference planes and axes
+  QMap<QString, Handle(AIS_InteractiveObject)> basePlaneObjs_;
+  QSet<QString> visibleBasePlanes_{"Origin", "XY", "XZ", "YZ"};
   QString previewId_;
   Handle(AIS_InteractiveObject) overlay_;
   int overlayFaces_ = 0;
