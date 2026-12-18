@@ -1,5 +1,6 @@
 ﻿#include "viewer.h"
 
+#include <QCoreApplication>
 #include <QDebug>
 #include <QElapsedTimer>
 #include <QLineF>
@@ -286,6 +287,20 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
 void Viewer::clickSelect(const QPointF& at, Qt::KeyboardModifiers mods) {
   if (ctx_.IsNull() || view_.IsNull()) return;
   if (clickViewCube(at)) return;
+  // A blue plane: where the model is not in front of it (or, choosing where to sketch, the nearer).
+  if (pickMode_.isEmpty() && !pointMode_ && !(mods & (Qt::ControlModifier | Qt::ShiftModifier))) {
+    const QString plane = basePlaneAt(at, planePicking_);
+    if (!plane.isEmpty()) {
+      selectedBasePlane_ = plane;
+      ctx_->ClearSelected(false);
+      picks_.clear();
+      emit picked(picks_);
+      styleBasePlanes();
+      emit basePlanePicked(plane);
+      return;
+    }
+  }
+  clearSelectedBasePlane();
   Graphic3d_Vec2i p = pos(at);
   ctx_->MoveTo(p.x(), p.y(), view_, false);
   const bool add = !pickMode_.isEmpty() || (mods & (Qt::ControlModifier | Qt::ShiftModifier));
@@ -428,6 +443,13 @@ void Viewer::mouseMoveEvent(QMouseEvent* e) {
   // The left button is ours (selection), so OCCT never treats it as a view gesture.
   if (UpdateMousePosition(pos(e->position()), buttons(e->buttons() & ~Qt::LeftButton), flags(e->modifiers()), false)) update();
   if (e->buttons() != Qt::NoButton) { tipTimer_.stop(); return; }
+  if (tool_ == "select" && pickMode_.isEmpty() && !pointMode_ && !basePlaneObjs_.isEmpty()) {  // a plane under the mouse lights up
+    const QString plane = basePlaneAt(e->position(), planePicking_);
+    if (plane != hoverBasePlane_) {
+      hoverBasePlane_ = plane;
+      styleBasePlanes();
+    }
+  }
   if (tool_ == "select" && !hasComponents_ && pickMode_.isEmpty()) {  // hover tooltip after a short rest
     if (QLineF(tipAt_, e->position()).length() > 3) QToolTip::hideText();
     tipAt_ = e->position();
@@ -469,7 +491,7 @@ void Viewer::keyPressEvent(QKeyEvent* e) {
     if (drafting_) cancelDraft();
     else if (!recalled_.isEmpty()) hideRecalled();
     else if (tool_ != "select") setTool("select");
-    else if (!picks().isEmpty()) clearPicks();
+    else if (!picks().isEmpty() || (!selectedBasePlane_.isEmpty() && !planePicking_)) clearPicks();
     else emit escapedIdle();
     return;
   }
@@ -1534,6 +1556,72 @@ void Viewer::setBasePlaneVisible(const QString& plane, bool visible) {
   update();
 }
 
+QString Viewer::basePlaneAt(const QPointF& p, bool preferPlane) {
+  if (view_.IsNull() || sketchMode_) return {};
+  const Graphic3d_Vec2i px = pos(p);
+  double o[3], v[3], nx, ny, nz;
+  view_->ConvertWithProj(px.x(), px.y(), o[0], o[1], o[2], v[0], v[1], v[2]);
+  view_->Proj(nx, ny, nz);
+  const gp_Vec toEye(nx, ny, nz);
+  const double half = 20.0;  // the squares setBasePlaneVisible draws are 40 mm
+  QString best;
+  double bestDepth = -1e300;
+  for (const QString& plane : {QString("XY"), QString("XZ"), QString("YZ")}) {
+    if (!visibleBasePlanes_.contains(plane) || !basePlaneObjs_.contains(plane)) continue;
+    const int axis = plane == "XY" ? 2 : plane == "XZ" ? 1 : 0;
+    if (std::abs(v[axis]) < 1e-9) continue;  // seen edge-on
+    const double t = -o[axis] / v[axis];
+    const double c[3] = {o[0] + v[0] * t, o[1] + v[1] * t, o[2] + v[2] * t};
+    bool inside = true;
+    for (int k = 0; k < 3; ++k)
+      if (k != axis && std::abs(c[k]) > half) inside = false;
+    if (!inside) continue;
+    const double depth = gp_Vec(c[0], c[1], c[2]).Dot(toEye);  // larger is nearer the eye
+    if (depth > bestDepth) { bestDepth = depth; best = plane; }
+  }
+  if (best.isEmpty()) return {};
+  Hit h;
+  if (surfaceAt(p, h) && (!preferPlane || gp_Vec(h.point.XYZ()).Dot(toEye) > bestDepth + 1e-6)) return {};
+  return best;
+}
+
+void Viewer::styleBasePlanes() {
+  if (ctx_.IsNull()) return;
+  for (auto it = basePlaneObjs_.begin(); it != basePlaneObjs_.end(); ++it) {
+    if (it.key() == "Origin") continue;
+    Handle(AIS_Shape) s = Handle(AIS_Shape)::DownCast(it.value());
+    if (s.IsNull()) continue;
+    const bool hot = it.key() == selectedBasePlane_ || it.key() == hoverBasePlane_;
+    s->SetColor(hot ? Quantity_Color(0.98, 0.62, 0.18, Quantity_TOC_RGB) : Quantity_Color(0.32, 0.58, 0.9, Quantity_TOC_RGB));
+    s->SetTransparency(hot ? 0.45 : planePicking_ ? 0.6 : 0.82);
+    if (ctx_->IsDisplayed(s)) {
+      ctx_->Redisplay(s, false);
+      ctx_->Deactivate(s);
+    }
+  }
+  if (!view_.IsNull()) view_->Invalidate();
+  update();
+}
+
+void Viewer::clearSelectedBasePlane() {
+  if (selectedBasePlane_.isEmpty()) return;
+  selectedBasePlane_.clear();
+  styleBasePlanes();
+}
+
+void Viewer::setPlanePicking(bool on, const QString& hintText) {
+  planePicking_ = on;
+  planePickHint_ = hintText;
+  hoverBasePlane_.clear();
+  if (on) {
+    selectedBasePlane_.clear();
+    if (!ctx_.IsNull()) ctx_->ClearSelected(false);
+    picks_.clear();
+  }
+  styleBasePlanes();
+  emit hintChanged(hint());
+}
+
 void Viewer::beginSketch(const cad::Frame& frame) {
   init();
   if (sketchMode_) {
@@ -1906,6 +1994,7 @@ bool Viewer::planarFace(int face, gp_Pnt& origin, gp_Dir& normal, gp_Dir& xdir) 
 }
 
 void Viewer::clearPicks() {
+  clearSelectedBasePlane();
   if (!ctx_.IsNull()) ctx_->ClearSelected(false);
   picks_.clear();
   emit picked(picks_);

@@ -104,8 +104,12 @@ private:
   void insertFeature(const QString& command);
   // A new, empty sketch on a plane ("XY", "XZ", "YZ" or {"face": selector}), opened for drawing.
   void newSketch(const cad::json& plane);
-  void sketchOnFace(int face);
-  void showPlaneMenu();
+  void sketchOnFace(int face, const QString& pickMode = {});
+  // Sketch / Extrude with nothing selected: click a plane, a flat face or (Extrude) a sketch.
+  void beginPlanePick(const QString& mode);
+  void endPlanePick();
+  void planePicked(QString mode, const cad::json& plane);
+  cad::json interactionState() const;  // for tests: what is being edited, picked, waiting
   void showShortcutBox();
   void showViewMenu();
   void placeCorner();
@@ -340,6 +344,10 @@ private:
   bool editPrePick_ = true, editFullAfterPick_ = false;
   QVector<int> editSelectionIds_;
   QString pendingSketchTool_;  // a sketch tool clicked with no sketch open: used once the sketch starts
+  QString planePick_;  // "sketch" or the feature command (extrude, revolve, ...) waiting for a plane / sketch
+  QString pendingFeature_;  // that command, run on the new sketch when it is closed
+  bool facePending_ = false;  // a face sketch is asking the kernel for its plane
+  QStringList demoProblems_;  // test steps that could not be done as a person would (no such button, ...)
   BuildPtr editPreDisplay_;
   cad::Shape editPreShape_;
   QString editPreDisplayId_;
