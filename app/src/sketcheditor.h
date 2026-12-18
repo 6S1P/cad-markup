@@ -71,6 +71,7 @@ public:
   int polygonSides() const { return polygonSides_; }
 
 signals:
+  void toolChanged(const QString& tool);
   void editOps(const OpList& ops, const QString& label);
 
 protected:

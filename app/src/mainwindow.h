@@ -258,6 +258,7 @@ private:
   void quitForUpdate();
 
   CommandBar* commands_ = nullptr;
+  QWidget *sketchCorner_ = nullptr, *markupRail_ = nullptr, *treeBox_ = nullptr;
   QWidget* corner_ = nullptr;   // confirmation corner: OK / Cancel over the 3D view
   QString lastCommand_;         // Enter repeats it
   int pickJobs_ = 0;            // edge / face picks being resolved on the kernel thread

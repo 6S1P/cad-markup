@@ -15,7 +15,7 @@ const char* kStyle =
       "#commandBar QToolButton#cmd { border: 1px solid transparent; border-radius: 6px; padding: 3px 4px 2px 4px;"
       "  color: {text}; font-size: 11px; min-width: 52px; }"
       "#commandBar QToolButton#cmd:hover { background: {text6}; border-color: {line}; }"
-      "#commandBar QToolButton#cmd:checked { background: {accent12}; border-color: {accent}; }"
+      "#commandBar QToolButton#cmd:checked { background: {accent}; color: {accentInk}; border-color: {accent}; }"
       "#commandBar QToolButton#cmd:disabled { color: {muted}; }"
       "#commandBar QToolButton#cmd::menu-indicator { subcontrol-position: bottom right; width: 8px; }"
       "#commandBar QToolButton#cmdTab { border: none; border-bottom: 2px solid transparent; padding: 3px 12px;"
@@ -106,6 +106,7 @@ QToolButton* CommandBar::addMenu(const QString& tab, const Command& head, const 
   });
   auto* menu = new QMenu(b);
   for (const Command& c : items) {
+    if (c.id.startsWith("sk-")) buttons_[c.id] = b;
     QAction* a = menu->addAction(theme::icon(c.icon), c.text);
     a->setToolTip(c.tip);
     const QString id = c.id;

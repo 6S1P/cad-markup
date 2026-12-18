@@ -251,6 +251,7 @@ void SketchEditor::setSketch(const json& feature, BuildPtr build) {
   feature_ = feature;
   build_ = std::move(build);
   if (!same) {
+    setTool("select");
     drawing_.clear();
     picked_.clear();
     selected_ = {};
@@ -268,6 +269,7 @@ void SketchEditor::setSketch(const json& feature, BuildPtr build) {
 }
 
 void SketchEditor::clear() {
+  setTool("select");
   feature_ = json::object();
   entities_ = json::array();
   build_.reset();
@@ -355,6 +357,7 @@ void SketchEditor::setTool(const QString& tool) {
   const bool addRelation = tool == "add-relation";  // Add Relation: select, then pick from the fitting ones
   tool_ = addRelation ? QString("select") : tool;
   relateMode_ = addRelation;
+  emit toolChanged(tool);
   drawing_.clear();
   picked_.clear();
   closeValueBox();
@@ -1631,7 +1634,7 @@ void SketchEditor::keyPressEvent(QKeyEvent* event) {
       notice_ = hint();
       update();
     } else if (tool_ == "select" && (!multi_.isEmpty() || relateMode_)) {
-      if (multi_.isEmpty()) relateMode_ = false;  // a second Esc ends Add Relation
+      if (multi_.isEmpty()) setTool("select");  // a second Esc ends Add Relation
       multi_.clear();
       selected_ = {};
       updateRelationBar();

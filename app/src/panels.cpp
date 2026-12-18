@@ -731,6 +731,33 @@ QStringList FeatureTree::selectedParts() const {
   return out;
 }
 
+// Return the profile and solid feature separately. A standalone sketch has
+// no feature editor until an operation consumes it.
+QPair<QString, QString> FeatureTree::editTargets(const QString& id) const {
+  QPair<QString, QString> targets;
+  if (id.isEmpty() || !lastDoc_.contains("features")) return targets;
+  const auto& features = lastDoc_.at("features");
+  for (const auto& f : features) {
+    if (f.value("id", "") != id.toStdString()) continue;
+    if (f.value("type", "") == "sketch") {
+      targets.first = id;
+      for (const auto& op : features) {
+        const auto type = op.value("type", "");
+        if ((type == "extrude" || type == "revolve") && op.value("sketch", "") == id.toStdString()) {
+          targets.second = QString::fromStdString(op.value("id", ""));
+          break;
+        }
+      }
+    } else {
+      targets.second = id;
+      if (f.contains("sketch") && f["sketch"].is_string())
+        targets.first = QString::fromStdString(f["sketch"].get<std::string>());
+    }
+    break;
+  }
+  return targets;
+}
+
 QStringList FeatureTree::selectedIds() const {
   QStringList out;
   for (auto* it : selectedItems()) {
@@ -914,9 +941,11 @@ void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
   if (!id.isEmpty()) {
     std::string sid = id.toStdString();
     if (it->data(0, KindRole).toString() == "feature") {
-      m.addAction("Edit feature", [this, id]() { emit editFeatureRequested(id); });
-      if (it->data(0, TypeRole).toString() == "sketch")
-        m.addAction("Edit sketch", [this, id]() { emit editSketchRequested(id); });
+      const auto targets = editTargets(id);
+      if (!targets.first.isEmpty())
+        m.addAction("Edit Sketch", [this, targets]() { emit editSketchRequested(targets.first); });
+      if (!targets.second.isEmpty())
+        m.addAction("Edit Feature", [this, targets]() { emit editFeatureRequested(targets.second); });
     }
     m.addAction("Rename", [this, it]() { editItem(it, 0); });
     bool suppressed = it->foreground(0).color() == palette().color(QPalette::Disabled, QPalette::Text) && it->icon(0).cacheKey();
