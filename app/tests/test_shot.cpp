@@ -757,6 +757,60 @@ int main(int argc, char** argv) {
         centerPicked = centerPicked || (p.size() == 2 && std::abs(std::abs(p[0].toDouble()) - 25) < 1e-3 && std::abs(std::abs(p[1].toDouble()) - 15) < 1e-3);
       }
       check(centerPicked && filletCenter["sketchRelations"].toInt() == 1, "Smart Dimension picks the center of a fillet's round corner");
+      {  // Sketch / Extrude with nothing selected: the next click on a blue plane, a face or a tree row says what to use
+        const QString disc = tmp.filePath("disc.cad.json");
+        QFile df(disc);
+        if (df.open(QIODevice::WriteOnly))
+          df.write(R"({"version": 1, "units": "mm", "features": [
+            {"id": "s0", "type": "sketch", "plane": "XY", "entities": [{"type": "circle", "center": [0, 0], "r": 8}]},
+            {"id": "disc", "type": "extrude", "name": "Disc", "sketch": "s0", "depth": 4}]})");
+        df.close();
+        // One run, many scenarios: each starts from the saved file (reload) and ends with a
+        // checkpoint; the steps are clicks on the real buttons, tree rows and view.
+        const QStringList scenarios = {
+            "view=top;click=sketch;checkpoint=wait",
+            "view=top;click=sketch;viewclick=16,-16,0;checkpoint=xy",
+            "view=top;viewclick=16,-16,0;click=sketch;checkpoint=pre",
+            "view=top;click=sketch;viewclick=0,0,4;checkpoint=face",
+            "view=top;click=sketch;key=Escape;checkpoint=esc",
+            "click=extrude;treeclick=s0;checkpoint=tree",
+            "view=top;click=extrude;viewclick=16,-16,0;click=sk-line;at=12,-20;at=20,-20;at=20,-12;at=12,-12;at=12,-20;"
+            "click=exit-sketch;accept;checkpoint=profile",
+            "click=extrude-cut;treeclick=XZ;checkpoint=cut"};
+        commandRun("plane-pick", disc, scenarios.join(";reload;"));
+        auto at = [&](const QString& tag) {
+          QFile f(tmp.filePath("command-plane-pick-" + tag + ".json"));
+          return f.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(f.readAll()).object() : QJsonObject();
+        };
+        auto kinds = [](const QJsonObject& rep) { return rep["featureKinds"].toObject(); };
+        auto clean = [](const QJsonObject& rep) { return rep["stepProblems"].toArray().isEmpty(); };
+        const QJsonObject waiting = at("wait");
+        check(clean(waiting) && waiting["planePick"].toString() == "sketch" && waiting["editing"].toString().isEmpty(),
+              "Sketch with nothing selected waits for a plane (no menu)");
+        const QJsonObject onPlane = at("xy");
+        check(onPlane["editing"].toString() == "sketch1" && kinds(onPlane)["sketch1.plane"].toString() == "XY",
+              "Sketch, then a click on the blue XY plane, sketches on XY");
+        const QJsonObject pre = at("pre");
+        check(pre["editing"].toString() == "sketch1" && kinds(pre)["sketch1.plane"].toString() == "XY",
+              "a click on a blue plane, then Sketch, sketches on it");
+        const QJsonObject onFace = at("face");
+        check(onFace["editing"].toString() == "sketch1" && kinds(onFace)["sketch1.plane"].isObject(),
+              "Sketch, then a click on a flat face, sketches on the face");
+        const QJsonObject esc = at("esc");
+        check(esc["planePick"].toString().isEmpty() && !kinds(esc).contains("sketch1"),
+              "Esc (to whatever has the focus after clicking Sketch) stops choosing a plane");
+        const QJsonObject useSketch = at("tree");
+        check(useSketch["editing"].toString() == "extrude1" && kinds(useSketch)["extrude1.sketch"].toString() == "s0",
+              "Extrude with nothing selected, then a sketch in the tree, extrudes that sketch");
+        const QJsonObject newProfile = at("profile");
+        check(clean(newProfile) && kinds(newProfile)["extrude1.sketch"].toString() == "sketch1" &&
+                  std::abs(newProfile["volume"].toDouble() - (804.248 + 640)) < 1,
+              "Extrude, a plane, a profile, Exit Sketch: the extrude carries on with the new sketch");
+        const QJsonObject cutTree = at("cut");
+        check(clean(cutTree) && cutTree["editing"].toString() == "sketch1" && kinds(cutTree)["sketch1.plane"].toString() == "XZ" &&
+                  cutTree["pendingFeature"].toString() == "extrude-cut",
+              "Extruded Cut, then the XZ plane in the tree, opens a sketch there for the cut");
+      }
       const QString lineDim = "sketch=XY;tool=line;at=0,0;at=20,0;endchain;tool=dimension;at=10,0;at=10,10";
       check(commandRun("sk-dim-box", bracket, lineDim)["sketchValueBox"].toBool(), "Smart Dimension: a line, then a click to place it, opens the value box");
       const QJsonObject dim = only(commandRun("sk-dim-set", bracket, lineDim + ";skvalue=30"));

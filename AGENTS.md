@@ -25,6 +25,9 @@ Code sessions to the app. Read `README.md`, `app/README.md`, `engine/README.md` 
   [--light|--dark]` writes `out.png` and `out-screen.png` (the real window; only it shows
   on-screen bugs). Always set `CAD_MARKUP_PROFILE` to a temp folder; `CAD_MARKUP_CLAUDE=test/fake-claude.mjs`
   stands in for Claude Code and `CAD_MARKUP_DEMO_SEND="text"` sends a message.
+- Script UI tests as a person would: `CAD_MARKUP_DEMO_COMMANDS` steps `click=<command>` (the real
+  button), `treeclick=<id>`, `viewclick=x,y,z`, `key=Escape`; chain scenarios in one run with
+  `reload` and read each `checkpoint=<name>` file (`<shot>-<name>.json`) instead of one launch each.
 - The user may be running the installed app and its tool endpoint. Never kill processes you
   didn't start, and don't rebuild `app/dist` while the installed app runs from it.
 - The relay (`app/src/relay.cpp`) needs the token and refuses foreign `Origin`s; keep that for

@@ -144,6 +144,13 @@ void CommandBar::setCurrentTab(const QString& name) {
 
 QString CommandBar::currentTab() const { return pageOf_.key(pages_->currentWidget()); }
 
+QToolButton* CommandBar::tabButtonFor(const QString& id) const {
+  QToolButton* b = button(id);
+  for (auto it = pageOf_.begin(); b && it != pageOf_.end(); ++it)
+    if (it.value()->isAncestorOf(b)) return tabButtons_.value(it.key());
+  return nullptr;
+}
+
 QList<CommandBar::Command> CommandBar::commands(const QString& tab) const { return commands_.value(tab); }
 
 const CommandBar::Command* CommandBar::command(const QString& id) const {
