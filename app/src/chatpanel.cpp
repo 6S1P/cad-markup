@@ -149,22 +149,37 @@ ChatPanel::ChatPanel(MainWindow* win, Relay* relay, Markup* markup)
   // Header: Claude · session · new · more
   auto* head = new QHBoxLayout;
   head->setSpacing(6);
-  auto* title = new QLabel("Claude", this);
-  title->setObjectName("panelTitle");
+  models_ = new QComboBox(this);
+  models_->setToolTip("Switch model · shares recent conversation text with the selected provider");
+  models_->addItem("GPT", "gpt");
+  models_->addItem("Claude Auto", "auto");
+  models_->addItem("Claude", "");
+  for (QString id : {"opus", "sonnet", "haiku"})
+    models_->addItem(ClaudeProcess::modelLabel(id), id);
+  connect(models_, &QComboBox::activated, this, [this](int i) {
+    if (anyBusy()) return;
+    QString model = models_->itemData(i).toString();
+    QSettings().setValue("defaultModel", model);
+    if (auto* p = app(current())) {
+      p->setModel(model);
+      saveAppSessions();
+    }
+    refreshSessions();
+  });
   statusDot_ = new QLabel(this);
   statusDot_->setFixedSize(8, 8);
   sessions_ = new QComboBox(this);
   sessions_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
   sessions_->setMinimumContentsLength(10);
-  sessions_->setToolTip("Claude session");
+  sessions_->setToolTip("Chat session");
   newBtn_ = new QToolButton(this);
   newBtn_->setIcon(theme::icon("plus"));
-  newBtn_->setToolTip("New chat (a new Claude session, with your Claude login)");
+  newBtn_->setToolTip("New chat");
   auto* more = new QToolButton(this);
   more->setIcon(theme::icon("more"));
-  more->setToolTip("Connect a Claude session · continue this one in Claude");
+  more->setToolTip("Chat settings and connections");
   head->addWidget(statusDot_);
-  head->addWidget(title);
+  head->addWidget(models_);
   head->addSpacing(4);
   head->addWidget(sessions_, 1);
   head->addWidget(newBtn_);
@@ -198,7 +213,7 @@ ChatPanel::ChatPanel(MainWindow* win, Relay* relay, Markup* markup)
   selection_->hide();
   c->addWidget(selection_);
   input_ = new QPlainTextEdit(composer_);
-  input_->setPlaceholderText("Ask Claude to build or change the part…");
+  input_->setPlaceholderText("Ask AI to build or change the part…");
   input_->installEventFilter(this);
   input_->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
   c->addWidget(input_);
@@ -226,7 +241,7 @@ ChatPanel::ChatPanel(MainWindow* win, Relay* relay, Markup* markup)
   // + New: pick the model (speed) for the new chat; the last pick becomes the default.
   auto* newMenu = new QMenu(newBtn_);
   for (auto [m, label] : std::initializer_list<std::pair<const char*, const char*>>{
-           {"auto", "Auto · fast edits, best model for new parts"},
+           {"gpt", "GPT · ChatGPT login"}, {"auto", "Claude Auto · fast edits, best model for new parts"},
            {"", "Default model (your Claude Code setting)"}, {"opus", "Opus · best, slower"},
            {"sonnet", "Sonnet · balanced"}, {"haiku", "Haiku · fastest"}}) {
     QString model = m;
@@ -340,13 +355,7 @@ ClaudeProcess* ChatPanel::app(const QString& id) const {
 QString ChatPanel::systemPrompt() const {
   return "You are the AI inside the CAD Markup desktop app, a parametric CAD program. The user talks to you in its chat "
          "sidebar next to the 3D model; your text replies are shown there (markdown is fine, keep them short).\n\n"
-         "You are a full Claude Code session: you have the shell, files, git, the web, the user's own MCP servers (e.g. "
-         "Fusion, KiCad) and their CLAUDE.md and memory, like in a terminal. Use them to do the work yourself: fetch repos, "
-         "run build scripts, convert and find files. Never ask the user to run something or paste something you can get "
-         "yourself. Tools that need permission show the user an Allow / Deny card in the chat, so just call them. "
-         "Run long commands (builds, exports) in the foreground with a long timeout (up to 10 minutes), not in the "
-         "background: the app shows a progress bar only while your turn is running, and a background job looks like "
-         "you stopped.\n\n"
+         "Use the connected CAD tools directly. Keep changes within the user request.\n\n"
          "The model in the app is changed only with the cad_* tools: cad_read to look, cad_edit to change (it rebuilds "
          "and reports errors: fix them before you reply), cad_select to test edge/face rules, cad_view to see it. To bring "
          "in an existing design, import its STEP file as an \"import\" feature with cad_edit, or rebuild it as features. A KiCad "
@@ -366,8 +375,8 @@ QString ChatPanel::systemPrompt() const {
 
 QString ChatPanel::defaultModel() const {
   if (qEnvironmentVariableIsSet("CAD_MARKUP_MODEL")) return qEnvironmentVariable("CAD_MARKUP_MODEL");
-  // Auto until the user picks a model for new chats ("" = their Claude Code default).
-  return QSettings().contains("defaultModel") ? QSettings().value("defaultModel").toString() : QString("auto");
+  if (qEnvironmentVariableIsSet("CAD_MARKUP_CLAUDE")) return "auto";
+  return QSettings().contains("defaultModel") ? QSettings().value("defaultModel").toString() : QString("gpt");
 }
 
 void ChatPanel::warm(ClaudeProcess* p) {
@@ -422,6 +431,8 @@ void ChatPanel::refreshSessions() {
   QSettings().setValue("chatTarget", id);
   pages_->setCurrentWidget(page(id).scroll);
 
+  models_->setEnabled(!anyBusy() && (id.isEmpty() || app(id)));
+  models_->setCurrentIndex(models_->findData(app(id) ? app(id)->model() : id.isEmpty() ? defaultModel() : QString()));
   QString st;
   bool busy = false, live = false;
   if (ClaudeProcess* p = app(id)) {
@@ -436,7 +447,7 @@ void ChatPanel::refreshSessions() {
     st = s->listening ? "Listening" : s->working ? "Working…" : "Connected, not listening. In that Claude session, say “listen to the CAD app”.";
     if (!s->inbox.empty()) st += QString(" · %1 message(s) waiting").arg(s->inbox.size());
   } else {
-    st = "Uses your Claude login · starts when you type";
+    st = "Starts when you type";
   }
   if (signIn_->running() || !retry_.isEmpty()) st = "Waiting for you to sign in";
   status_->setText(st);
@@ -458,7 +469,7 @@ QWidget* ChatPanel::makeEmptyState() {
   auto* icon = new QLabel(w);
   icon->setPixmap(theme::icon("sparkle", theme::t().accent).pixmap(30, 30));
   icon->setAlignment(Qt::AlignCenter);
-  auto* head = new QLabel("<b>Tell Claude what to make or change</b>", w);
+  auto* head = new QLabel("<b>Tell AI what to make or change</b>", w);
   head->setAlignment(Qt::AlignCenter);
   auto* sub = new QLabel("Draw on the model to point at things: pins, strokes, arrows and measurements show up in your message, "
                          "numbered, each with its own note.", w);
@@ -729,18 +740,19 @@ void ChatPanel::updateComposer() {
   const bool hasText = !input_->toPlainText().trimmed().isEmpty();
   const int n = markup_->count();
   const int sheets = int(pendingSheets().size());
-  sendBtn_->setEnabled(hasText || n > 0 || sheets > 0);
+  sendBtn_->setEnabled(!anyBusy() && (hasText || n > 0 || sheets > 0));
   QStringList going;
   if (n) going << QString("%1 mark%2").arg(n).arg(n > 1 ? "s" : "");
   if (sheets) going << QString("%1 sketch sheet%2").arg(sheets).arg(sheets > 1 ? "s" : "");
   hint_->setText(going.isEmpty() ? "Draw on the model to point at things"
                                  : going.join(" and ") + (n + sheets > 1 ? " go" : " goes") + " with your message");
-  input_->setPlaceholderText(n || sheets ? "Anything else? (optional)" : "Ask Claude to build or change the part…");
+  input_->setPlaceholderText(n || sheets ? "Anything else? (optional)" : "Ask AI to build or change the part…");
 }
 
 // ── sending ──────────────────────────────────────────────────────────────────────
 
 void ChatPanel::send() {
+  if (anyBusy()) return;
   QString text = input_->toPlainText().trimmed();
   const std::vector<json> sheets = pendingSheets();
   if (text.isEmpty() && markup_->isEmpty() && sheets.empty()) return;
@@ -811,7 +823,7 @@ void ChatPanel::deliver(const QString& sid, const Sent& msg) {
     // (docs/AGENT_SPEED.md). Built at send time, so a retry gets the current model too.
     // An "auto" chat plans new parts on the default model and does edits on a fast one.
     const bool plan = ClaudeProcess::isPlanning(msg.text, win_->model()->doc().value("features", json::array()).empty());
-    p->send(msg.text + "\n\n[The model now (what cad_read gives; no need to read it again):\n" + relay_->messageContext() + "]", msg.images, plan);
+    p->send(p->withHistory(msg.text) + "\n\n[The model now (what cad_read gives; no need to read it again):\n" + relay_->messageContext() + "]", msg.images, plan);
   } else {
     json m = {{"text", msg.text.toStdString()}};
     if (!msg.images.isEmpty()) m["image"] = Relay::pngBase64(msg.images.first()).toStdString();
@@ -833,11 +845,12 @@ void ChatPanel::wire(ClaudeProcess* p) {
   });
   connect(p, &ClaudeProcess::text, this, [this, p](const QString& t) {
     Page& pg = page(p->id());
-    if (isAuthError(t)) {
+    if (p->model() != "gpt" && isAuthError(t)) {
       if (pg.live) { pg.live->parentWidget()->hide(); pg.live = nullptr; }
       needSignIn(p->id());
       return;
     }
+    p->remember(t);
     if (pg.live) pg.live->setText(linkFeatureRefs(t));
     else bubble(p->id(), t, false);
     pg.live = nullptr;
@@ -879,7 +892,7 @@ void ChatPanel::wire(ClaudeProcess* p) {
   });
   connect(p, &ClaudeProcess::toolError, this, [this, p](const QString& t) { addStep(p->id(), t.left(300), true); });
   connect(p, &ClaudeProcess::error, this, [this, p](const QString& t) {
-    if (isAuthError(t)) needSignIn(p->id());
+    if (p->model() != "gpt" && isAuthError(t)) needSignIn(p->id());
     else if (!retry_.contains(p->id())) addNote(p->id(), t);
   });
   connect(p, &ClaudeProcess::busyChanged, this, [this, p](bool busy) {
@@ -1116,7 +1129,7 @@ void ChatPanel::showConnectHelp() {
   lay->setContentsMargins(18, 16, 18, 14);
   QString id = current();
   QString text;
-  if (ClaudeProcess* p = app(id)) {
+  if (ClaudeProcess* p = app(id); p && p->started() && p->model() != "gpt") {
     text += "<b>Continue this chat in Claude Code</b><br>It is a normal Claude Code session:<br><code>" +
             p->resumeCommand().toHtmlEscaped() + "</code><br>(Don't use it here and there at the same time.)<br><br>";
   }
@@ -1268,27 +1281,13 @@ void ChatPanel::updateProgress() {
 void ChatPanel::showMoreMenu() {
   QMenu m(this);
   if (ClaudeProcess* p = app(current())) {
-    QMenu* models = m.addMenu("Model for this chat");
-    for (auto [mid, label] : std::initializer_list<std::pair<const char*, const char*>>{
-             {"auto", "Auto · fast edits, best model for new parts"},
-             {"", "Default (your Claude Code setting)"}, {"opus", "Opus · best, slower"},
-             {"sonnet", "Sonnet · balanced"}, {"haiku", "Haiku · fastest"}}) {
-      QString model = mid;
-      QAction* a = models->addAction(label, this, [this, p, model]() {
-        p->setModel(model);
-        saveAppSessions();
-        refreshSessions();
-        if (!p->busy()) QTimer::singleShot(800, this, [this, p]() { warm(p); });
-      });
-      a->setCheckable(true);
-      a->setChecked(p->model() == model);
-    }
     QAction* autoA = m.addAction("Auto-approve everything (no Allow cards)", this, [this, p](bool on) {
       p->setAutoApprove(on);
       QSettings().setValue("autoApprove", on);  // new chats start the same way
       saveAppSessions();
       refreshSessions();
     });
+    autoA->setVisible(p->model() != "gpt");
     autoA->setCheckable(true);
     autoA->setChecked(p->autoApprove());
     m.addAction("Folder: " + QDir::toNativeSeparators(p->cwd()), this, [p]() { QDesktopServices::openUrl(QUrl::fromLocalFile(p->cwd())); });

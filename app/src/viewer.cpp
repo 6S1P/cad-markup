@@ -156,17 +156,16 @@ void Viewer::init() {
   view_->SetImmediateUpdate(false);
   view_->ChangeRenderingParams().IsAntialiasingEnabled = true;
   view_->ChangeRenderingParams().NbMsaaSamples = 4;
-  view_->TriedronDisplay(Aspect_TOTP_LEFT_LOWER, Quantity_NOC_GRAY50, 0.08, V3d_ZBUFFER);
   view_->SetProj(V3d_XposYnegZpos);
   {  // View cube (SolidWorks View Selector), top right: click a face, edge or corner to look from there.
     Handle(AIS_ViewCube) cube = new AIS_ViewCube();
-    cube->SetSize(42);
+    cube->SetSize(52);
     cube->SetBoxColor(Quantity_Color(0.86, 0.86, 0.84, Quantity_TOC_sRGB));
     cube->SetTransparency(0.25);
     cube->SetFontHeight(11);
     cube->SetAxesLabels("", "", "");
     cube->SetDrawAxes(false);
-    cube->SetTransformPersistence(new Graphic3d_TransformPers(Graphic3d_TMF_TriedronPers, Aspect_TOTP_RIGHT_UPPER, Graphic3d_Vec2i(80, 80)));
+    cube->SetTransformPersistence(new Graphic3d_TransformPers(Graphic3d_TMF_TriedronPers, Aspect_TOTP_LEFT_LOWER, Graphic3d_Vec2i(80, 80)));
     ctx_->Display(cube, false);
     viewCube_ = cube;
   }
@@ -1214,8 +1213,11 @@ int Viewer::shownObjects() const {
   AIS_ListOfInteractive all;
   ctx_->DisplayedObjects(all);
   int n = 0;
-  for (const auto& o : all)
-    if (Handle(AIS_Shape)::DownCast(o)) ++n;
+  for (const auto& o : all) {
+    bool basePlane = false;  // Origin and the XY/XZ/YZ planes are helpers, not the model's shapes
+    for (const auto& b : basePlaneObjs_) basePlane = basePlane || b == o;
+    if (!basePlane && Handle(AIS_Shape)::DownCast(o)) ++n;
+  }
   return n;
 }
 
@@ -1483,6 +1485,50 @@ void Viewer::setRefGeometry(const std::vector<cad::Frame>& planes, const std::ve
       show(TopoDS_Shape(BRepBuilderAPI_MakeEdge(a, b).Edge()), Quantity_Color(0.25, 0.45, 0.85, Quantity_TOC_RGB), 0.0);
     } catch (const Standard_Failure&) {
     }
+  }
+  view_->Invalidate();
+  update();
+}
+
+void Viewer::setBasePlaneVisible(const QString& plane, bool visible) {
+  init();
+  if (plane != "Origin" && plane != "XY" && plane != "XZ" && plane != "YZ") return;
+  if (visible) visibleBasePlanes_.insert(plane);
+  else visibleBasePlanes_.remove(plane);
+  if (!basePlaneObjs_.contains(plane) && visible) {
+    const double size = 40.0;
+    auto make = [this, &plane](const TopoDS_Shape& shape, const Quantity_Color& color, double transparency) {
+      Handle(AIS_Shape) obj = new AIS_Shape(shape);
+      obj->SetColor(color);
+      obj->SetTransparency(transparency);
+      obj->SetWidth(1.5);
+      obj->SetInfiniteState(true);  // a helper, like the view cube: Fit zooms to the model, not to the planes
+      ctx_->Display(obj, AIS_Shaded, AIS_Shape::SelectionMode(TopAbs_FACE), false);
+      ctx_->Deactivate(obj);
+      basePlaneObjs_[plane] = obj;
+    };
+    try {
+      if (plane == "Origin") {
+      const gp_Pnt o(0, 0, 0);
+      BRepBuilderAPI_MakeEdge ex(o, gp_Pnt(size * .08, 0, 0)), ey(o, gp_Pnt(0, size * .08, 0)), ez(o, gp_Pnt(0, 0, size * .08));
+      BRep_Builder builder;
+      TopoDS_Compound axes;
+      builder.MakeCompound(axes);
+      builder.Add(axes, ex.Edge()); builder.Add(axes, ey.Edge()); builder.Add(axes, ez.Edge());
+        make(axes, Quantity_Color(0.85, 0.3, 0.25, Quantity_TOC_RGB), 0.0);
+      } else {
+      gp_Dir normal = plane == "XY" ? gp_Dir(0,0,1) : plane == "XZ" ? gp_Dir(0,1,0) : gp_Dir(1,0,0);
+      gp_Dir xdir = plane == "YZ" ? gp_Dir(0,1,0) : gp_Dir(1,0,0);
+      gp_Pln pl(gp_Ax3(gp_Pnt(0,0,0), normal, xdir));
+        make(BRepBuilderAPI_MakeFace(pl, -size/2, size/2, -size/2, size/2).Face(), Quantity_Color(0.32,0.58,0.9,Quantity_TOC_RGB), .82);
+      }
+    } catch (const Standard_Failure&) {}
+  }
+  if (basePlaneObjs_.contains(plane)) {
+    const Handle(AIS_InteractiveObject)& object = basePlaneObjs_[plane];
+    if (visible) ctx_->Display(object, false);
+    else ctx_->Erase(object, false);
+    ctx_->Deactivate(object);
   }
   view_->Invalidate();
   update();

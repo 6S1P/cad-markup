@@ -3,6 +3,7 @@
 #include <QApplication>
 #include <QMouseEvent>
 
+#include <algorithm>
 #include <set>
 
 #include "model.h"
@@ -299,9 +300,15 @@ FeatureTree::FeatureTree(QWidget* parent) : QTreeWidget(parent) {
   connect(this, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* it, int) {
     if (it && it->data(0, KindRole).toString() == "feature") emit editFeatureRequested(it->data(0, IdRole).toString());
   });
-  connect(this, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem* it, int) {
-    if (refreshing_) return;
-    QString id = it->data(0, Qt::UserRole).toString();
+  // itemChanged also fires for visibility badges and foreground brushes.
+  // Only a text change on an editable row can be a rename.
+  connect(model(), &QAbstractItemModel::dataChanged, this,
+          [this](const QModelIndex& first, const QModelIndex& last, const QList<int>& roles) {
+    if (refreshing_ || first != last || first.column() != 0 ||
+        (!roles.contains(Qt::DisplayRole) && !roles.contains(Qt::EditRole))) return;
+    auto* it = itemFromIndex(first);
+    if (!it || !(it->flags() & Qt::ItemIsEditable)) return;
+    QString id = it->data(0, IdRole).toString();
     if (id.isEmpty()) return;
     QString name = it->text(0).trimmed();
     if (name.startsWith("↳ ")) name = name.mid(2).trimmed();
@@ -312,14 +319,16 @@ FeatureTree::FeatureTree(QWidget* parent) : QTreeWidget(parent) {
     const json list = kind == "part" ? lastDoc_.value("parts", json::array()) : kind == "feature" ? lastDoc_.value("features", json::array()) : json::array();
     for (const auto& x : list)
       if (QString::fromStdString(x.value("id", "")) == id && QString::fromStdString(x.value("name", x.value("id", ""))) == name) return;
-    if (it->data(0, KindRole).toString() == "sheet") { emit renameSheet(id, name); return; }
-    if (it->data(0, KindRole).toString() == "part") { emit partAction(id, "rename:" + name); return; }
+    if (kind == "sheet") { emit renameSheet(id, name); return; }
+    if (kind == "part") { emit partAction(id, "rename:" + name); return; }
+    if (kind != "feature") return;
     emit editOps({{{"op", "set"}, {"id", id.toStdString()}, {"path", "name"}, {"value", name.toStdString()}}}, "Rename");
   });
 }
 
 void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& aiChanged) {
   refreshing_ = true;
+  lastBuild_ = build;
   QStringList keep = selectedIds();
   clear();
   std::string rollback = doc.value("rollback", "");
@@ -380,19 +389,22 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
   references->setData(0, CollapsedRole, collapsed_.contains("references"));
   references->setToolTip(0, "Permanent global references. They are not features and never change position in the feature history.");
   references->setFlags(Qt::ItemIsEnabled);
-  const struct { const char* id; const char* name; const char* type; const char* tip; } datums[] = {
-    {"origin", "Origin", "point", "Global origin [0, 0, 0] · the permanent zero point for sketch coordinates"},
-    {"XY", "XY plane", "plane", "Permanent global XY datum · use \"XY\" as a sketch plane"},
-    {"XZ", "XZ plane", "plane", "Permanent global XZ datum · use \"XZ\" as a sketch plane"},
-    {"YZ", "YZ plane", "plane", "Permanent global YZ datum · use \"YZ\" as a sketch plane"},
+  references->setData(0, TypeRole, "shown");
+  const struct { const char* id; const char* name; const char* tip; } datums[] = {
+    {"origin", "Origin", "Global origin [0, 0, 0] · the permanent zero point for sketch coordinates"},
+    {"XY", "XY plane", "Permanent global XY datum · use \"XY\" as a sketch plane"},
+    {"XZ", "XZ plane", "Permanent global XZ datum · use \"XZ\" as a sketch plane"},
+    {"YZ", "YZ plane", "Permanent global YZ datum · use \"YZ\" as a sketch plane"},
   };
   for (const auto& datum : datums) {
     auto* it = new QTreeWidgetItem(this);
     it->setText(0, datum.name);
     it->setData(0, IdRole, datum.id);
     it->setData(0, NumRole, datum.id == std::string("origin") ? "O" : "");
-    it->setData(0, TypeRole, datum.type);
     it->setData(0, KindRole, "datum");
+    const bool hidden = hiddenDatums_.contains(datum.id);
+    it->setData(0, TypeRole, hidden ? "hidden" : "shown");
+    if (hidden) it->setForeground(0, palette().brush(QPalette::Disabled, QPalette::Text));
     it->setData(0, DepthRole, 1);
     it->setData(0, AncestorsRole, QStringList{"references"});
     it->setToolTip(0, datum.tip);
@@ -731,6 +743,33 @@ QStringList FeatureTree::selectedParts() const {
   return out;
 }
 
+// Return the profile and solid feature separately. A standalone sketch has
+// no feature editor until an operation consumes it.
+QPair<QString, QString> FeatureTree::editTargets(const QString& id) const {
+  QPair<QString, QString> targets;
+  if (id.isEmpty() || !lastDoc_.contains("features")) return targets;
+  const auto& features = lastDoc_.at("features");
+  for (const auto& f : features) {
+    if (f.value("id", "") != id.toStdString()) continue;
+    if (f.value("type", "") == "sketch") {
+      targets.first = id;
+      for (const auto& op : features) {
+        const auto type = op.value("type", "");
+        if ((type == "extrude" || type == "revolve") && op.value("sketch", "") == id.toStdString()) {
+          targets.second = QString::fromStdString(op.value("id", ""));
+          break;
+        }
+      }
+    } else {
+      targets.second = id;
+      if (f.contains("sketch") && f["sketch"].is_string())
+        targets.first = QString::fromStdString(f["sketch"].get<std::string>());
+    }
+    break;
+  }
+  return targets;
+}
+
 QStringList FeatureTree::selectedIds() const {
   QStringList out;
   for (auto* it : selectedItems()) {
@@ -845,11 +884,31 @@ bool FeatureTree::partHasBoard(const QString& id) const {
 void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
   auto* it = itemAt(e->pos());
   QString id = it ? it->data(0, Qt::UserRole).toString() : QString();
+  const QString kind = it ? it->data(0, KindRole).toString() : QString();
   QMenu m(this);
-  if (it && it->data(0, KindRole).toString() == "datum") {
-    auto* permanent = m.addAction("Permanent global reference");
-    permanent->setEnabled(false);
-    m.exec(e->globalPos());
+  if (kind == "datum" || kind == "datumHeader") {
+    // A menu runs a nested event loop. Resolve rows by ID after it closes
+    // because a model rebuild may have replaced the original items.
+    const bool folder = kind == "datumHeader";
+    const QStringList ids = folder ? datumIds() : QStringList{id};
+    const bool show = std::all_of(ids.begin(), ids.end(), [this](const QString& key) {
+      return hiddenDatums_.contains(key);
+    });
+    const QString label = folder ? (show ? "Show all reference geometry" : "Hide all reference geometry")
+                                 : (show ? "Show" : "Hide");
+    QAction* toggle = m.addAction(label);
+    if (m.exec(e->globalPos()) != toggle) return;
+    for (const QString& key : ids) {
+      if (show) hiddenDatums_.remove(key); else hiddenDatums_.insert(key);
+      for (int row = 0; row < topLevelItemCount(); ++row) {
+        auto* child = topLevelItem(row);
+        if (child->data(0, KindRole) != "datum" || child->data(0, IdRole) != key) continue;
+        child->setData(0, TypeRole, show ? "shown" : "hidden");
+        child->setForeground(0, show ? QBrush() : palette().brush(QPalette::Disabled, QPalette::Text));
+        break;
+      }
+      emit datumVisibilityChanged(key, show);
+    }
     return;
   }
   if (it && it->data(0, KindRole).toString() == "mesh") {
@@ -914,9 +973,11 @@ void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
   if (!id.isEmpty()) {
     std::string sid = id.toStdString();
     if (it->data(0, KindRole).toString() == "feature") {
-      m.addAction("Edit feature", [this, id]() { emit editFeatureRequested(id); });
-      if (it->data(0, TypeRole).toString() == "sketch")
-        m.addAction("Edit sketch", [this, id]() { emit editSketchRequested(id); });
+      const auto targets = editTargets(id);
+      if (!targets.first.isEmpty())
+        m.addAction("Edit Sketch", [this, targets]() { emit editSketchRequested(targets.first); });
+      if (!targets.second.isEmpty())
+        m.addAction("Edit Feature", [this, targets]() { emit editFeatureRequested(targets.second); });
     }
     m.addAction("Rename", [this, it]() { editItem(it, 0); });
     bool suppressed = it->foreground(0).color() == palette().color(QPalette::Disabled, QPalette::Text) && it->icon(0).cacheKey();

@@ -684,9 +684,20 @@ int main(int argc, char** argv) {
             "fillet: clicking a straight edge, then two hole edges, keeps all three in the one fillet");
       QJsonObject off = commandRun("fillet-unpick", bracket, "fillet;wait=1500;viewpick=edge:4;wait=2000;viewpick=edge:6;wait=2000;viewpick=edge:4;wait=2000");
       check(off["editPicks"].toInt() == 1, "fillet: clicking a picked edge again takes only that edge out");
-      QJsonObject circle = commandRun("sk-no-sketch", bracket, "select=base_sketch;sk-circle");
-      check(circle["editing"].toString() == "base_sketch" && circle["sketchTool"].toString() == "circle",
-            "sketch: Circle with a sketch selected (none open) opens it with the circle tool");
+      QJsonObject fresh = commandRun("sk-new-face", bracket, "select=base;pickfeature=base;sketch");
+      check(fresh["editing"].toString() == "sketch1" && fresh["editMode"].toString() == "sketch",
+            "Sketch on a face creates a profile instead of editing the owner's sketch");
+      const QString rect = "sketch=XY;sk-rectangle;at=0,0;at=20,10";
+      auto drawing = commandRun("sk-active-rectangle", bracket, rect);
+      check(drawing["sketchToolChecked"].toBool() && drawing["sketchTool"].toString() == "rectangle",
+            "Rectangle stays highlighted after drawing");
+      auto saved = commandRun("sk-corner-save", bracket, rect + ";corner-ok");
+      check(saved["editing"].toString().isEmpty() && hasFeature(saved, "Sketch1"), "corner check keeps the sketch");
+      auto dropped = commandRun("sk-corner-drop", bracket, rect + ";corner-cancel");
+      check(dropped["editing"].toString().isEmpty() && !hasFeature(dropped, "Sketch1"), "corner cross discards the sketch");
+      auto boss = commandRun("sk-direct-boss", bracket, rect + ";sketch-extrude");
+      check(boss["editing"].toString() == "extrude1" && boss["statuses"].toObject()["extrude1"].toString() == "ok",
+            "Extrude from the drawing toolbar previews the active rectangle");
       QJsonObject onFace = commandRun("sk-on-face", bracket, "pickfeature=base;sk-circle;wait=2000");
       check(onFace["editMode"].toString() == "sketch" && onFace["sketchTool"].toString() == "circle",
             "sketch: Circle with a face picked starts a sketch on it with the circle tool");
@@ -709,6 +720,19 @@ int main(int argc, char** argv) {
       const QJsonObject gone = commandRun("sk-delete-line", bracket, "sketch=XY;tool=line;at=0,0;at=20,0;endchain;tool=select;at=10,0;skdelete");
       check(gone["sketchEntities"].toArray().isEmpty(), "sketch: Delete removes a selected line");
       // Smart Dimension: a value box at the dimension (no dialog), Enter sets it
+      const QString external = "sketch=XY;sk-rectangle;at=5,2;at=10,6;sk-dimension;";
+      auto outside = commandRun("sk-edge-gap", bracket, external + "at=10,4;at=30,4;skvalue=17");
+      const auto profile = outside["sketchEntities"].toArray();
+      check(profile.size() == 2 && profile[1].toObject()["construction"].toBool() &&
+            std::abs(profile[0].toObject()["corner"].toArray()[0].toDouble() +
+                     profile[0].toObject()["width"].toDouble() - 13) < 1e-5,
+            "Smart Dimension sets a 17 mm gap to the model edge at x=30");
+      auto origin = commandRun("sk-origin-gap", bracket, external + "at=0,0;at=5,4;skvalue=4");
+      check(origin["sketchRelations"].toInt() == 1 && !origin["sketchValueBox"].toBool(),
+            "Smart Dimension accepts the origin as the first reference");
+      auto cancelled = commandRun("sk-edge-cancel", bracket, external + "at=30,4;at=10,4;tool=select");
+      check(cancelled["sketchEntities"].toArray().size() == 1 && cancelled["sketchRelations"].toInt() == 0,
+            "Leaving Smart Dimension before confirmation adds no construction geometry");
       const QString lineDim = "sketch=XY;tool=line;at=0,0;at=20,0;endchain;tool=dimension;at=10,0;at=10,10";
       check(commandRun("sk-dim-box", bracket, lineDim)["sketchValueBox"].toBool(), "Smart Dimension: a line, then a click to place it, opens the value box");
       const QJsonObject dim = only(commandRun("sk-dim-set", bracket, lineDim + ";skvalue=30"));
@@ -817,7 +841,7 @@ int main(int argc, char** argv) {
     {  // Views, Select Other, assemblies (isolate, mates, interference, explode, edit in context), reference geometry
       const QString bracket = examples.filePath("bracket.cad.json");
       const QString pf = QDir(examples.filePath("../../app/tests")).absoluteFilePath("part_folders.cad.json");
-      QJsonObject views = commandRun("view-history", bracket, "view=top;view=front;prevview");
+      QJsonObject views = commandRun("view-history", bracket, "preset=top;preset=front;prevview");
       check(views["viewCube"].toBool() && views["viewHistory"].toInt() == 1 && std::abs(views["viewDir"].toArray()[2].toDouble() + 1) < 1e-6,
             "view cube shown; Previous View goes back from Front to Top");
       check(commandRun("select-other", bracket, "view=front")["underCenter"].toArray().size() >= 2, "Select Other lists the faces behind the front one");

@@ -108,7 +108,7 @@ private:
   MainWindow* win_;
   Relay* relay_;
   Markup* markup_;
-  QComboBox* sessions_;
+  QComboBox *sessions_, *models_;
   QToolButton* newBtn_;
   QToolButton* moreBtn_ = nullptr;
   QLabel* status_;

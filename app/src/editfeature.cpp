@@ -183,6 +183,28 @@ void EditFeaturePanel::pressEscape() {
   emit cancelled();
 }
 
+void EditFeaturePanel::focusPrimaryNumber() {
+  QStringList preferred;
+  if (type_ == "fillet") preferred = {"r", "r2"};
+  else if (type_ == "chamfer") preferred = {"d", "d2"};
+  else if (type_ == "extrude" || type_ == "extrude_cut" || type_ == "shell") preferred = {"depth", "thickness"};
+  else if (type_ == "hole") preferred = {"d", "depth", "cbore_d"};
+  for (const QString& key : preferred) {
+    if (edits_.contains(key) && numeric_.contains(key) && edits_[key]->isVisible()) {
+      edits_[key]->setFocus(Qt::OtherFocusReason);
+      edits_[key]->selectAll();
+      return;
+    }
+  }
+  for (auto it = edits_.begin(); it != edits_.end(); ++it) {
+    if (numeric_.contains(it.key()) && it.value()->isVisible()) {
+      it.value()->setFocus(Qt::OtherFocusReason);
+      it.value()->selectAll();
+      return;
+    }
+  }
+}
+
 void EditFeaturePanel::flush() {
   debounce_.stop();
   const QSet<QString> pending = pending_;

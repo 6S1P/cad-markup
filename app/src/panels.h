@@ -39,6 +39,7 @@ public:
   void setHoverPart(const QString& id);
   void setPartStates(const QSet<QString>& hidden, const QSet<QString>& transparent);
   QStringList selectedIds() const;
+  QPair<QString, QString> editTargets(const QString& id) const;
   int numberOf(const QString& featureId) const;  // the #number shown in the tree (0 = none)
   QString idOfNumber(int number) const;          // the feature shown as #number (empty = none)
 
@@ -56,6 +57,7 @@ signals:
   void partAction(const QString& id, const QString& action);
   void partsSelected(const QStringList& parts);  // Shift / Ctrl click on part rows
   void countChanged(int features, int meshes, int sheets);
+  void datumVisibilityChanged(const QString& id, bool visible);
 
 protected:
   void dropEvent(QDropEvent* e) override;
@@ -87,6 +89,8 @@ private:
   QString filter_;           // the search box: only rows whose name, type or id has it
   bool partHasBoard(const QString& id) const;
   cad::json lastDoc_;        // the document shown (folder menus need every feature's folder)
+  BuildPtr lastBuild_;
+  QSet<QString> hiddenDatums_;
   QSet<QString> hiddenParts_, transparentParts_;  // shown on the part rows (the viewer owns them)
 };
 

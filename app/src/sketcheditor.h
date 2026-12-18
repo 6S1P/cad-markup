@@ -71,6 +71,7 @@ public:
   int polygonSides() const { return polygonSides_; }
 
 signals:
+  void toolChanged(const QString& tool);
   void editOps(const OpList& ops, const QString& label);
 
 protected:
@@ -174,7 +175,12 @@ private:
   void dragTo(QPointF mm);
   void finishDrag();
   void finishDimension();
-  bool applyDimension(cad::json relation, const QString& value);
+  bool applyDimension(cad::json relation, const QString& value, const cad::json& projected = nullptr);
+  cad::json modelReferenceAt(QPointF px) const;
+  void dimensionToModel(Ref sketch, const cad::json& model);
+  void drawDimensionPicks(QPainter& painter);
+  cad::json modelHover_, modelPick_;
+  QList<Ref> dimensionPicks_;
   void drawDimensionRelations(QPainter& painter);
   QList<Ref> multi_;  // the selection (select tool): entities, sides and points
   bool relateMode_ = false;  // Add Relation: every click adds to the selection (no Ctrl needed)

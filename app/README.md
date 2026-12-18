@@ -53,9 +53,17 @@ right-click → *Move or turn…*.
 ## The AI: the app is a relay (no API key)
 The app doesn't call a model API. It serves its engine as MCP tools on
 `http://127.0.0.1:4330/mcp` (token required; details in `~/.cad-markup/desktop.json`).
-Claude Code sessions use those tools; what you type in the sidebar goes to them.
+Choose **GPT** or a Claude model in the sidebar. Switch after a reply to continue
+in the same chat and part. One app chat can send at a time. The next provider
+receives recent conversation text (up to 48,000 characters from this app run),
+the current model summary and any attached markup and screenshots. Earlier
+images aren't replayed. Use **+** for a separate conversation.
 
-- **+ New** starts a Claude Code session for you (`claude -p`, your own Claude login), with
+For **GPT**, put Codex CLI on PATH and run `codex login` with ChatGPT.
+The app runs an ephemeral Codex turn with read-only shell access. The CAD
+tools can still edit the open model. The chat uses the CLI's default GPT.
+
+- **Claude** starts a Claude Code session for you (`claude -p`, your own Claude login), with
   the model you pick: **Auto** (plans a new part on your default model with high effort, and
   does edits on Sonnet with low effort, switching per message), Opus (best, slower), Sonnet
   (balanced), Haiku (fastest) or your Claude Code default; the last pick is the default for
@@ -136,8 +144,9 @@ as a skill and in the MCP server later).
   Ctrl/Shift+click adds or removes; double-click a face to edit the feature that owns it;
   Alt+double-click selects the whole part/body for moving, hiding or transparency.
   Middle-drag rotates about the point under the cursor, Ctrl+middle or right-drag pans,
-  wheel zooms at the cursor (a notch goes ~3x as far as before). Ctrl+1–8 standard views,
-  F fit, X x-ray; Section and Edges in View.
+  wheel zooms at the cursor. Choose Iso, Front, Top or Right beside the lower-left XYZ
+  triad, or use Ctrl+1–8 for standard views. The buttons hide while sketching on a
+  fixed plane. F fits the model and X toggles X-ray. Find Section and Edges in View.
 - **Folders:** parts start collapsed when a file opens; click a part or folder chevron to open or
   fold it. Click a folder label to highlight all its features, including nested folders. Right-click
   features → *Move to folder…* ("Bezel/Boss ears" nests); right-click a folder to rename, remove,
@@ -165,7 +174,11 @@ any other edit. The plan and the full item list are in `docs/MANUAL_MODELING_PLA
     Cavity, Linear / Circular Pattern, Mirror, Reference Geometry (planes, axes, points,
     coordinate systems), and the assembly tools: Mate (coincident, concentric, distance, angle,
     parallel, perpendicular), Move with Triad, Motion Study, Display States, Exploded View.
-  - **Sketch:** Sketch (on a plane or a flat face; the view turns normal to it), Smart
+  - **Sketch** creates a new profile on a selected flat face or plane. With neither
+    selected, choose a plane from the menu. Select an existing feature in the tree
+    for **Edit Sketch** or **Edit Feature** when available. The active drawing tool
+    stays highlighted. Press Esc to back out, ✓ to keep the sketch, or ✕ to discard it.
+    Choose **Extrude** in the Sketch tab to preview a boss directly. Tools include Smart
     Dimension, 3D Sketch, Line (chained), Centerline, Rectangle, Circle, Arc (3-point,
     tangent), Slot, Polygon, Point, Trim / Extend / Convert / Offset / Mirror Entities, sketch
     fillet and chamfer, For Construction, Exit Sketch.
@@ -182,6 +195,11 @@ any other edit. The plan and the full item list are in `docs/MANUAL_MODELING_PLA
   expression.
 - **Sketches** have a solver: relations (added automatically while drawing: horizontal,
   vertical, coincident; or by hand) and Smart Dimensions (length, distance, angle, diameter).
+  In Smart Dimension, cyan marks the next pick and orange marks selected geometry.
+  Pick a sketch element and a straight model edge, endpoint, circular hole or origin
+  in either order. Circular edges use the center. Enter stores the projected reference
+  as fixed construction geometry. It stays at that location if the source model changes.
+  Esc cancels before adding the reference.
   Under-defined geometry is blue and can be dragged; fully defined is black, and the status bar
   says which. Drag or delete hand-drawn geometry like in SolidWorks.
 - **Extrudes:** Blind, Through All, Mid-Plane, Up To Next / Vertex / Surface, Offset From

@@ -197,6 +197,7 @@ void MainWindow::buildUi() {
   viewer_ = new Viewer(this);
   viewer_->setMarkup(markup_);
   sketchEditor_ = new SketchEditor(viewer_);
+  sketchEditor_->installEventFilter(this);
   sketchEditor_->setToolbarVisible(false);  // the sketch tools are on the command bar's Sketch tab
   tree_ = new FeatureTree(this);
   props_ = new PropertyPanel(this);
@@ -253,6 +254,11 @@ void MainWindow::buildUi() {
   connect(props_, &PropertyPanel::repairRequested, this, &MainWindow::askAiToRepair);
   connect(editPanel_, &EditFeaturePanel::editOps, this, [this](const OpList& ops, const QString&) {
     if (!editId_.isEmpty()) edit(ops.ops, "Edit " + ownerLabel(editId_), editGroup_);
+  });
+  connect(sketchEditor_, &SketchEditor::toolChanged, this, [this](const QString& tool) {
+    for (const auto& cmd : commands_->commands("Sketch"))
+      if (cmd.id.startsWith("sk-")) commands_->setChecked(cmd.id, false);
+    commands_->setChecked("sk-" + tool, true);
   });
   connect(sketchEditor_, &SketchEditor::editOps, this, [this](const OpList& ops, const QString&) {
     if (!editId_.isEmpty()) edit(ops.ops, "Edit " + ownerLabel(editId_), editGroup_);
@@ -336,6 +342,9 @@ void MainWindow::buildUi() {
     json meshes = json::array();
     for (const auto& m : model_->doc().value("meshes", json::array())) if (m.value("id", "") != id.toStdString()) meshes.push_back(m);
     edit({{{"op", "meshes"}, {"value", meshes}}}, "Remove mesh");
+  });
+  connect(tree_, &FeatureTree::datumVisibilityChanged, viewer_, [this](const QString& id, bool visible) {
+    viewer_->setBasePlaneVisible(id == "origin" ? "Origin" : id, visible);
   });
   connect(tree_, &FeatureTree::countChanged, this, [this](int features, int meshes, int sheets) {
     QStringList parts;
@@ -551,7 +560,8 @@ QWidget* MainWindow::buildCommandBar() {
                       C{"ref-point", "point", "Point", "A point (the center of a picked face), usable as Up To Vertex"}});
 
   commands_->addCommand(S, C{"sketch", "sketch", "Sketch",
-                             "New sketch on a plane or the selected flat face; edit the selected sketch; or close the open one"});
+                             "Create a new sketch on the selected flat face or choose a plane"});
+  commands_->addCommand(S, C{"sketch-extrude", "extrude", "Extrude", "Finish this sketch and preview a boss extrusion"})->hide();
   commands_->addCommand(S, C{"sk-dimension", "dimension", "Smart\nDimension", "Dimension a line, circle, distance or angle"});
   commands_->addCommand(S, C{"sketch3d-draw", "sketch", "3D\nSketch", "Draw a 3D sketch by hand: click points on the model or in space; click again to finish"});
   commands_->addSeparator(S);
@@ -625,6 +635,7 @@ void MainWindow::runCommand(const QString& id) {
   static const QSet<QString> featureCommands = {"extrude", "extrude-cut", "revolve", "revolve-cut", "hole", "fillet",
                                                  "sweep", "loft", "draft", "rib", "wrap", "thicken", "cavity", "base-flange", "edge-flange", "flat-pattern", "knit", "trim", "structural-member", "chamfer", "shell", "linear-pattern", "circular-pattern", "mirror",
                                                  "ref-plane", "ref-axis", "ref-midplane", "ref-csys", "ref-point"};
+  if (id == "sketch-extrude") { runCommand("extrude"); return; }
   if (featureCommands.contains(id)) {
     lastCommand_ = id;
     insertFeature(id);
@@ -633,7 +644,7 @@ void MainWindow::runCommand(const QString& id) {
   if (id.startsWith("sk-")) {
     const QString tool = id.mid(3);
     if (editId_.isEmpty() || editMode_ != "sketch") {
-      if (tool == "construction") { noteStatus("Open a sketch first: click Sketch, or select one and click Sketch"); return; }
+      if (tool == "construction") { noteStatus("Create a sketch or choose Edit Sketch in the tree"); return; }
       // As in SolidWorks: a sketch tool with no sketch open starts one (on the selected face or
       // sketch, else the plane you pick) with that tool ready.
       runCommand("sketch");
@@ -642,22 +653,25 @@ void MainWindow::runCommand(const QString& id) {
     if (tool == "construction") { sketchEditor_->toggleConstruction(); return; }
     lastCommand_ = id;
     sketchEditor_->setTool(tool);
+    sketchEditor_->setFocus();
     return;
   }
   if (id == "sketch" || id == "exit-sketch") {
     pendingSketchTool_.clear();
-    if (!editId_.isEmpty() && editMode_ == "sketch") { acceptEdit(); return; }
-    if (id == "exit-sketch") return;
-    for (const QString& sel : tree_->selectedIds())
-      for (const auto& f : model_->doc().value("features", json::array())) {
-        if (QString::fromStdString(f.value("id", "")) != sel) continue;
-        if (f.value("type", "") == "sketch") { openSketchEditor(sel); return; }
-        if (f.value("type", "") == "plane") { newSketch(sel.toStdString()); return; }
-        if (f.contains("sketch") && f["sketch"].is_string()) { openSketchEditor(QString::fromStdString(f["sketch"].get<std::string>())); return; }
-      }
-    // As in SolidWorks: a flat face selected first is the sketch plane; else pick a plane.
+    if (id == "exit-sketch") {
+      if (editMode_ == "sketch") acceptEdit();
+      return;
+    }
+    if (!editId_.isEmpty() && editMode_ == "sketch") return;
+    // A face pick also selects its owning feature in the tree.
     for (const Pick& p : viewer_->picks())
       if (p.kind == "face" && p.index >= 0) { sketchOnFace(p.index); return; }
+    for (const QString& sel : tree_->selectedIds())
+      for (const auto& f : model_->doc().value("features", json::array()))
+        if (f.value("type", "") == "plane" && f.value("id", "") == sel.toStdString()) {
+          newSketch(sel.toStdString());
+          return;
+        }
     showPlaneMenu();
     return;
   }
@@ -1020,7 +1034,8 @@ void MainWindow::newSketch(const json& plane) {
   json f = {{"id", id.toStdString()}, {"type", "sketch"}, {"name", name.toStdString()}, {"plane", plane}, {"entities", json::array()}};
   {
     QStringList hints;  // a sketch on a face is in that face's part
-    if (plane.is_object() && plane.contains("feature") && plane["feature"].is_string()) hints << QString::fromStdString(plane["feature"].get<std::string>());
+    if (plane.is_object() && plane.contains("face") && plane["face"].contains("feature"))
+      hints << QString::fromStdString(plane["face"].at("feature").get<std::string>());
     const std::string part = targetPart(hints);
     if (!part.empty()) f["part"] = part;
   }
@@ -1187,11 +1202,25 @@ void MainWindow::toggleDraftAnalysis() {
 }
 
 void MainWindow::placeCorner() {
+  if (viewPresets_) {
+    const QRect v = viewer_->geometry();
+    viewPresets_->adjustSize();
+    const int inset = qMax(64, qMin(v.width(), v.height()) / 7);
+    const bool beside = v.width() >= inset + viewPresets_->width() + 8;
+    viewPresets_->move(v.left() + (beside ? inset : 8),
+                       v.bottom() - viewPresets_->height() - (beside ? 10 : inset));
+    viewPresets_->raise();
+  }
   if (sectionPanel_ && sectionPanel_->isVisible()) {
     sectionPanel_->adjustSize();
     const QRect v = viewer_->geometry();
     sectionPanel_->move(v.left() + 12, v.top() + 12);
     sectionPanel_->raise();
+  }
+  if (sketchCorner_ && !sketchCorner_->isHidden()) {
+    sketchCorner_->adjustSize();
+    sketchCorner_->move(sketchEditor_->width() - sketchCorner_->width() - 12, 12);
+    sketchCorner_->raise();
   }
   if (!corner_ || !corner_->isVisible()) return;
   corner_->adjustSize();
@@ -1201,6 +1230,7 @@ void MainWindow::placeCorner() {
 }
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
+  if (watched == sketchEditor_ && event->type() == QEvent::Resize) placeCorner();
   if (watched == viewer_ && (event->type() == QEvent::Resize || event->type() == QEvent::Move || event->type() == QEvent::Show))
     placeCorner();
   return QMainWindow::eventFilter(watched, event);
@@ -2424,25 +2454,6 @@ QWidget* MainWindow::buildTopBar() {
   h->addSpacing(10);
   refreshUpdatePill();
 
-  // Views as a segmented control, then display toggles.
-  auto* seg = new QFrame(bar);
-  seg->setObjectName("segment");
-  auto* sl = new QHBoxLayout(seg);
-  sl->setContentsMargins(2, 2, 2, 2);
-  sl->setSpacing(0);
-  auto* views = new QButtonGroup(seg);
-  for (auto [label, name] : std::initializer_list<std::pair<const char*, const char*>>{{"Iso", "iso"}, {"Front", "front"}, {"Top", "top"}, {"Right", "right"}}) {
-    auto* b = new QToolButton(seg);
-    b->setText(label);
-    b->setCheckable(true);
-    b->setCursor(Qt::PointingHandCursor);
-    QString n = name;
-    connect(b, &QToolButton::clicked, this, [this, n]() { viewer_->setView(n); });
-    views->addButton(b);
-    sl->addWidget(b);
-    if (n == "iso") b->setChecked(true);
-  }
-  h->addWidget(seg);
   auto* fitBtn = iconButton("fit", "Fit (F)", bar);
   connect(fitBtn, &QToolButton::clicked, this, [this]() { viewer_->fit(); });
   h->addWidget(fitBtn);
@@ -2576,7 +2587,7 @@ void MainWindow::buildMenu(QMenu* m) {
   });
   help->addSeparator();
   help->addAction("About CAD Markup", this, [this]() {
-    QMessageBox::about(this, "CAD Markup", QString("<b>CAD Markup</b> %1 (%2 channel)<br>Mark up a part, and Claude builds it.<br>Engine: OpenCascade.")
+    QMessageBox::about(this, "CAD Markup", QString("<b>CAD Markup</b> %1 (%2 channel)<br>Mark up a part, and your AI builds it.<br>Engine: OpenCascade.")
                                                .arg(updater_->currentVersion(), Updater::channel()));
   });
 }
@@ -2605,6 +2616,7 @@ QWidget* MainWindow::buildLeftPanel() {
   split->setChildrenCollapsible(false);
   {  // the tree with its search box (SolidWorks' feature tree filter)
     auto* box = new QWidget(panel);
+    treeBox_ = box;
     auto* bl = new QVBoxLayout(box);
     bl->setContentsMargins(0, 0, 0, 0);
     bl->setSpacing(4);
@@ -2615,6 +2627,28 @@ QWidget* MainWindow::buildLeftPanel() {
     connect(treeFilter_, &QLineEdit::textChanged, tree_, &FeatureTree::setFilter);
     bl->addWidget(treeFilter_);
     bl->addWidget(tree_, 1);
+    auto* actions = new QWidget(box);
+    auto* row = new QHBoxLayout(actions);
+    row->setContentsMargins(0, 0, 0, 0);
+    auto* profile = new QPushButton("Edit Sketch", actions);
+    auto* feature = new QPushButton("Edit Feature", actions);
+    row->addWidget(profile);
+    row->addWidget(feature);
+    actions->hide();
+    connect(tree_, &QTreeWidget::itemSelectionChanged, actions, [this, actions, profile, feature]() {
+      const auto ids = tree_->selectedIds();
+      const auto targets = tree_->editTargets(ids.size() == 1 ? ids.first() : QString());
+      profile->setVisible(!targets.first.isEmpty());
+      feature->setVisible(!targets.second.isEmpty());
+      actions->setVisible(!targets.first.isEmpty() || !targets.second.isEmpty());
+    });
+    connect(profile, &QPushButton::clicked, this, [this]() {
+      openSketchEditor(tree_->editTargets(tree_->selectedIds().value(0)).first);
+    });
+    connect(feature, &QPushButton::clicked, this, [this]() {
+      openEditFeature(tree_->editTargets(tree_->selectedIds().value(0)).second);
+    });
+    bl->addWidget(actions);
     split->addWidget(box);
   }
   details_ = new QTabWidget(panel);
@@ -2646,6 +2680,7 @@ QWidget* MainWindow::buildStage() {
 
   // The markup tool rail: tools, then the intent colors, then clear.
   auto* rail = new QFrame(viewArea_);
+  markupRail_ = rail;
   rail->setObjectName("toolRail");
   auto* rv = new QVBoxLayout(rail);
   rv->setContentsMargins(5, 6, 5, 6);
@@ -2715,33 +2750,77 @@ QWidget* MainWindow::buildStage() {
   rv->addWidget(clear);
   h->addWidget(rail, 0, Qt::AlignTop);
   h->addWidget(viewer_, 1);
+  for (const QString& datum : {QString("Origin"), QString("XY"), QString("XZ"), QString("YZ")})
+    viewer_->setBasePlaneVisible(datum, true);
+
+  // Datum visibility is controlled from its feature tree context menu.
+
+  // Keep the standard views available in menus, not over the model viewport.
+  auto* seg = new QFrame(viewArea_);
+  viewPresets_ = seg;
+  seg->setObjectName("segment");
+  seg->hide();
+  seg->setAttribute(Qt::WA_NativeWindow);
+  seg->setAttribute(Qt::WA_StyledBackground);
+  auto* row = new QHBoxLayout(seg);
+  row->setContentsMargins(2, 2, 2, 2);
+  row->setSpacing(0);
+  auto addView = [this, seg, row](QString label, QString name, int key, double x, double y, double z) {
+    auto* b = new QToolButton(seg);
+    b->setText(label);
+    b->setObjectName("view-" + name);
+    b->setToolTip(QString("%1 view (Ctrl+%2)").arg(label).arg(key));
+    b->setCursor(Qt::PointingHandCursor);
+    b->setFocusPolicy(Qt::NoFocus);
+    b->setCheckable(true);
+    row->addWidget(b);
+    connect(b, &QToolButton::clicked, this, [this, name]() { viewer_->setView(name); });
+    // The cube, shortcuts and orbiting also change the camera.
+    connect(viewer_, &Viewer::viewChanged, b, [this, b, x, y, z]() {
+      const auto d = viewer_->viewDirection();
+      b->setChecked(d[0]*x + d[1]*y + d[2]*z > 0.99999);
+    });
+  };
+  const double iso = 1.0 / std::sqrt(3.0);
+  addView("Iso", "iso", 7, -iso, iso, -iso);
+  addView("Front", "front", 1, 0, 1, 0);
+  addView("Top", "top", 5, 0, 0, -1);
+  addView("Right", "right", 4, -1, 0, 0);
   // Confirmation corner (SolidWorks): OK / Cancel at the top right of the 3D view while a
   // feature or sketch is being edited. A native window, so it sits above the OpenGL view.
-  corner_ = new QFrame(viewArea_);
-  corner_->setObjectName("confirmCorner");
-  corner_->setAttribute(Qt::WA_NativeWindow);
-  corner_->setAttribute(Qt::WA_StyledBackground);
-  corner_->setStyleSheet(theme::css(
-      "#confirmCorner { background: {panel}; border: 1px solid {line}; border-radius: 6px; }"
-      "#confirmCorner QToolButton { border: none; border-radius: 4px; font-size: 18px; font-weight: 700; min-width: 34px; min-height: 30px; }"
-      "#confirmCorner QToolButton#ok { color: {ok}; } #confirmCorner QToolButton#cancel { color: {danger}; }"
-      "#confirmCorner QToolButton:hover { background: {text10}; }"));
-  auto* cornerLayout = new QHBoxLayout(corner_);
-  cornerLayout->setContentsMargins(3, 3, 3, 3);
-  cornerLayout->setSpacing(2);
-  auto* cornerOk = new QToolButton(corner_);
-  cornerOk->setObjectName("ok");
-  cornerOk->setText("✓");
-  cornerOk->setToolTip("OK: keep it (Enter)");
-  auto* cornerCancel = new QToolButton(corner_);
-  cornerCancel->setObjectName("cancel");
-  cornerCancel->setText("✕");
-  cornerCancel->setToolTip("Cancel: put everything back (Esc)");
-  cornerLayout->addWidget(cornerOk);
-  cornerLayout->addWidget(cornerCancel);
-  connect(cornerOk, &QToolButton::clicked, this, [this]() { acceptEdit(); });
-  connect(cornerCancel, &QToolButton::clicked, this, [this]() { cancelEdit(); });
-  corner_->hide();
+  // The sketch canvas is a separate top-level window. Its controls must
+  // belong to that window too, or the canvas receives their mouse clicks.
+  auto makeCorner = [this](QWidget* parent) {
+    auto* frame = new QFrame(parent);
+    frame->setObjectName("confirmCorner");
+    if (parent == viewArea_) frame->setAttribute(Qt::WA_NativeWindow);
+    frame->setCursor(Qt::ArrowCursor);
+    frame->setAttribute(Qt::WA_StyledBackground);
+    frame->setStyleSheet(theme::css(
+        "#confirmCorner { background: {panel}; border: 1px solid {line}; border-radius: 6px; }"
+        "#confirmCorner QToolButton { border: none; border-radius: 4px; font-size: 18px; font-weight: 700; min-width: 34px; min-height: 30px; }"
+        "#confirmCorner QToolButton#ok { color: {ok}; } #confirmCorner QToolButton#cancel { color: {danger}; }"
+        "#confirmCorner QToolButton:hover { background: {text10}; }"));
+    auto* cornerLayout = new QHBoxLayout(frame);
+    cornerLayout->setContentsMargins(3, 3, 3, 3);
+    cornerLayout->setSpacing(2);
+    auto* cornerOk = new QToolButton(frame);
+    cornerOk->setObjectName("ok");
+    cornerOk->setText("✓");
+    cornerOk->setToolTip("OK: keep it (Enter)");
+    auto* cornerCancel = new QToolButton(frame);
+    cornerCancel->setObjectName("cancel");
+    cornerCancel->setText("✕");
+    cornerCancel->setToolTip("Cancel: put everything back (Esc)");
+    cornerLayout->addWidget(cornerOk);
+    cornerLayout->addWidget(cornerCancel);
+    connect(cornerOk, &QToolButton::clicked, this, [this]() { acceptEdit(); });
+    connect(cornerCancel, &QToolButton::clicked, this, [this]() { cancelEdit(); });
+    frame->hide();
+    return frame;
+  };
+  corner_ = makeCorner(viewArea_);
+  sketchCorner_ = makeCorner(sketchEditor_);
   // Section View panel (SolidWorks' Section View PropertyManager, kept small, over the view).
   sectionPanel_ = new QFrame(viewArea_);
   sectionPanel_->setObjectName("sectionPanel");
@@ -2800,7 +2879,7 @@ QWidget* MainWindow::buildStage() {
     connect(a, &QAction::triggered, this, [this, w]() {
       if (w == "shortcuts") showShortcutBox();
       else if (w == "views") showViewMenu();
-      else if (!editId_.isEmpty()) acceptEdit();
+      else if (!editId_.isEmpty()) editPanel_->pressEnter();
       else if (!lastCommand_.isEmpty()) runCommand(lastCommand_);
     });
     viewArea_->addAction(a);
@@ -2858,8 +2937,8 @@ QWidget* MainWindow::buildWelcome() {
   icon->setPixmap(theme::icon("cube", theme::t().accent).pixmap(44, 44));
   auto* title = new QLabel("Start a part", col);
   title->setStyleSheet("font-size: 20pt; font-weight: 600;");
-  auto* sub = new QLabel("Import a model to mark it up, or describe a new part to Claude in the chat. "
-                         "Mark up what you want changed and Claude builds it.", col);
+  auto* sub = new QLabel("Import a model to mark it up, or describe a new part in the chat. "
+                         "Mark up what you want changed and your AI builds it.", col);
   sub->setWordWrap(true);
   sub->setObjectName("panelHint");
   sub->setStyleSheet("font-size: 10.5pt;");
@@ -2892,7 +2971,7 @@ QWidget* MainWindow::buildWelcome() {
     cards->addWidget(b, 1);
   };
   card("import", "Import a model", "STEP or STL, or drop a file here", [this]() { importModel(); });
-  card("sparkle", "Describe it to Claude", "“A 60 × 40 mm bracket with two M3 holes”", [this]() { chat_->focusInput(); });
+  card("sparkle", "Describe a part", "“A 60 × 40 mm bracket with two M3 holes”", [this]() { chat_->focusInput(); });
   card("open", "Open a part", ".cad.json files made here", [this]() { open(); });
   card("sheet", "Sketch an idea", "A blank sheet in mm: lines, circles, dimensions", [this]() { newSheet(); });
   v->addLayout(cards);
@@ -3235,14 +3314,20 @@ void MainWindow::showEditTarget(const json& feature, bool sketch, int pick) {
   viewer_->setPreviewFeature(sketch ? QString() : editId_);
   updateDepthHandle();
   editPanel_->showFeature(feature, model_->doc(), model_->last());
+  QTimer::singleShot(0, editPanel_, [this]() { editPanel_->focusPrimaryNumber(); });
   editPanel_->setStatus(model_->last() ? model_->last()->status(editId_.toStdString()) : nullptr);
   propertyStack_->setCurrentWidget(editPanel_);
   // PropertyManager (SolidWorks): the feature's options fill the left panel; the tree comes
   // back on OK / Cancel. The confirmation corner shows over the 3D view.
-  tree_->hide();
+  treeBox_->hide();
   details_->tabBar()->hide();
   details_->setCurrentWidget(propertyStack_);
-  corner_->show();
+  markupRail_->setVisible(!sketch);
+  viewPresets_->setVisible(!sketch);
+  corner_->setVisible(!sketch);
+  sketchCorner_->setVisible(sketch);
+  commands_->button("sketch")->setEnabled(!sketch);
+  commands_->button("sketch-extrude")->setVisible(sketch);
   placeCorner();
   if (commands_) commands_->setCurrentTab(sketch ? "Sketch" : "Features");
   detailsAct_->setChecked(true);
@@ -3340,6 +3425,7 @@ void MainWindow::openSketchEditor(const QString& id) {
 
 void MainWindow::acceptEdit() {
   if (editId_.isEmpty()) return;
+  if (editMode_ == "sketch" && sketchEditor_->tool() == "line") sketchEditor_->finishChain();
   editPanel_->flush();
   const json rollback = editDocBefore_.value("rollback", json());
   edit({{{"op", "rollback"}, {"id", rollback}}}, "Edit " + ownerLabel(editId_), editGroup_);
@@ -3515,9 +3601,15 @@ void MainWindow::finishEditUi() {
   viewer_->setPickMode({});
   edgesAct_->setChecked(editEdgesBefore_);
   propertyStack_->setCurrentWidget(props_);
-  tree_->show();
+  treeBox_->show();
   details_->tabBar()->show();
   corner_->hide();
+  sketchCorner_->hide();
+  markupRail_->show();
+  viewPresets_->show();
+  placeCorner();
+  commands_->button("sketch")->setEnabled(true);
+  commands_->button("sketch-extrude")->hide();
   leftSplit_->restoreState(editLeftState_);
   detailsAct_->setChecked(editDetailsBefore_);
   setTool(editToolBefore_.isEmpty() ? "select" : editToolBefore_);
@@ -4108,7 +4200,7 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
     }
     if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_SEND")) {
       chat_->sendText(qEnvironmentVariable("CAD_MARKUP_DEMO_SEND"));
-      wait = 5000;
+      wait = qMax(5000, qEnvironmentVariableIntValue("CAD_MARKUP_DEMO_WAIT_MS"));
       // CAD_MARKUP_DEMO_ALLOW: click Allow on the permission card Claude asks for.
       if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_ALLOW"))
         QTimer::singleShot(3000, this, [this]() {
@@ -4176,6 +4268,10 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       // Each step waits for the rebuild it started.
       for (const QString& item : qEnvironmentVariable("CAD_MARKUP_DEMO_COMMANDS").split(';', Qt::SkipEmptyParts)) {
         if (item.startsWith("select=")) tree_->selectIds(item.mid(7).split(',', Qt::SkipEmptyParts));
+        else if (item == "corner-ok" || item == "corner-cancel") {
+          auto* b = sketchCorner_->findChild<QToolButton*>(item == "corner-ok" ? "ok" : "cancel");
+          if (b && sketchEditor_->childAt(b->mapTo(sketchEditor_, b->rect().center())) == b) b->click();
+        }
         else if (item.startsWith("sketch=")) newSketch(item.mid(7).toStdString());
         else if (item.startsWith("tool=")) sketchEditor_->setTool(item.mid(5));
         else if (item.startsWith("at=")) sketchEditor_->clickAt(item.mid(3).section(',', 0, 0).toDouble(), item.mid(3).section(',', 1).toDouble());
@@ -4222,6 +4318,9 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
         else if (item == "accept") acceptEdit();
         else if (item == "undo") undoAct_->trigger();
         else if (item == "prevview") viewer_->previousView();
+        else if (item.startsWith("preset=")) {
+          if (auto* button = viewPresets_->findChild<QToolButton*>("view-" + item.mid(7))) button->click();
+        }
         else if (item.startsWith("view=")) viewer_->setView(item.mid(5));
         else if (item == "mate" || item.startsWith("mate=")) addMate(item.mid(5));
         else if (item.startsWith("triad=")) {  // triad=part:axis:amount[:rotate]: Move with Triad, dragged that far
@@ -4527,6 +4626,7 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       report["selected"] = selected;
       report["editing"] = editId_.toStdString();
       report["editPicks"] = int(editSelectionIds_.size());
+      report["sketchToolChecked"] = commands_->button("sk-" + sketchEditor_->tool()) && commands_->button("sk-" + sketchEditor_->tool())->isChecked();
       report["sketchTool"] = sketchEditor_->tool().toStdString();
       {
         json offered = json::array();
