@@ -173,7 +173,11 @@ any other edit. The plan and the full item list are in `docs/MANUAL_MODELING_PLA
     Cavity, Linear / Circular Pattern, Mirror, Reference Geometry (planes, axes, points,
     coordinate systems), and the assembly tools: Mate (coincident, concentric, distance, angle,
     parallel, perpendicular), Move with Triad, Motion Study, Display States, Exploded View.
-  - **Sketch:** Sketch (on a plane or a flat face; the view turns normal to it), Smart
+  - **Sketch** creates a new profile on a selected flat face or plane. With neither
+    selected, choose a plane from the menu. Select an existing feature in the tree
+    for **Edit Sketch** or **Edit Feature** when available. The active drawing tool
+    stays highlighted. Press Esc to back out, ✓ to keep the sketch, or ✕ to discard it.
+    Choose **Extrude** in the Sketch tab to preview a boss directly. Tools include Smart
     Dimension, 3D Sketch, Line (chained), Centerline, Rectangle, Circle, Arc (3-point,
     tangent), Slot, Polygon, Point, Trim / Extend / Convert / Offset / Mirror Entities, sketch
     fillet and chamfer, For Construction, Exit Sketch.

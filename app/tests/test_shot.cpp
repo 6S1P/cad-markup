@@ -684,9 +684,20 @@ int main(int argc, char** argv) {
             "fillet: clicking a straight edge, then two hole edges, keeps all three in the one fillet");
       QJsonObject off = commandRun("fillet-unpick", bracket, "fillet;wait=1500;viewpick=edge:4;wait=2000;viewpick=edge:6;wait=2000;viewpick=edge:4;wait=2000");
       check(off["editPicks"].toInt() == 1, "fillet: clicking a picked edge again takes only that edge out");
-      QJsonObject circle = commandRun("sk-no-sketch", bracket, "select=base_sketch;sk-circle");
-      check(circle["editing"].toString() == "base_sketch" && circle["sketchTool"].toString() == "circle",
-            "sketch: Circle with a sketch selected (none open) opens it with the circle tool");
+      QJsonObject fresh = commandRun("sk-new-face", bracket, "select=base;pickfeature=base;sketch");
+      check(fresh["editing"].toString() == "sketch1" && fresh["editMode"].toString() == "sketch",
+            "Sketch on a face creates a profile instead of editing the owner's sketch");
+      const QString rect = "sketch=XY;sk-rectangle;at=0,0;at=20,10";
+      auto drawing = commandRun("sk-active-rectangle", bracket, rect);
+      check(drawing["sketchToolChecked"].toBool() && drawing["sketchTool"].toString() == "rectangle",
+            "Rectangle stays highlighted after drawing");
+      auto saved = commandRun("sk-corner-save", bracket, rect + ";corner-ok");
+      check(saved["editing"].toString().isEmpty() && hasFeature(saved, "Sketch1"), "corner check keeps the sketch");
+      auto dropped = commandRun("sk-corner-drop", bracket, rect + ";corner-cancel");
+      check(dropped["editing"].toString().isEmpty() && !hasFeature(dropped, "Sketch1"), "corner cross discards the sketch");
+      auto boss = commandRun("sk-direct-boss", bracket, rect + ";sketch-extrude");
+      check(boss["editing"].toString() == "extrude1" && boss["statuses"].toObject()["extrude1"].toString() == "ok",
+            "Extrude from the drawing toolbar previews the active rectangle");
       QJsonObject onFace = commandRun("sk-on-face", bracket, "pickfeature=base;sk-circle;wait=2000");
       check(onFace["editMode"].toString() == "sketch" && onFace["sketchTool"].toString() == "circle",
             "sketch: Circle with a face picked starts a sketch on it with the circle tool");
