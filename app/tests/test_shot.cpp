@@ -828,7 +828,7 @@ int main(int argc, char** argv) {
     {  // Views, Select Other, assemblies (isolate, mates, interference, explode, edit in context), reference geometry
       const QString bracket = examples.filePath("bracket.cad.json");
       const QString pf = QDir(examples.filePath("../../app/tests")).absoluteFilePath("part_folders.cad.json");
-      QJsonObject views = commandRun("view-history", bracket, "view=top;view=front;prevview");
+      QJsonObject views = commandRun("view-history", bracket, "preset=top;preset=front;prevview");
       check(views["viewCube"].toBool() && views["viewHistory"].toInt() == 1 && std::abs(views["viewDir"].toArray()[2].toDouble() + 1) < 1e-6,
             "view cube shown; Previous View goes back from Front to Top");
       check(commandRun("select-other", bracket, "view=front")["underCenter"].toArray().size() >= 2, "Select Other lists the faces behind the front one");

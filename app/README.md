@@ -144,8 +144,9 @@ as a skill and in the MCP server later).
   Ctrl/Shift+click adds or removes; double-click a face to edit the feature that owns it;
   Alt+double-click selects the whole part/body for moving, hiding or transparency.
   Middle-drag rotates about the point under the cursor, Ctrl+middle or right-drag pans,
-  wheel zooms at the cursor (a notch goes ~3x as far as before). Ctrl+1–8 standard views,
-  F fit, X x-ray; Section and Edges in View.
+  wheel zooms at the cursor. Choose Iso, Front, Top or Right beside the lower-left XYZ
+  triad, or use Ctrl+1–8 for standard views. The buttons hide while sketching on a
+  fixed plane. F fits the model and X toggles X-ray. Find Section and Edges in View.
 - **Folders:** parts start collapsed when a file opens; click a part or folder chevron to open or
   fold it. Click a folder label to highlight all its features, including nested folders. Right-click
   features → *Move to folder…* ("Bezel/Boss ears" nests); right-click a folder to rename, remove,

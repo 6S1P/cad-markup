@@ -279,6 +279,7 @@ private:
   QStackedWidget* stageStack_;
   QWidget* welcome_;
   QWidget* viewArea_;
+  QWidget* viewPresets_ = nullptr;
   QWidget* sheetArea_ = nullptr;
   SheetView* sheetView_ = nullptr;
   QLabel* sheetTitle_ = nullptr;

@@ -1199,6 +1199,15 @@ void MainWindow::toggleDraftAnalysis() {
 }
 
 void MainWindow::placeCorner() {
+  if (viewPresets_) {
+    const QRect v = viewer_->geometry();
+    viewPresets_->adjustSize();
+    const int inset = qMax(64, qMin(v.width(), v.height()) / 7);
+    const bool beside = v.width() >= inset + viewPresets_->width() + 8;
+    viewPresets_->move(v.left() + (beside ? inset : 8),
+                       v.bottom() - viewPresets_->height() - (beside ? 10 : inset));
+    viewPresets_->raise();
+  }
   if (sectionPanel_ && sectionPanel_->isVisible()) {
     sectionPanel_->adjustSize();
     const QRect v = viewer_->geometry();
@@ -2442,25 +2451,6 @@ QWidget* MainWindow::buildTopBar() {
   h->addSpacing(10);
   refreshUpdatePill();
 
-  // Views as a segmented control, then display toggles.
-  auto* seg = new QFrame(bar);
-  seg->setObjectName("segment");
-  auto* sl = new QHBoxLayout(seg);
-  sl->setContentsMargins(2, 2, 2, 2);
-  sl->setSpacing(0);
-  auto* views = new QButtonGroup(seg);
-  for (auto [label, name] : std::initializer_list<std::pair<const char*, const char*>>{{"Iso", "iso"}, {"Front", "front"}, {"Top", "top"}, {"Right", "right"}}) {
-    auto* b = new QToolButton(seg);
-    b->setText(label);
-    b->setCheckable(true);
-    b->setCursor(Qt::PointingHandCursor);
-    QString n = name;
-    connect(b, &QToolButton::clicked, this, [this, n]() { viewer_->setView(n); });
-    views->addButton(b);
-    sl->addWidget(b);
-    if (n == "iso") b->setChecked(true);
-  }
-  h->addWidget(seg);
   auto* fitBtn = iconButton("fit", "Fit (F)", bar);
   connect(fitBtn, &QToolButton::clicked, this, [this]() { viewer_->fit(); });
   h->addWidget(fitBtn);
@@ -2757,6 +2747,37 @@ QWidget* MainWindow::buildStage() {
   rv->addWidget(clear);
   h->addWidget(rail, 0, Qt::AlignTop);
   h->addWidget(viewer_, 1);
+
+  // Keep the standard views beside the lower-left orientation triad.
+  auto* seg = new QFrame(viewArea_);
+  viewPresets_ = seg;
+  seg->setObjectName("segment");
+  seg->setAttribute(Qt::WA_NativeWindow);
+  seg->setAttribute(Qt::WA_StyledBackground);
+  auto* row = new QHBoxLayout(seg);
+  row->setContentsMargins(2, 2, 2, 2);
+  row->setSpacing(0);
+  auto addView = [this, seg, row](QString label, QString name, int key, double x, double y, double z) {
+    auto* b = new QToolButton(seg);
+    b->setText(label);
+    b->setObjectName("view-" + name);
+    b->setToolTip(QString("%1 view (Ctrl+%2)").arg(label).arg(key));
+    b->setCursor(Qt::PointingHandCursor);
+    b->setFocusPolicy(Qt::NoFocus);
+    b->setCheckable(true);
+    row->addWidget(b);
+    connect(b, &QToolButton::clicked, this, [this, name]() { viewer_->setView(name); });
+    // The cube, shortcuts and orbiting also change the camera.
+    connect(viewer_, &Viewer::viewChanged, b, [this, b, x, y, z]() {
+      const auto d = viewer_->viewDirection();
+      b->setChecked(d[0]*x + d[1]*y + d[2]*z > 0.99999);
+    });
+  };
+  const double iso = 1.0 / std::sqrt(3.0);
+  addView("Iso", "iso", 7, -iso, iso, -iso);
+  addView("Front", "front", 1, 0, 1, 0);
+  addView("Top", "top", 5, 0, 0, -1);
+  addView("Right", "right", 4, -1, 0, 0);
   // Confirmation corner (SolidWorks): OK / Cancel at the top right of the 3D view while a
   // feature or sketch is being edited. A native window, so it sits above the OpenGL view.
   // The sketch canvas is a separate top-level window. Its controls must
@@ -3293,6 +3314,7 @@ void MainWindow::showEditTarget(const json& feature, bool sketch, int pick) {
   details_->tabBar()->hide();
   details_->setCurrentWidget(propertyStack_);
   markupRail_->setVisible(!sketch);
+  viewPresets_->setVisible(!sketch);
   corner_->setVisible(!sketch);
   sketchCorner_->setVisible(sketch);
   commands_->button("sketch")->setEnabled(!sketch);
@@ -3575,6 +3597,8 @@ void MainWindow::finishEditUi() {
   corner_->hide();
   sketchCorner_->hide();
   markupRail_->show();
+  viewPresets_->show();
+  placeCorner();
   commands_->button("sketch")->setEnabled(true);
   commands_->button("sketch-extrude")->hide();
   leftSplit_->restoreState(editLeftState_);
@@ -4285,6 +4309,9 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
         else if (item == "accept") acceptEdit();
         else if (item == "undo") undoAct_->trigger();
         else if (item == "prevview") viewer_->previousView();
+        else if (item.startsWith("preset=")) {
+          if (auto* button = viewPresets_->findChild<QToolButton*>("view-" + item.mid(7))) button->click();
+        }
         else if (item.startsWith("view=")) viewer_->setView(item.mid(5));
         else if (item == "mate" || item.startsWith("mate=")) addMate(item.mid(5));
         else if (item.startsWith("triad=")) {  // triad=part:axis:amount[:rotate]: Move with Triad, dragged that far
