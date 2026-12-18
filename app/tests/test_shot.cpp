@@ -720,6 +720,19 @@ int main(int argc, char** argv) {
       const QJsonObject gone = commandRun("sk-delete-line", bracket, "sketch=XY;tool=line;at=0,0;at=20,0;endchain;tool=select;at=10,0;skdelete");
       check(gone["sketchEntities"].toArray().isEmpty(), "sketch: Delete removes a selected line");
       // Smart Dimension: a value box at the dimension (no dialog), Enter sets it
+      const QString external = "sketch=XY;sk-rectangle;at=5,2;at=10,6;sk-dimension;";
+      auto outside = commandRun("sk-edge-gap", bracket, external + "at=10,4;at=30,4;skvalue=17");
+      const auto profile = outside["sketchEntities"].toArray();
+      check(profile.size() == 2 && profile[1].toObject()["construction"].toBool() &&
+            std::abs(profile[0].toObject()["corner"].toArray()[0].toDouble() +
+                     profile[0].toObject()["width"].toDouble() - 13) < 1e-5,
+            "Smart Dimension sets a 17 mm gap to the model edge at x=30");
+      auto origin = commandRun("sk-origin-gap", bracket, external + "at=0,0;at=5,4;skvalue=4");
+      check(origin["sketchRelations"].toInt() == 1 && !origin["sketchValueBox"].toBool(),
+            "Smart Dimension accepts the origin as the first reference");
+      auto cancelled = commandRun("sk-edge-cancel", bracket, external + "at=30,4;at=10,4;tool=select");
+      check(cancelled["sketchEntities"].toArray().size() == 1 && cancelled["sketchRelations"].toInt() == 0,
+            "Leaving Smart Dimension before confirmation adds no construction geometry");
       const QString lineDim = "sketch=XY;tool=line;at=0,0;at=20,0;endchain;tool=dimension;at=10,0;at=10,10";
       check(commandRun("sk-dim-box", bracket, lineDim)["sketchValueBox"].toBool(), "Smart Dimension: a line, then a click to place it, opens the value box");
       const QJsonObject dim = only(commandRun("sk-dim-set", bracket, lineDim + ";skvalue=30"));

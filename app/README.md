@@ -195,6 +195,11 @@ any other edit. The plan and the full item list are in `docs/MANUAL_MODELING_PLA
   expression.
 - **Sketches** have a solver: relations (added automatically while drawing: horizontal,
   vertical, coincident; or by hand) and Smart Dimensions (length, distance, angle, diameter).
+  In Smart Dimension, cyan marks the next pick and orange marks selected geometry.
+  Pick a sketch element and a straight model edge, endpoint, circular hole or origin
+  in either order. Circular edges use the center. Enter stores the projected reference
+  as fixed construction geometry. It stays at that location if the source model changes.
+  Esc cancels before adding the reference.
   Under-defined geometry is blue and can be dragged; fully defined is black, and the status bar
   says which. Drag or delete hand-drawn geometry like in SolidWorks.
 - **Extrudes:** Blind, Through All, Mid-Plane, Up To Next / Vertex / Surface, Offset From
