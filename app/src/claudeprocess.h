@@ -43,7 +43,9 @@ public:
   // Is this message a planning job (a new part, a sketchbook, "design ...") rather than an edit?
   static bool isPlanning(const QString& text, bool emptyModel);
   // Starts Claude Code now (a chat was opened), so the first message doesn't wait for it.
-  bool warm() { return start(); }
+  bool warm() { return model_ == "gpt" || start(); }
+  QString withHistory(const QString& message);
+  void remember(const QString& reply);
 
   // mcpUrl/token: the relay; systemPrompt: appended to Claude Code's own.
   void configure(const QString& mcpUrl, const QString& token, const QString& systemPrompt);
@@ -86,6 +88,9 @@ private:
 
   void route(bool plan);
 
+  void sendGpt(const QString& prompt, const QList<QImage>& images);
+  QProcess* gpt_ = nullptr;
+  QString history_, pendingClaude_;
   QString id_, name_, cwd_, model_;
   QString job_;  // "auto": the job the running process is set up for
   bool started_;

@@ -53,9 +53,17 @@ right-click → *Move or turn…*.
 ## The AI: the app is a relay (no API key)
 The app doesn't call a model API. It serves its engine as MCP tools on
 `http://127.0.0.1:4330/mcp` (token required; details in `~/.cad-markup/desktop.json`).
-Claude Code sessions use those tools; what you type in the sidebar goes to them.
+Choose **GPT** or a Claude model in the sidebar. Switch after a reply to continue
+in the same chat and part. One app chat can send at a time. The next provider
+receives recent conversation text (up to 48,000 characters from this app run),
+the current model summary and any attached markup and screenshots. Earlier
+images aren't replayed. Use **+** for a separate conversation.
 
-- **+ New** starts a Claude Code session for you (`claude -p`, your own Claude login), with
+For **GPT**, put Codex CLI on PATH and run `codex login` with ChatGPT.
+The app runs an ephemeral Codex turn with read-only shell access. The CAD
+tools can still edit the open model. The chat uses the CLI's default GPT.
+
+- **Claude** starts a Claude Code session for you (`claude -p`, your own Claude login), with
   the model you pick: **Auto** (plans a new part on your default model with high effort, and
   does edits on Sonnet with low effort, switching per message), Opus (best, slower), Sonnet
   (balanced), Haiku (fastest) or your Claude Code default; the last pick is the default for

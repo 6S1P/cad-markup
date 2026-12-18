@@ -2576,7 +2576,7 @@ void MainWindow::buildMenu(QMenu* m) {
   });
   help->addSeparator();
   help->addAction("About CAD Markup", this, [this]() {
-    QMessageBox::about(this, "CAD Markup", QString("<b>CAD Markup</b> %1 (%2 channel)<br>Mark up a part, and Claude builds it.<br>Engine: OpenCascade.")
+    QMessageBox::about(this, "CAD Markup", QString("<b>CAD Markup</b> %1 (%2 channel)<br>Mark up a part, and your AI builds it.<br>Engine: OpenCascade.")
                                                .arg(updater_->currentVersion(), Updater::channel()));
   });
 }
@@ -2858,8 +2858,8 @@ QWidget* MainWindow::buildWelcome() {
   icon->setPixmap(theme::icon("cube", theme::t().accent).pixmap(44, 44));
   auto* title = new QLabel("Start a part", col);
   title->setStyleSheet("font-size: 20pt; font-weight: 600;");
-  auto* sub = new QLabel("Import a model to mark it up, or describe a new part to Claude in the chat. "
-                         "Mark up what you want changed and Claude builds it.", col);
+  auto* sub = new QLabel("Import a model to mark it up, or describe a new part in the chat. "
+                         "Mark up what you want changed and your AI builds it.", col);
   sub->setWordWrap(true);
   sub->setObjectName("panelHint");
   sub->setStyleSheet("font-size: 10.5pt;");
@@ -2892,7 +2892,7 @@ QWidget* MainWindow::buildWelcome() {
     cards->addWidget(b, 1);
   };
   card("import", "Import a model", "STEP or STL, or drop a file here", [this]() { importModel(); });
-  card("sparkle", "Describe it to Claude", "“A 60 × 40 mm bracket with two M3 holes”", [this]() { chat_->focusInput(); });
+  card("sparkle", "Describe a part", "“A 60 × 40 mm bracket with two M3 holes”", [this]() { chat_->focusInput(); });
   card("open", "Open a part", ".cad.json files made here", [this]() { open(); });
   card("sheet", "Sketch an idea", "A blank sheet in mm: lines, circles, dimensions", [this]() { newSheet(); });
   v->addLayout(cards);
@@ -4108,7 +4108,7 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
     }
     if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_SEND")) {
       chat_->sendText(qEnvironmentVariable("CAD_MARKUP_DEMO_SEND"));
-      wait = 5000;
+      wait = qMax(5000, qEnvironmentVariableIntValue("CAD_MARKUP_DEMO_WAIT_MS"));
       // CAD_MARKUP_DEMO_ALLOW: click Allow on the permission card Claude asks for.
       if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_ALLOW"))
         QTimer::singleShot(3000, this, [this]() {

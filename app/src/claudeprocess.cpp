@@ -10,11 +10,18 @@
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QUuid>
+#include <QTemporaryDir>
+#include <memory>
 
 ClaudeProcess::ClaudeProcess(QString id, QString name, QString cwd, bool started, QObject* parent)
     : QObject(parent), id_(std::move(id)), name_(std::move(name)), cwd_(std::move(cwd)), started_(started) {}
 
 ClaudeProcess::~ClaudeProcess() {
+  if (gpt_) {
+    gpt_->disconnect(this);
+    gpt_->kill();
+    gpt_->waitForFinished();
+  }
   if (proc_) {
     proc_->disconnect(this);
     proc_->closeWriteChannel();
@@ -31,6 +38,7 @@ void ClaudeProcess::setModel(const QString& model) {
 }
 
 QString ClaudeProcess::modelLabel(const QString& m) {
+  if (m == "gpt") return "GPT";
   if (m == "opus") return "Opus";
   if (m == "sonnet") return "Sonnet";
   if (m == "haiku") return "Haiku";
@@ -80,6 +88,10 @@ QProcessEnvironment ClaudeProcess::cleanEnvironment() {
 }
 
 bool ClaudeProcess::start() {
+  if (closing_ && proc_ && !proc_->waitForFinished(1000)) {
+    emit error("Previous session is closing. Please retry.");
+    return false;
+  }
   if (running()) return true;
   QString exe = findClaude();
   if (exe.isEmpty()) {
@@ -118,11 +130,11 @@ bool ClaudeProcess::start() {
   });
   connect(proc_, &QProcess::readyReadStandardError, this, [this]() { stderr_ = (stderr_ + QString::fromUtf8(proc_->readAllStandardError())).right(3000); });
   connect(proc_, &QProcess::finished, this, [this](int code) {
-    bool was = busy_;
+    bool was = busy_ && !gpt_;
     proc_->deleteLater();
     proc_ = nullptr;
     if (!pending_.isEmpty()) { pending_.clear(); emit permissionsDropped(); }
-    setBusy(false);
+    if (!gpt_) setBusy(false);
     if (was && !closing_) emit error(QString("Claude Code stopped (exit %1). %2").arg(code).arg(stderr_.trimmed().right(300)));
     closing_ = false;
   });
@@ -168,7 +180,97 @@ bool ClaudeProcess::isPlanning(const QString& text, bool emptyModel) {
   return words.match(text).hasMatch();
 }
 
+// Claude resumes its own turns. Ephemeral providers get the recent visible
+// dialogue each time, excluding tool output, screenshots and old model state.
+QString ClaudeProcess::withHistory(const QString& message) {
+  QString prior = model_ == "gpt" ? history_ : pendingClaude_;
+  QString entry = "\nUser: " + message;
+  history_ = (history_ + entry).right(48000);
+  if (model_ == "gpt") pendingClaude_ = (pendingClaude_ + entry).right(48000);
+  if (prior.isEmpty()) return message;
+  return "Earlier conversation (context only):" + prior + "\n\nCurrent user request:\n" + message;
+}
+
+void ClaudeProcess::remember(const QString& reply) {
+  QString entry = "\n" + modelLabel(model_) + ": " + reply;
+  history_ = (history_ + entry).right(48000);
+  if (model_ == "gpt") pendingClaude_ = (pendingClaude_ + entry).right(48000);
+  else pendingClaude_.clear();
+}
+
+void ClaudeProcess::sendGpt(const QString& prompt, const QList<QImage>& images) {
+  QString exe = QStandardPaths::findExecutable("codex");
+  if (exe.isEmpty()) {
+    emit error("Install Codex CLI and run codex login with ChatGPT.");
+    return;
+  }
+  auto files = std::make_shared<QTemporaryDir>();
+  QStringList args{"exec", "--ignore-user-config", "--ephemeral", "--json",
+                   "--skip-git-repo-check", "--sandbox", "read-only",
+                   "-c", "mcp_servers.cad.url=\"" + mcpUrl_ + "\"",
+                   "-c", "mcp_servers.cad.bearer_token_env_var=\"CAD_MARKUP_AUTH\"",
+                   // Noninteractive exec cannot show tool approval prompts.
+                   // Trust only this app's CAD server, as for Claude's mcp__cad__*.
+                   "-c", "mcp_servers.cad.default_tools_approval_mode=\"approve\"",
+                   "-c", "mcp_servers.cad.required=true"};
+  for (int i = 0; i < images.size(); ++i) {
+    QString path = files->filePath(QString("markup%1.png").arg(i));
+    if (!files->isValid() || !images[i].save(path)) {
+      emit error("Could not prepare the markup screenshot.");
+      return;
+    }
+    args << "--image" << path;
+  }
+  auto env = cleanEnvironment();
+  env.remove("OPENAI_API_KEY");
+  env.remove("CODEX_API_KEY");
+  env.insert("CAD_MARKUP_AUTH", token_);
+  auto* child = gpt_ = new QProcess(this);
+  child->setProcessEnvironment(env);
+  child->setWorkingDirectory(cwd_);
+  auto consume = [this, child]() {
+    while (child->canReadLine()) {
+      auto event = QJsonDocument::fromJson(child->readLine()).object();
+      auto item = event["item"].toObject();
+      QString type = event["type"].toString();
+      if (type == "item.completed" && item["type"] == "agent_message") {
+        child->setProperty("answered", true);
+        emit text(item["text"].toString());
+      } else if (type == "item.started" && item["type"] == "mcp_tool_call") {
+        emit toolStarting(item["tool"].toString());
+      } else if (type == "item.completed" && item["type"] == "mcp_tool_call" && item["status"] == "failed") {
+        emit toolError(item["tool"].toString() + ": " + item["error"].toObject()["message"].toString());
+      } else if (type == "turn.failed") {
+        child->setProperty("failure", event["error"].toObject()["message"].toString());
+      }
+    }
+  };
+  connect(child, &QProcess::readyReadStandardOutput, this, consume);
+  connect(child, &QProcess::finished, this, [this, child, files, consume](int code) {
+    consume();
+    QString reason = child->property("failure").toString();
+    if (reason.isEmpty()) reason = QString::fromUtf8(child->readAllStandardError()).trimmed().right(400);
+    if ((code || !child->property("answered").toBool()) && !child->property("cancelled").toBool())
+      emit error("Codex failed. Check codex login status. " + reason.replace(token_, "[hidden]"));
+    gpt_ = nullptr;
+    child->deleteLater();
+    setBusy(false);
+  });
+  connect(child, &QProcess::errorOccurred, this, [this, child](QProcess::ProcessError e) {
+    if (e != QProcess::FailedToStart) return;
+    emit error("Cannot launch Codex: " + child->errorString());
+    gpt_ = nullptr;
+    child->deleteLater();
+    setBusy(false);
+  });
+  setBusy(true);
+  child->start(exe, args << "-");
+  child->write((systemPrompt_ + "\n\n" + prompt).toUtf8());
+  child->closeWriteChannel();
+}
+
 void ClaudeProcess::send(const QString& text, const QList<QImage>& images, bool plan) {
+  if (model_ == "gpt") return sendGpt(text, images);
   if (!start()) return;
   route(plan);
   setBusy(true);
@@ -184,6 +286,11 @@ void ClaudeProcess::send(const QString& text, const QList<QImage>& images, bool 
 }
 
 void ClaudeProcess::interrupt() {
+  if (gpt_) {
+    gpt_->setProperty("cancelled", true);
+    gpt_->kill();
+    return;
+  }
   if (!busy_) return;
   write({{"type", "control_request"}, {"request_id", QUuid::createUuid().toString(QUuid::WithoutBraces)}, {"request", QJsonObject{{"subtype", "interrupt"}}}});
 }
