@@ -48,12 +48,19 @@ double segmentDistance(QPointF p, QPointF a, QPointF b) {
   return length(p - (a + d * t));
 }
 
-QVector<QPointF> arcPoints(QPointF a, QPointF through, QPointF b) {
+// The center of the circle through three points (none if they are in a line).
+std::optional<QPointF> arcCenter(QPointF a, QPointF through, QPointF b) {
   const double d = 2 * (a.x() * (through.y() - b.y()) + through.x() * (b.y() - a.y()) + b.x() * (a.y() - through.y()));
-  if (std::abs(d) < 1e-9) return {a, b};
+  if (std::abs(d) < 1e-9) return std::nullopt;
   const double aa = dot(a, a), mm = dot(through, through), bb = dot(b, b);
-  QPointF c((aa * (through.y() - b.y()) + mm * (b.y() - a.y()) + bb * (a.y() - through.y())) / d,
-            (aa * (b.x() - through.x()) + mm * (a.x() - b.x()) + bb * (through.x() - a.x())) / d);
+  return QPointF((aa * (through.y() - b.y()) + mm * (b.y() - a.y()) + bb * (a.y() - through.y())) / d,
+                 (aa * (b.x() - through.x()) + mm * (a.x() - b.x()) + bb * (through.x() - a.x())) / d);
+}
+
+QVector<QPointF> arcPoints(QPointF a, QPointF through, QPointF b) {
+  const std::optional<QPointF> center = arcCenter(a, through, b);
+  if (!center) return {a, b};
+  const QPointF c = *center;
   const double start = std::atan2(a.y() - c.y(), a.x() - c.x());
   const double middle = std::atan2(through.y() - c.y(), through.x() - c.x());
   const double end = std::atan2(b.y() - c.y(), b.x() - c.x());
@@ -160,12 +167,14 @@ void upgradeRelationRefs(json& feature) {
       if (!relation.contains(key)) continue;
       json& ref = relation[key];
       int entity = -1, segment = -1;
+      std::string point;
       if (ref.is_number_integer()) entity = ref.get<int>();
       else if (ref.is_object() && ref.value("entity", json()).is_number_integer()) {
         entity = ref["entity"].get<int>();
         segment = ref.value("segment", -1);
+        point = ref.value("point", "");  // a point of the entity stays that point
       }
-      if (entity >= 0 && entity < int(feature["entities"].size())) ref = stableRef(feature, entity, segment);
+      if (entity >= 0 && entity < int(feature["entities"].size())) ref = stableRef(feature, entity, segment, point);
     }
   }
 }
@@ -215,7 +224,7 @@ SketchEditor::SketchEditor(Viewer* viewer)
     connect(button, &QToolButton::clicked, this, [this, tool]() { setTool(tool); });
     layout->addWidget(button);
   };
-  add("Select", "select", "Select sketch geometry or click a dimension to change it");
+  add("Select", "select", "Select sketch geometry · click a dimension to select it (drag moves it, Delete removes it), double-click to change it");
   add("Line", "line", "Draw lines: click the start again to close a profile, double-click to end");
   add("Centerline", "centerline", "Draw a centerline: a reference line that is not part of the profile");
   add("Rect", "rectangle", "Draw a rectangle by opposite corners");
@@ -270,6 +279,7 @@ void SketchEditor::setSketch(const json& feature, BuildPtr build) {
 
 void SketchEditor::clear() {
   setTool("select");
+  selectedDimension_.clear();
   feature_ = json::object();
   entities_ = json::array();
   build_.reset();
@@ -358,6 +368,7 @@ void SketchEditor::setTool(const QString& tool) {
   tool_ = addRelation ? QString("select") : tool;
   relateMode_ = addRelation;
   modelPick_ = modelHover_ = nullptr;
+  selectedDimension_.clear();
   dimensionPicks_.clear();
   hoverRef_ = {};
   emit toolChanged(tool);
@@ -413,22 +424,33 @@ QString SketchEditor::hint() const {
   if (relateMode_) return multi_.isEmpty() ? "Add Relation: click the entities or points to relate"
                                             : "Click more to add (again to take out) · pick a relation next to them · Esc ends";
   if (!multi_.isEmpty()) return "Ctrl-click adds to the selection · pick a relation next to it · Delete removes · Esc clears";
-  return "Drag geometry to move or resize it · click (Ctrl-click for more) to add relations · Delete removes the picked side (double-click: the whole shape) · click a dimension to change it";
+  return "Drag geometry to move or resize it · click (Ctrl-click for more) to add relations · Delete removes the picked side (double-click: the whole shape) · double-click a dimension to change it, drag it to move it";
 }
 
 void SketchEditor::drawDimension(QPainter& painter, QPointF anchor, const QString& text, Dimension dimension) {
+  if (dimension.key.isEmpty()) {
+    const QString entity = "entities." + QString::number(dimension.entity);
+    if (!dimension.path.isEmpty()) dimension.key = dimension.path;
+    else if (dimension.kind == Dimension::Kind::Line && dimension.segment < 0) dimension.key = entity + ".length";
+    else if (dimension.kind == Dimension::Kind::Circle) dimension.key = entity + ".r";
+  }
   if (!dimension.shown) {  // kept (Smart Dimension edits it), but a free value shows no number
     dimension.hit = QRectF(anchor, QSizeF(1, 1));
     dimensions_.push_back(std::move(dimension));
     return;
   }
+  if (dimension.kind != Dimension::Kind::Relation && !dimension.key.isEmpty()) {  // moved by hand
+    const QPointF offset = labelOffset(dimension.key);
+    anchor += screen({offset.x(), offset.y()}) - screen({0, 0});
+  }
+  const bool chosen = !dimension.key.isEmpty() && dimension.key == selectedDimension_;
   QFont font = painter.font();
   font.setPointSizeF(9);
   font.setWeight(QFont::DemiBold);
   painter.setFont(font);
   QRectF box = QFontMetricsF(font).boundingRect(text).adjusted(-6, -3, 6, 3);
   box.moveCenter(anchor);
-  painter.setPen(QPen(theme::t().accent, 1));
+  painter.setPen(QPen(chosen ? QColor("#35e4ff") : theme::t().accent, chosen ? 2 : 1));
   painter.setBrush(QColor(28, 29, 32, 225));
   painter.drawRoundedRect(box, 4, 4);
   painter.drawText(box, Qt::AlignCenter, text);
@@ -820,16 +842,209 @@ void SketchEditor::drawDimensionRelations(QPainter& painter) {
     } catch (const std::exception&) {
       continue;
     }
-    const QPointF a = relationAnchor(relationRef(relation.value("a", json())));
-    const QPointF b = relation.contains("b") ? relationAnchor(relationRef(relation["b"])) : a;
-    const QPointF at = (a + b) * 0.5 + QPointF(0, -14);
-    if (relation.contains("b")) {
-      painter.setPen(QPen(theme::t().accent, 1, Qt::DashLine));
-      painter.drawLine(a, b);
-    }
+    const QString path = "relations." + QString::number(i);
+    const QPointF offset = labelOffset(path);
+    const bool chosen = selectedDimension_ == path;
+    const QColor ink = chosen ? QColor("#35e4ff") : theme::t().accent;
     const QString text = type == "angle" ? QString::number(value, 'g', 6) + QString::fromUtf8("\u00b0") : QString::number(value, 'g', 6);
-    drawDimension(painter, at, text, Dimension("relations." + QString::number(i), {}, value, -1, -1, Dimension::Kind::Relation));
+    const Dimension dimension(path, {}, value, -1, -1, Dimension::Kind::Relation);
+    const std::optional<DimEnd> ea = dimensionEnd(relation.value("a", json()));
+    const std::optional<DimEnd> eb = relation.contains("b") ? dimensionEnd(relation["b"]) : std::nullopt;
+    if (type != "distance" || !ea || !eb) {  // a length or an angle: the label by its entities
+      const QPointF a = relationAnchor(relationRef(relation.value("a", json())));
+      const QPointF b = relation.contains("b") ? relationAnchor(relationRef(relation["b"])) : a;
+      if (relation.contains("b")) {
+        painter.setPen(QPen(ink, 1, Qt::DashLine));
+        painter.drawLine(a, b);
+      }
+      const QPointF shift = screen({offset.x(), offset.y()}) - screen({0, 0});
+      drawDimension(painter, (a + b) * 0.5 + QPointF(0, -14) + shift, text, dimension);
+      continue;
+    }
+    // A distance, as SolidWorks draws it: the dimension line square to the lines (or from a point
+    // to its foot on a line), extension lines out to it, arrows, and the value on it.
+    auto foot = [](QPointF p, const DimEnd& end) {
+      if (end.isPoint) return end.a;
+      const QPointF d = unit(end.b - end.a);
+      return end.a + d * dot(p - end.a, d);
+    };
+    QPointF from, to;
+    if (ea->isPoint && eb->isPoint) {
+      from = ea->a;
+      to = eb->a;
+    } else if (ea->isPoint) {
+      from = ea->a;
+      to = foot(from, *eb);
+    } else if (eb->isPoint) {
+      to = eb->a;
+      from = foot(to, *ea);
+    } else {  // two parallel lines: across the part where they face each other
+      const QPointF d = unit(ea->b - ea->a);
+      const double la = length(ea->b - ea->a), t0 = dot(eb->a - ea->a, d), t1 = dot(eb->b - ea->a, d);
+      const double lo = std::max(0.0, std::min(t0, t1)), hi = std::min(la, std::max(t0, t1));
+      const double t = lo <= hi ? (lo + hi) / 2 : (la / 2 + (t0 + t1) / 2) / 2;
+      from = ea->a + d * t;
+      to = foot(from, *eb);
+    }
+    const QPointF middle = (from + to) * 0.5;
+    const QPointF span = to - from;
+    if (length(span) < 1e-9) {
+      drawDimension(painter, screen({middle.x() + offset.x(), middle.y() + offset.y()}), text, dimension);
+      continue;
+    }
+    // The label's offset slides the dimension line along the lines (or sideways for two points).
+    const QPointF n(-span.y() / length(span), span.x() / length(span));
+    const double side = dot(offset, n);
+    const QPointF p0 = from + n * side, p1 = to + n * side, label = middle + offset;
+    auto px = [this](QPointF mm) { return screen({mm.x(), mm.y()}); };
+    auto nearestOn = [](const DimEnd& end, QPointF p) {
+      if (end.isPoint) return end.a;
+      const QPointF d = end.b - end.a;
+      const double l2 = dot(d, d);
+      return end.a + d * (l2 > 1e-12 ? std::clamp(dot(p - end.a, d) / l2, 0.0, 1.0) : 0.0);
+    };
+    painter.setBrush(Qt::NoBrush);
+    for (const auto& [end, tip] : {std::pair{*ea, p0}, std::pair{*eb, p1}}) {  // extension lines
+      const QPointF base = px(nearestOn(end, tip)), reach = px(tip);
+      if (length(reach - base) < 2) continue;
+      painter.setPen(QPen(ink, 1, Qt::SolidLine));
+      painter.drawLine(base + unit(reach - base) * 3, reach + unit(reach - base) * 6);
+    }
+    const QPointF s0 = px(p0), s1 = px(p1), sl = px(label);
+    painter.setPen(QPen(ink, chosen ? 1.8 : 1.2, Qt::SolidLine));
+    painter.drawLine(s0, s1);
+    // The value past an end: the dimension line reaches out to it.
+    const QPointF along = unit(s1 - s0);
+    const double reach = dot(sl - s0, along), full = length(s1 - s0);
+    if (reach < 0) painter.drawLine(s0, s0 + along * reach);
+    if (reach > full) painter.drawLine(s1, s0 + along * reach);
+    painter.setBrush(ink);
+    painter.setPen(Qt::NoPen);
+    for (const auto& [tip, back] : {std::pair{s0, along}, std::pair{s1, -along}}) {  // arrowheads
+      if (full < 14) continue;
+      const QPointF side2(-back.y(), back.x());
+      painter.drawPolygon(QPolygonF({tip, tip + back * 8 + side2 * 3, tip + back * 8 - side2 * 3}));
+    }
+    painter.setBrush(Qt::NoBrush);
+    drawDimension(painter, sl, text, dimension);
   }
+}
+
+std::optional<SketchEditor::DimEnd> SketchEditor::dimensionEnd(const json& value) const {
+  const Ref ref = relationRef(value);
+  if (ref.entity < 0 || ref.entity >= int(entities_.size())) return std::nullopt;
+  const json& e = entities_[size_t(ref.entity)];
+  if (ref.point.empty() && e.value("type", "") == "circle") {  // a circle counts as its center
+    try {
+      const QPointF c = e.contains("center") ? point(e["center"]) : QPointF();
+      return DimEnd{c, c, true};
+    } catch (const std::exception&) {
+      return std::nullopt;
+    }
+  }
+  const QVector<QPointF> piece = piecePoints(ref);
+  if (piece.size() == 1) return DimEnd{piece[0], piece[0], true};
+  if (piece.size() == 2) return DimEnd{piece[0], piece[1], false};
+  return std::nullopt;
+}
+
+QPointF SketchEditor::labelOffset(const QString& path) const {
+  const QStringList parts = path.split('.');
+  const json* stored = nullptr;  // points into feature_ / entities_ (never into a copy)
+  if (parts.size() == 2 && parts[0] == "relations") {
+    const auto relations = feature_.find("relations");
+    const int i = parts[1].toInt();
+    if (relations != feature_.end() && relations->is_array() && i >= 0 && i < int(relations->size()) &&
+        (*relations)[size_t(i)].contains("label"))
+      stored = &(*relations)[size_t(i)]["label"];
+  } else if (parts.size() == 3 && parts[0] == "entities") {
+    const int i = parts[1].toInt();
+    if (i >= 0 && i < int(entities_.size())) {
+      const auto labels = entities_[size_t(i)].find("labels");
+      if (labels != entities_[size_t(i)].end() && labels->is_object()) {
+        const auto it = labels->find(parts[2].toStdString());
+        if (it != labels->end()) stored = &*it;
+      }
+    }
+  }
+  if (!stored || !stored->is_array() || stored->size() != 2 || !(*stored)[0].is_number() || !(*stored)[1].is_number()) return {};
+  return {(*stored)[0].get<double>(), (*stored)[1].get<double>()};
+}
+
+void SketchEditor::setLabelOffset(json& feature, const QString& path, QPointF offset) {
+  const QStringList parts = path.split('.');
+  const json xy = json::array({std::round(offset.x() * 1000) / 1000, std::round(offset.y() * 1000) / 1000});
+  if (parts.size() == 2 && parts[0] == "relations") {
+    const int i = parts[1].toInt();
+    if (feature.contains("relations") && i >= 0 && i < int(feature["relations"].size())) feature["relations"][size_t(i)]["label"] = xy;
+  } else if (parts.size() == 3 && parts[0] == "entities") {
+    const int i = parts[1].toInt();
+    if (feature.contains("entities") && i >= 0 && i < int(feature["entities"].size()))
+      feature["entities"][size_t(i)]["labels"][parts[2].toStdString()] = xy;
+  }
+}
+
+QList<QPair<QString, QPointF>> SketchEditor::dimensionLabels() const {
+  QList<QPair<QString, QPointF>> out;
+  for (const Dimension& d : dimensions_)
+    if (d.shown && !d.key.isEmpty()) out << qMakePair(d.key, local(d.hit.center()));
+  return out;
+}
+
+bool SketchEditor::deleteDimension(const QString& path) {
+  const QStringList parts = path.split('.');
+  json next = feature_;
+  ensureEntityIds(next);
+  if (next.contains("relations") && next["relations"].is_array()) upgradeRelationRefs(next);
+  QString label;
+  if (parts.size() == 2 && parts[0] == "relations") {
+    const int i = parts[1].toInt();
+    if (!next.contains("relations") || i < 0 || i >= int(next["relations"].size())) return false;
+    const json gone = next["relations"][size_t(i)];
+    next["relations"].erase(size_t(i));
+    // A model edge or point projected only for this dimension goes with it.
+    std::set<std::string> used;
+    for (const json& relation : next["relations"])
+      for (const char* key : {"a", "b", "guide"})
+        if (relation.contains(key) && relation[key].is_object() && relation[key].value("entity", json()).is_string())
+          used.insert(relation[key]["entity"].get<std::string>());
+    for (const char* key : {"a", "b"}) {
+      if (!gone.contains(key) || !gone[key].is_object() || !gone[key].value("entity", json()).is_string()) continue;
+      const std::string id = gone[key]["entity"].get<std::string>();
+      if (used.count(id)) continue;
+      json& entities = next["entities"];
+      for (size_t k = 0; k < entities.size(); ++k)
+        if (entities[k].value("id", "") == id && entities[k].value("converted", false) && entities[k].value("construction", false)) {
+          entities.erase(k);
+          break;
+        }
+    }
+    label = "Delete dimension";
+  } else if (parts.size() == 3 && parts[0] == "entities") {
+    // An entity's own number (a rectangle's width, a circle's diameter): it becomes free, as an
+    // undimensioned value is in SolidWorks; the shape stays where it is.
+    const int i = parts[1].toInt();
+    if (i < 0 || i >= int(next["entities"].size())) return false;
+    json& e = next["entities"][size_t(i)];
+    const std::string field = parts[2].toStdString();
+    const std::vector<std::string> fields = field == "length" ? std::vector<std::string>{"a", "b"} : std::vector<std::string>{field};
+    if (e.contains("free") && e["free"].is_boolean() && e["free"].get<bool>()) return false;
+    if (!e.contains("free") || !e["free"].is_array()) e["free"] = json::array();
+    for (const std::string& f : fields)
+      if (std::find(e["free"].begin(), e["free"].end(), json(f)) == e["free"].end()) e["free"].push_back(f);
+    if (e.contains("labels") && e["labels"].is_object()) e["labels"].erase(field);
+    label = "Delete dimension";
+  } else {
+    return false;
+  }
+  selectedDimension_.clear();
+  closeValueBox();
+  const std::string id = feature_.value("id", "");
+  json ops = json::array({{{"op", "set"}, {"id", id}, {"path", "entities"}, {"value", next["entities"]}}});
+  if (next.contains("relations")) ops.push_back({{"op", "set"}, {"id", id}, {"path", "relations"}, {"value", next["relations"]}});
+  emitFeature(next, ops, label);
+  notice_ = "Dimension deleted";
+  return true;
 }
 
 void SketchEditor::render(QPainter& painter, const QSize& size) {
@@ -1036,7 +1251,25 @@ void SketchEditor::pressAt(QPointF px) {
   }
   if (tool_ == "select") {
     const int dimension = dimensionAt(px);
-    if (dimension >= 0) { editDimension(dimension); return; }
+    if (dimension >= 0) {  // select it; a drag moves its label, a double-click edits it
+      const Dimension& d = dimensions_[size_t(dimension)];
+      selectedDimension_ = d.key;
+      multi_.clear();
+      selected_ = {};
+      updateRelationBar();
+      if (!d.key.isEmpty()) {
+        labelDrag_ = dimension;
+        labelMoved_ = false;
+        labelFrom_ = local(px);
+        labelBase_ = labelOffset(d.key);
+        pressPx_ = px;
+      }
+      notice_ = d.key.isEmpty() ? "Double-click to change the value"
+                                : "Drag to move the dimension · double-click to change it · Delete removes it";
+      update();
+      return;
+    }
+    selectedDimension_.clear();
     Ref hit = pointRefAt(px);
     if (hit.entity < 0) hit = entityAt(px);
     if (relateMode_ || (pressMods_ & (Qt::ControlModifier | Qt::ShiftModifier))) {  // add to (or take out of) the selection
@@ -1110,6 +1343,14 @@ void SketchEditor::mouseMoveEvent(QMouseEvent* event) {
   }
   hover_ = local(event->position());
   hasHover_ = true;
+  if (labelDrag_ >= 0 && (event->buttons() & Qt::LeftButton)) {  // a dimension's label follows the mouse
+    if (!labelMoved_ && length(event->position() - pressPx_) <= 3) return;
+    labelMoved_ = true;
+    setLabelOffset(feature_, selectedDimension_, labelBase_ + (hover_ - labelFrom_));
+    entities_ = feature_.value("entities", json::array());
+    update();
+    return;
+  }
   hoverSnap_ = tool_ == "select" ? Snap{hover_, ""} : snap(event->position());
   if (!(event->buttons() & Qt::LeftButton)) {
     hoverRef_ = pointRefAt(event->position());
@@ -1145,6 +1386,18 @@ void SketchEditor::mouseMoveEvent(QMouseEvent* event) {
 
 void SketchEditor::mouseReleaseEvent(QMouseEvent* event) {
   if (event->button() == Qt::MiddleButton || event->button() == Qt::RightButton) QApplication::sendEvent(viewer_, event);
+  if (event->button() == Qt::LeftButton && labelDrag_ >= 0) {
+    const bool moved = labelMoved_;
+    labelDrag_ = -1;
+    labelMoved_ = false;
+    if (moved) {  // one undo step for the whole drag
+      const std::string id = feature_.value("id", "");
+      const bool relation = selectedDimension_.startsWith("relations.");
+      const char* path = relation ? "relations" : "entities";
+      emitFeature(feature_, {{"op", "set"}, {"id", id}, {"path", path}, {"value", feature_[path]}}, "Move dimension");
+    }
+    return;
+  }
   if (event->button() == Qt::LeftButton && dragging_) finishDrag();
   if (event->button() == Qt::LeftButton && (bodyArmed_ || bodyDrag_)) {
     const bool moved = bodyDrag_;
@@ -1206,7 +1459,7 @@ bool SketchEditor::startBodyDrag(QPointF px) {
   bool free = false;
   for (const std::string& field : valueFields(e)) free = free || freeField(e, field);
   if (!free) {
-    notice_ = "This is set by its dimensions: click a dimension to change it";
+    notice_ = "This is set by its dimensions: double-click a dimension to change it";
     return false;
   }
   bodyArmed_ = true;
@@ -1322,6 +1575,7 @@ void SketchEditor::dragFromTo(double x0, double y0, double x1, double y1) {
 }
 
 bool SketchEditor::deleteSelected() {
+  if (!selectedDimension_.isEmpty()) return deleteDimension(selectedDimension_);
   if (multi_.size() > 1) {
     // Several picked: each whole entity goes (from the last, so the earlier numbers hold).
     std::set<int> gone;
@@ -1527,6 +1781,18 @@ json SketchEditor::modelReferenceAt(QPointF px) const {
         if (line && d < nearest && length(b - a) > 1e-6) {
           nearest = d;
           best = {{"type", "line"}, {"a", {a.x(), a.y()}}, {"b", {b.x(), b.y()}}, {"construction", true}, {"converted", true}};
+        }
+        if (!line) {  // an arc (a fillet's round corner): its center, as for a circle
+          const QPointF through = point(seg.at("arc").at("through"));
+          if (const std::optional<QPointF> c = arcCenter(a, through, b)) {
+            double onArc = length(px - at(*c));
+            const QVector<QPointF> curve = arcPoints(a, through, b);
+            for (int k = 0; k + 1 < curve.size(); ++k) onArc = std::min(onArc, segmentDistance(px, at(curve[k]), at(curve[k + 1])));
+            if (onArc < nearest) {
+              nearest = onArc;
+              best = fixedPoint(*c);
+            }
+          }
         }
         a = b;
       }
@@ -1742,6 +2008,10 @@ bool SketchEditor::dragPoint(int entity, const QString& field, double x, double 
 
 void SketchEditor::mouseDoubleClickEvent(QMouseEvent* event) {
   if (event->button() == Qt::LeftButton && tool_ == "line") finishChain();
+  if (event->button() == Qt::LeftButton && tool_ == "select" && dimensionAt(event->position()) >= 0) {
+    editDimension(dimensionAt(event->position()));  // SolidWorks' Modify box
+    return;
+  }
   if (event->button() == Qt::LeftButton && tool_ == "select") {  // the whole rectangle / chain, not one side
     const Ref ref = entityAt(event->position());
     if (ref.entity >= 0) {

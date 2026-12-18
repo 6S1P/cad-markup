@@ -733,6 +733,30 @@ int main(int argc, char** argv) {
       auto cancelled = commandRun("sk-edge-cancel", bracket, external + "at=30,4;at=10,4;tool=select");
       check(cancelled["sketchEntities"].toArray().size() == 1 && cancelled["sketchRelations"].toInt() == 0,
             "Leaving Smart Dimension before confirmation adds no construction geometry");
+      // The 17 mm gap is drawn square to the two lines, across where they face each other (y 2..6).
+      const QJsonArray gapLabel = outside["sketchDimensionLabels"].toObject()["relations.0"].toArray();
+      check(gapLabel.size() == 2 && std::abs(gapLabel[0].toDouble() - 21.5) < 0.6 && std::abs(gapLabel[1].toDouble() - 4) < 0.6,
+            "Smart Dimension between parallel lines sits square to them, not slanted (" +
+                QString::number(gapLabel[0].toDouble()) + ", " + QString::number(gapLabel[1].toDouble()) + ")");
+      const QString gap = external + "at=10,4;at=30,4;skvalue=17;tool=select;";
+      auto moved = commandRun("sk-dim-drag", bracket, gap + "skdrag=21.5,4,21.5,9");
+      const QJsonArray stored = moved["sketchRelationList"].toArray()[0].toObject()["label"].toArray();
+      const QJsonArray movedLabel = moved["sketchDimensionLabels"].toObject()["relations.0"].toArray();
+      check(stored.size() == 2 && std::abs(stored[1].toDouble() - 5) < 0.6 && movedLabel.size() == 2 &&
+                std::abs(movedLabel[1].toDouble() - 9) < 0.6 && moved["sketchRelationList"].toArray()[0].toObject()["value"].toDouble() == 17,
+            "dragging a dimension's label moves it (kept in the sketch) and keeps its value");
+      auto deleted = commandRun("sk-dim-delete", bracket, gap + "at=21.5,4;skdelete");
+      check(outside["sketchRelations"].toInt() == 1 && deleted["sketchRelations"].toInt() == 0 &&
+                deleted["sketchEntities"].toArray().size() == 1 && deleted["sketchSelectedDimension"].toString().isEmpty(),
+            "clicking a dimension and pressing Delete removes it (and the model edge projected for it)");
+      // A fillet's round corner offers its center, as a circle does (the bracket's front corner, r 5).
+      auto filletCenter = commandRun("sk-fillet-center", bracket, "sketch=XY;sk-rectangle;at=-10,-10;at=0,0;sk-dimension;at=-28.54,-18.54;at=-5,-10;skvalue=6");
+      bool centerPicked = false;
+      for (const QJsonValue& e : filletCenter["sketchEntities"].toArray()) {
+        const QJsonArray p = e.toObject()["at"].toArray();
+        centerPicked = centerPicked || (p.size() == 2 && std::abs(std::abs(p[0].toDouble()) - 25) < 1e-3 && std::abs(std::abs(p[1].toDouble()) - 15) < 1e-3);
+      }
+      check(centerPicked && filletCenter["sketchRelations"].toInt() == 1, "Smart Dimension picks the center of a fillet's round corner");
       const QString lineDim = "sketch=XY;tool=line;at=0,0;at=20,0;endchain;tool=dimension;at=10,0;at=10,10";
       check(commandRun("sk-dim-box", bracket, lineDim)["sketchValueBox"].toBool(), "Smart Dimension: a line, then a click to place it, opens the value box");
       const QJsonObject dim = only(commandRun("sk-dim-set", bracket, lineDim + ";skvalue=30"));

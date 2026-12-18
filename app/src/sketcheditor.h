@@ -42,6 +42,12 @@ public:
   // Smart Dimension without the mouse: a length (b < 0), or a distance or angle between two
   // entities (or their points, e.g. "b" or "center"), set to `value` (a number or expression).
   bool addDimension(int a, const QString& pointA, int b, const QString& pointB, const QString& value);
+  // Dimensions on the sketch, as in SolidWorks: a click selects one, a double-click edits it,
+  // a drag moves its label (kept in the feature JSON as "label"/"labels") and Delete removes it
+  // (a relation goes; an entity's own number becomes free).
+  QString selectedDimension() const { return selectedDimension_; }
+  bool deleteDimension(const QString& path);
+  QList<QPair<QString, QPointF>> dimensionLabels() const;  // each shown dimension: its path and label (mm)
   // The editor's own toolbar (off when the command bar holds the sketch tools).
   void setToolbarVisible(bool visible);
   // A left click at x, y (mm in the sketch plane), as the mouse would (with snapping).
@@ -68,6 +74,8 @@ public:
   // Sketch Fillet: rounds corner "field" of entity "index" with radius r.
   bool filletCorner(int index, const QString& field, double r, bool chamfer = false);
   const cad::json& entities() const { return entities_; }
+  cad::json relations() const { return feature_.value("relations", cad::json::array()); }
+  QString notice() const { return notice_; }
   int polygonSides() const { return polygonSides_; }
 
 signals:
@@ -96,7 +104,8 @@ private:
   struct Dimension {
     QRectF hit;
     bool shown = true;  // false: a free (undimensioned) value, not drawn or clickable, as in SolidWorks
-    QString path;
+    QString path;  // "relations.N" or "entities.N.<field>" (empty: a line's length, a circle given by r)
+    QString key;   // the label's own name: the path, else "entities.N.length" / "entities.N.r"
     double value = 0;
     int entity = -1;
     int segment = -1;
@@ -118,6 +127,19 @@ private:
   QPointF point(const cad::json& value) const;
   void draw(QPainter& painter);
   void drawDimension(QPainter& painter, QPointF anchor, const QString& text, Dimension dimension);
+  // A dimension label's offset from its default place (sketch mm), stored with the dimension.
+  QPointF labelOffset(const QString& path) const;
+  static void setLabelOffset(cad::json& feature, const QString& path, QPointF offset);
+  // One end of a distance: a point (a point, a circle's center) or a segment, in sketch mm.
+  struct DimEnd {
+    QPointF a, b;
+    bool isPoint = true;
+  };
+  std::optional<DimEnd> dimensionEnd(const cad::json& ref) const;
+  QString selectedDimension_;
+  int labelDrag_ = -1;  // index in dimensions_ of the label being dragged
+  bool labelMoved_ = false;
+  QPointF labelFrom_, labelBase_;  // mm: where the drag started, the offset then
   Ref entityAt(QPointF px) const;
   int dimensionAt(QPointF px) const;
   void editDimension(int index);

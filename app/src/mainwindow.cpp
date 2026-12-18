@@ -4694,6 +4694,14 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       report["previewOverlay"] = viewer_->previewOverlayFaces();
       report["depthHandle"] = viewer_->depthHandleShown() ? viewer_->depthHandleDepth() : 0.0;
       report["sketchEntities"] = sketchEditor_->isVisible() ? sketchEditor_->entities() : json::array();
+      report["sketchSelectedDimension"] = sketchEditor_->selectedDimension().toStdString();
+      {  // each shown dimension label: its key and where it is (sketch mm)
+        json labels = json::object();
+        for (const auto& [key, at] : sketchEditor_->dimensionLabels()) labels[key.toStdString()] = {at.x(), at.y()};
+        report["sketchDimensionLabels"] = labels;
+        report["sketchRelationList"] = sketchEditor_->isVisible() ? sketchEditor_->relations() : json::array();
+        report["sketchNotice"] = sketchEditor_->notice().toStdString();
+      }
       report["sketchStatus"] = sketchEditor_->definitionStatus().toStdString();
       {
         json types = json::array();
