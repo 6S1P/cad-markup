@@ -343,6 +343,9 @@ void MainWindow::buildUi() {
     for (const auto& m : model_->doc().value("meshes", json::array())) if (m.value("id", "") != id.toStdString()) meshes.push_back(m);
     edit({{{"op", "meshes"}, {"value", meshes}}}, "Remove mesh");
   });
+  connect(tree_, &FeatureTree::datumVisibilityChanged, viewer_, [this](const QString& id, bool visible) {
+    viewer_->setBasePlaneVisible(id == "origin" ? "Origin" : id, visible);
+  });
   connect(tree_, &FeatureTree::countChanged, this, [this](int features, int meshes, int sheets) {
     QStringList parts;
     if (features) parts << QString("%1 feature%2").arg(features).arg(features == 1 ? "" : "s");
@@ -1199,10 +1202,6 @@ void MainWindow::toggleDraftAnalysis() {
 }
 
 void MainWindow::placeCorner() {
-  if (referenceControls_ && viewer_) {
-    referenceControls_->move(12, 12);
-    referenceControls_->raise();
-  }
   if (viewPresets_) {
     const QRect v = viewer_->geometry();
     viewPresets_->adjustSize();
@@ -2751,24 +2750,10 @@ QWidget* MainWindow::buildStage() {
   rv->addWidget(clear);
   h->addWidget(rail, 0, Qt::AlignTop);
   h->addWidget(viewer_, 1);
+  for (const QString& datum : {QString("Origin"), QString("XY"), QString("XZ"), QString("YZ")})
+    viewer_->setBasePlaneVisible(datum, true);
 
-  referenceControls_ = new QFrame(viewArea_);
-  referenceControls_->setObjectName("segment");
-  referenceControls_->setAttribute(Qt::WA_NativeWindow);
-  auto* referenceRow = new QHBoxLayout(referenceControls_);
-  referenceRow->setContentsMargins(3, 2, 3, 2);
-  referenceRow->setSpacing(2);
-  for (const QString& plane : {QString("Origin"), QString("XY"), QString("XZ"), QString("YZ")}) {
-    auto* button = new QToolButton(referenceControls_);
-    button->setText(plane);
-    button->setCheckable(true);
-    button->setChecked(true);
-    button->setToolTip("Show or hide the " + plane + (plane == "Origin" ? " origin" : " plane"));
-    referenceRow->addWidget(button);
-    viewer_->setBasePlaneVisible(plane, true);
-    connect(button, &QToolButton::toggled, viewer_, [this, plane](bool visible) { viewer_->setBasePlaneVisible(plane, visible); });
-  }
-  referenceControls_->adjustSize();
+  // Datum visibility is controlled from its feature tree context menu.
 
   // Keep the standard views available in menus, not over the model viewport.
   auto* seg = new QFrame(viewArea_);
@@ -3338,7 +3323,6 @@ void MainWindow::showEditTarget(const json& feature, bool sketch, int pick) {
   details_->tabBar()->hide();
   details_->setCurrentWidget(propertyStack_);
   markupRail_->setVisible(!sketch);
-  referenceControls_->setVisible(!sketch);
   viewPresets_->setVisible(!sketch);
   corner_->setVisible(!sketch);
   sketchCorner_->setVisible(sketch);

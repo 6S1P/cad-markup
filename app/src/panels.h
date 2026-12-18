@@ -57,6 +57,7 @@ signals:
   void partAction(const QString& id, const QString& action);
   void partsSelected(const QStringList& parts);  // Shift / Ctrl click on part rows
   void countChanged(int features, int meshes, int sheets);
+  void datumVisibilityChanged(const QString& id, bool visible);
 
 protected:
   void dropEvent(QDropEvent* e) override;
@@ -88,6 +89,8 @@ private:
   QString filter_;           // the search box: only rows whose name, type or id has it
   bool partHasBoard(const QString& id) const;
   cad::json lastDoc_;        // the document shown (folder menus need every feature's folder)
+  BuildPtr lastBuild_;
+  QSet<QString> hiddenDatums_;
   QSet<QString> hiddenParts_, transparentParts_;  // shown on the part rows (the viewer owns them)
 };
 

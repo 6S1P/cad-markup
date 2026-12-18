@@ -320,6 +320,7 @@ FeatureTree::FeatureTree(QWidget* parent) : QTreeWidget(parent) {
 
 void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& aiChanged) {
   refreshing_ = true;
+  lastBuild_ = build;
   QStringList keep = selectedIds();
   clear();
   std::string rollback = doc.value("rollback", "");
@@ -380,6 +381,7 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
   references->setData(0, CollapsedRole, collapsed_.contains("references"));
   references->setToolTip(0, "Permanent global references. They are not features and never change position in the feature history.");
   references->setFlags(Qt::ItemIsEnabled);
+  references->setData(0, TypeRole, "shown");
   const struct { const char* id; const char* name; const char* type; const char* tip; } datums[] = {
     {"origin", "Origin", "point", "Global origin [0, 0, 0] · the permanent zero point for sketch coordinates"},
     {"XY", "XY plane", "plane", "Permanent global XY datum · use \"XY\" as a sketch plane"},
@@ -393,6 +395,7 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
     it->setData(0, NumRole, datum.id == std::string("origin") ? "O" : "");
     it->setData(0, TypeRole, datum.type);
     it->setData(0, KindRole, "datum");
+    it->setData(0, TypeRole, hiddenDatums_.contains(QString::fromStdString(datum.id)) ? "hidden" : "shown");
     it->setData(0, DepthRole, 1);
     it->setData(0, AncestorsRole, QStringList{"references"});
     it->setToolTip(0, datum.tip);
@@ -874,8 +877,27 @@ void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
   QString id = it ? it->data(0, Qt::UserRole).toString() : QString();
   QMenu m(this);
   if (it && it->data(0, KindRole).toString() == "datum") {
-    auto* permanent = m.addAction("Permanent global reference");
-    permanent->setEnabled(false);
+    const QString datum = it->data(0, IdRole).toString();
+    const bool hidden = hiddenDatums_.contains(datum);
+    m.addAction(hidden ? "Show" : "Hide", [this, datum, hidden]() {
+      if (hidden) hiddenDatums_.remove(datum); else hiddenDatums_.insert(datum);
+      emit datumVisibilityChanged(datum, hidden);
+      refresh(lastDoc_, lastBuild_, {});
+    });
+    m.exec(e->globalPos());
+    return;
+  }
+  if (it && it->data(0, KindRole).toString() == "datumHeader") {
+    const bool allHidden = hiddenDatums_.contains("origin") && hiddenDatums_.contains("XY") &&
+                           hiddenDatums_.contains("XZ") && hiddenDatums_.contains("YZ");
+    m.addAction(allHidden ? "Show all reference geometry" : "Hide all reference geometry", [this, allHidden]() {
+      const QStringList ids = {"origin", "XY", "XZ", "YZ"};
+      for (const QString& datum : ids) {
+        if (allHidden) hiddenDatums_.remove(datum); else hiddenDatums_.insert(datum);
+        emit datumVisibilityChanged(datum, allHidden);
+      }
+      refresh(lastDoc_, lastBuild_, {});
+    });
     m.exec(e->globalPos());
     return;
   }

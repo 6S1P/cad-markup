@@ -280,7 +280,6 @@ private:
   QWidget* welcome_;
   QWidget* viewArea_;
   QWidget* viewPresets_ = nullptr;
-  QWidget* referenceControls_ = nullptr;
   QWidget* sheetArea_ = nullptr;
   SheetView* sheetView_ = nullptr;
   QLabel* sheetTitle_ = nullptr;
