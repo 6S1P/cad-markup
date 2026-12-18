@@ -174,8 +174,12 @@ any other edit. The plan and the full item list are in `docs/MANUAL_MODELING_PLA
     Cavity, Linear / Circular Pattern, Mirror, Reference Geometry (planes, axes, points,
     coordinate systems), and the assembly tools: Mate (coincident, concentric, distance, angle,
     parallel, perpendicular), Move with Triad, Motion Study, Display States, Exploded View.
-  - **Sketch** creates a new profile on a selected flat face or plane. With neither
-    selected, choose a plane from the menu. Select an existing feature in the tree
+  - **Sketch** creates a new profile on a selected flat face or plane (click a blue XY / XZ / YZ
+    plane in the view to select it). With nothing selected, click Sketch, then the plane or
+    face to sketch on (the planes light up orange under the mouse; Esc cancels). Extruded /
+    Revolved Boss or Cut with no sketch selected works the same way: click a sketch in the
+    tree to use it, or a plane / face to draw a new profile, which the feature continues with
+    once you exit the sketch. Select an existing feature in the tree
     for **Edit Sketch** or **Edit Feature** when available. The active drawing tool
     stays highlighted. Press Esc to back out, ✓ to keep the sketch, or ✕ to discard it.
     Choose **Extrude** in the Sketch tab to preview a boss directly. Tools include Smart

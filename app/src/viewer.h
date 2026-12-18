@@ -115,6 +115,15 @@ public:
   // Reference geometry shown with the model: planes as see-through squares, axes as lines.
   void setRefGeometry(const std::vector<cad::Frame>& planes, const std::vector<std::pair<cad::Vec3, cad::Vec3>>& axes);
   void setBasePlaneVisible(const QString& plane, bool visible);
+  // The blue XY / XZ / YZ plane under p ("" = none). With preferPlane the nearer of plane and model
+  // wins; else a plane only counts where the model is not under the cursor.
+  QString basePlaneAt(const QPointF& p, bool preferPlane);
+  // A click on a blue plane selects it (Sketch then sketches on it); "" = none selected.
+  QString selectedBasePlane() const { return selectedBasePlane_; }
+  void clearSelectedBasePlane();
+  // Choosing where to sketch: the planes light up under the mouse and win over the model behind them.
+  void setPlanePicking(bool on, const QString& hint = {});
+  bool planePicking() const { return planePicking_; }
   int refGeometryCount() const { return int(refObjs_.size()); }
   // While a feature is edited its faces are drawn yellow, as SolidWorks previews a feature.
   void setPreviewFeature(const QString& id);
@@ -226,6 +235,7 @@ signals:
   void triadTypeRequested(const QString& part, int axis, bool rotate);  // a double-click on an arrow
   void pointTypeRequested();  // a right-click while picking points: type one
   void pointPicked(const P3& point);
+  void basePlanePicked(const QString& plane);  // a click on a blue plane ("XY", "XZ", "YZ")
   void hintChanged(const QString& hint);
   void viewChanged();
 
@@ -294,6 +304,9 @@ private:
   QHash<int, QColor> faceColors_;
   void applyFaceColors();
   bool pointMode_ = false;
+  bool planePicking_ = false;
+  QString planePickHint_, selectedBasePlane_, hoverBasePlane_;
+  void styleBasePlanes();
   P3 lastPoint_{};
   bool hasLastPoint_ = false;
   std::vector<Handle(AIS_InteractiveObject)> polyObjs_, sketch3dObjs_;

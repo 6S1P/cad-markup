@@ -30,6 +30,7 @@ public:
   QList<Command> commands(const QString& tab) const;  // for the S shortcut box
   const Command* command(const QString& id) const;
   QToolButton* button(const QString& id) const { return buttons_.value(id); }
+  QToolButton* tabButtonFor(const QString& id) const;  // the tab that shows that command's button
   void setChecked(const QString& id, bool checked);  // a tool that stays on (sketch line, ...)
   void refreshIcons();
 

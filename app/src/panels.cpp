@@ -770,6 +770,20 @@ QPair<QString, QString> FeatureTree::editTargets(const QString& id) const {
   return targets;
 }
 
+QRect FeatureTree::rowRect(const QString& id) const {
+  for (int i = 0; i < topLevelItemCount(); ++i)
+    if (topLevelItem(i)->data(0, IdRole).toString() == id) return visualItemRect(topLevelItem(i));
+  return {};
+}
+
+QString FeatureTree::selectedDatum() const {
+  for (auto* it : selectedItems()) {
+    const QString id = it->data(0, IdRole).toString();
+    if (it->data(0, KindRole).toString() == "datum" && id != "origin") return id;
+  }
+  return {};
+}
+
 QStringList FeatureTree::selectedIds() const {
   QStringList out;
   for (auto* it : selectedItems()) {

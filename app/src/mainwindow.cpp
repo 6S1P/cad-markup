@@ -85,6 +85,19 @@
 using cad::json;
 
 namespace {
+// A person's click, for test runs: the mouse moves there, presses and lets go (through
+// QApplication, so the focus moves as it does for a real click).
+void humanClick(QWidget* w, const QPoint& at) {
+  if (!w) return;
+  const QPointF p(at), g(w->mapToGlobal(at));
+  QMouseEvent move(QEvent::MouseMove, p, g, Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+  QApplication::sendEvent(w, &move);
+  QMouseEvent press(QEvent::MouseButtonPress, p, g, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+  QApplication::sendEvent(w, &press);
+  QMouseEvent release(QEvent::MouseButtonRelease, p, g, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+  QApplication::sendEvent(w, &release);
+}
+
 // "Start from a plate": a 60 x 40 x 10 plate with its sizes as parameters.
 json plateDocument() {
   return json::parse(R"({"version": 1, "units": "mm", "parameters": {"width": 60, "depth": 40, "thickness": 10},
@@ -380,6 +393,27 @@ void MainWindow::buildUi() {
       if (s.value("id", "") == id.toStdString()) { s["name"] = name.toStdString(); editSheet(s, "Rename sheet"); }
   });
   connect(tree_, &FeatureTree::selectionIds, this, [this](const QStringList& ids) {
+    if (!planePick_.isEmpty()) {  // choosing where to sketch (or, for Extrude, which sketch): a row is the answer
+      const QString mode = planePick_;
+      std::string plane = tree_->selectedDatum().toStdString();
+      QString sketch;
+      for (const QString& id : ids)
+        for (const auto& f : model_->doc().value("features", json::array()))
+          if (f.value("id", "") == id.toStdString()) {
+            if (plane.empty() && f.value("type", "") == "plane") plane = id.toStdString();
+            if (sketch.isEmpty() && f.value("type", "") == "sketch" && mode != "sketch") sketch = id;
+          }
+      // After the tree's own click handling: the new feature refreshes the tree.
+      if (!sketch.isEmpty()) {
+        endPlanePick();
+        QTimer::singleShot(0, this, [this, mode, sketch]() { tree_->selectIds({sketch}); insertFeature(mode); });
+        return;
+      }
+      if (!plane.empty()) {
+        QTimer::singleShot(0, this, [this, mode, plane]() { planePicked(mode, plane); });
+        return;
+      }
+    }
     if (!ids.isEmpty() && stageStack_->currentWidget() == sheetArea_) updateStage(true);
     viewer_->highlightFeatures(ids);
     showProperties(ids.value(0));
@@ -395,7 +429,20 @@ void MainWindow::buildUi() {
   connect(viewer_, &Viewer::picked, this, [this](const QList<Pick>&) {
     if (editId_.isEmpty()) updateDepthHandle();  // Instant3D arrow on a picked extrude face
   });
+  connect(viewer_, &Viewer::basePlanePicked, this, [this](const QString& plane) {
+    if (!planePick_.isEmpty()) planePicked(planePick_, plane.toStdString());
+    else noteStatus(QString("%1 plane selected · Sketch sketches on it").arg(plane));
+  });
   connect(viewer_, &Viewer::picked, this, [this](const QList<Pick>& picks) {
+    if (!planePick_.isEmpty() && editId_.isEmpty()) {  // a face clicked while choosing where to sketch
+      for (const Pick& p : picks)
+        if (p.kind == "face" && p.index >= 0) {
+          const QString mode = planePick_;
+          endPlanePick();
+          sketchOnFace(p.index, mode);
+          return;
+        }
+    }
     if (!editId_.isEmpty() && editPrePick_ && !editPanel_->pickKind().isEmpty()) {
       // The view keeps the whole selection (the feature's edges plus the click), so toggle the one
       // the click changed: a new edge is added, one that was there is taken out.
@@ -514,7 +561,7 @@ QWidget* MainWindow::buildCommandBar() {
   commands_ = new CommandBar(this);
   using C = CommandBar::Command;
   const QString F = "Features", S = "Sketch", E = "Evaluate", M = "Markup";
-  commands_->addCommand(F, C{"extrude", "extrude", "Extruded\nBoss/Base", "Extrude a sketch into a solid (select the sketch first)"});
+  commands_->addCommand(F, C{"extrude", "extrude", "Extruded\nBoss/Base", "Extrude the selected sketch, or click one (or a plane for a new sketch) after"});
   commands_->addCommand(F, C{"revolve", "revolve", "Revolved\nBoss/Base", "Revolve a sketch around an axis"});
   commands_->addCommand(F, C{"sweep", "sweep", "Swept\nBoss/Base", "Sweep a profile sketch along a path sketch (select both, profile first)"});
   commands_->addCommand(F, C{"loft", "loft", "Lofted\nBoss/Base", "Loft through profile sketches (select them in order)"});
@@ -560,7 +607,7 @@ QWidget* MainWindow::buildCommandBar() {
                       C{"ref-point", "point", "Point", "A point (the center of a picked face), usable as Up To Vertex"}});
 
   commands_->addCommand(S, C{"sketch", "sketch", "Sketch",
-                             "Create a new sketch on the selected flat face or choose a plane"});
+                             "Sketch on the selected plane or flat face, or click one after"});
   commands_->addCommand(S, C{"sketch-extrude", "extrude", "Extrude", "Finish this sketch and preview a boss extrusion"})->hide();
   commands_->addCommand(S, C{"sk-dimension", "dimension", "Smart\nDimension", "Dimension a line, circle, distance or angle"});
   commands_->addCommand(S, C{"sketch3d-draw", "sketch", "3D\nSketch", "Draw a 3D sketch by hand: click points on the model or in space; click again to finish"});
@@ -636,6 +683,7 @@ void MainWindow::runCommand(const QString& id) {
                                                  "sweep", "loft", "draft", "rib", "wrap", "thicken", "cavity", "base-flange", "edge-flange", "flat-pattern", "knit", "trim", "structural-member", "chamfer", "shell", "linear-pattern", "circular-pattern", "mirror",
                                                  "ref-plane", "ref-axis", "ref-midplane", "ref-csys", "ref-point"};
   if (id == "sketch-extrude") { runCommand("extrude"); return; }
+  if (!planePick_.isEmpty() && id != "sketch" && !id.startsWith("sk-")) endPlanePick();  // another command: stop choosing
   if (featureCommands.contains(id)) {
     lastCommand_ = id;
     insertFeature(id);
@@ -647,7 +695,7 @@ void MainWindow::runCommand(const QString& id) {
       if (tool == "construction") { noteStatus("Create a sketch or choose Edit Sketch in the tree"); return; }
       // As in SolidWorks: a sketch tool with no sketch open starts one (on the selected face or
       // sketch, else the plane you pick) with that tool ready.
-      runCommand("sketch");
+      if (planePick_ != "sketch") runCommand("sketch");
       if (editId_.isEmpty() || editMode_ != "sketch") { pendingSketchTool_ = tool; return; }
     }
     if (tool == "construction") { sketchEditor_->toggleConstruction(); return; }
@@ -666,13 +714,17 @@ void MainWindow::runCommand(const QString& id) {
     // A face pick also selects its owning feature in the tree.
     for (const Pick& p : viewer_->picks())
       if (p.kind == "face" && p.index >= 0) { sketchOnFace(p.index); return; }
+    if (!viewer_->selectedBasePlane().isEmpty()) { newSketch(viewer_->selectedBasePlane().toStdString()); return; }
+    if (!tree_->selectedDatum().isEmpty()) { newSketch(tree_->selectedDatum().toStdString()); return; }
     for (const QString& sel : tree_->selectedIds())
       for (const auto& f : model_->doc().value("features", json::array()))
         if (f.value("type", "") == "plane" && f.value("id", "") == sel.toStdString()) {
           newSketch(sel.toStdString());
           return;
         }
-    showPlaneMenu();
+    // Nothing selected: as in SolidWorks, the next click on a plane or a flat face says where.
+    if (planePick_ == "sketch") { endPlanePick(); noteStatus("Sketch cancelled"); return; }
+    beginPlanePick("sketch");
     return;
   }
   if (id == "measure" || id == "pin" || id == "pen" || id == "arrow" || id == "erase") { setTool(id); return; }
@@ -769,6 +821,7 @@ void MainWindow::insertFeature(const QString& command) {
   if (!kind.type) return;
   // In a sketch, Extrude / Revolve use that sketch (and close it), as in SolidWorks.
   QString sketchId = !editId_.isEmpty() && editMode_ == "sketch" ? editId_ : QString();
+  pendingFeature_.clear();  // this command is the one to run, not the one waiting for the sketch
   if (!editId_.isEmpty()) acceptEdit();
   const json& doc = model_->doc();
   const json features = doc.value("features", json::array());
@@ -798,8 +851,8 @@ void MainWindow::insertFeature(const QString& command) {
   json f = {{"type", type}};
   std::string part;
   if (type == "extrude" || type == "revolve") {
-    if (sketchId.isEmpty()) {
-      noteStatus(QString("Select a sketch first, then click %1").arg(QString(kind.name).replace('-', ' ')));
+    if (sketchId.isEmpty()) {  // as in SolidWorks: pick the sketch now, or a plane for a new one
+      beginPlanePick(command);
       return;
     }
     f["sketch"] = sketchId.toStdString();
@@ -982,28 +1035,67 @@ void MainWindow::insertFeature(const QString& command) {
   showEditTarget(f, false, picks.value(0, -1));
 }
 
-void MainWindow::showPlaneMenu() {
-  auto* menu = new QMenu(this);
-  menu->setAttribute(Qt::WA_DeleteOnClose);
-  menu->addSection("Sketch on");
-  for (const auto& [label, plane] : {std::pair<const char*, const char*>{"Front Plane", "XZ"}, {"Top Plane", "XY"}, {"Right Plane", "YZ"}}) {
-    const std::string p = plane;
-    menu->addAction(theme::icon("plane"), label, this, [this, p]() { newSketch(p); });
+// Sketch, or Extrude / Revolve with no sketch: the next click on a blue plane, a flat face or a
+// plane in the tree (for a feature also a sketch in the tree) says what to use, as in SolidWorks.
+void MainWindow::beginPlanePick(const QString& mode) {
+  if (!editId_.isEmpty()) acceptEdit();
+  planePick_ = mode;
+  const QString name = mode == "extrude" ? "Extruded Boss/Base" : mode == "extrude-cut" ? "Extruded Cut" : mode == "revolve" ? "Revolved Boss/Base" : "Revolved Cut";
+  const QString hint = mode == "sketch"
+      ? "Sketch: click a plane (blue) or a flat face to sketch on · Esc cancels"
+      : name + ": click a sketch in the tree to use it, or a plane (blue) / flat face to draw a new one · Esc cancels";
+  tree_->selectIds({});  // so the click on a row is a change of selection
+  viewer_->setPlanePicking(true, hint);
+}
+
+void MainWindow::endPlanePick() {
+  if (planePick_.isEmpty()) return;
+  planePick_.clear();
+  viewer_->setPlanePicking(false);
+}
+
+// A new sketch on the plane picked for mode; a feature command runs on it when the sketch is closed.
+// mode by value: callers pass planePick_, which endPlanePick clears.
+void MainWindow::planePicked(QString mode, const json& plane) {
+  endPlanePick();
+  newSketch(plane);
+  if (mode == "sketch" || editId_.isEmpty()) return;  // (the sketch opens for drawing after its rebuild)
+  pendingFeature_ = mode;
+  noteStatus("Draw the profile, then Exit Sketch: " + QString(mode).replace('-', ' ') + " continues with it");
+}
+
+json MainWindow::interactionState() const {
+  json s = {{"editing", editId_.toStdString()}, {"editMode", editMode_.toStdString()}, {"planePick", planePick_.toStdString()},
+            {"pendingFeature", pendingFeature_.toStdString()}, {"selectedBasePlane", viewer_->selectedBasePlane().toStdString()},
+            {"hint", hint_->text().toStdString()}};
+  json selected = json::array();
+  for (const QString& id : tree_->selectedIds()) selected.push_back(id.toStdString());
+  s["selected"] = selected;
+  json kinds = json::object();  // feature id -> type, each sketch's plane, each feature's sketch
+  for (const auto& f : model_->doc().value("features", json::array())) {
+    kinds[f.value("id", "")] = f.value("type", "");
+    if (f.value("type", "") == "sketch" && f.contains("plane")) kinds[f.value("id", "") + ".plane"] = f["plane"];
+    if (f.contains("sketch") && f["sketch"].is_string()) kinds[f.value("id", "") + ".sketch"] = f["sketch"];
   }
-  for (const auto& f : model_->doc().value("features", json::array()))
-    if (f.value("type", "") == "plane" && !f.value("suppressed", false)) {
-      const std::string id = f.value("id", "");
-      menu->addAction(theme::icon("plane"), QString::fromStdString(f.value("name", id)), this, [this, id]() { newSketch(id); });
-    }
-  menu->addSeparator();
-  menu->addAction("Or select a flat face, then click Sketch")->setEnabled(false);
-  menu->popup(QCursor::pos());
+  s["featureKinds"] = kinds;
+  if (const BuildPtr b = model_->last()) s["volume"] = b->volume;
+  QWidget* focus = QApplication::focusWidget();
+  s["focus"] = focus ? focus->metaObject()->className() : "";
+  json problems = json::array();
+  for (const QString& p : demoProblems_) problems.push_back(p.toStdString());
+  s["stepProblems"] = problems;
+  return s;
 }
 
 // The picked face's plane, as a rule that survives rebuilds: the face made by that feature,
 // flat, nearest its center.
-void MainWindow::sketchOnFace(int face) {
-  if (model_->busy()) { noteStatus("Wait for the rebuild, then click Sketch again"); return; }
+void MainWindow::sketchOnFace(int face, const QString& pickMode) {
+  if (model_->busy()) {
+    if (!pickMode.isEmpty()) beginPlanePick(pickMode);
+    noteStatus("Wait for the rebuild, then click again");
+    return;
+  }
+  facePending_ = true;
   model_->onKernel<json>([face](cad::Kernel& k, BuildPtr b) -> json {
     if (!b || !b->body) return {{"error", "There is no solid to sketch on"}};
     const auto& faces = k.faces(b->body);
@@ -1013,14 +1105,21 @@ void MainWindow::sketchOnFace(int face) {
     json sel = {{"type", "plane"}, {"near", json::array({json::array({info.centroid.x, info.centroid.y, info.centroid.z})})}};
     if (face < int(b->faceOwner.size()) && !b->faceOwner[size_t(face)].empty()) sel["feature"] = b->faceOwner[size_t(face)];
     return {{"plane", {{"face", sel}}}};
-  }).then(this, [this](const json& result) {
-    if (result.contains("error")) { noteStatus(QString::fromStdString(result["error"].get<std::string>())); return; }
-    newSketch(result["plane"]);
+  }).then(this, [this, pickMode](const json& result) {
+    facePending_ = false;
+    if (result.contains("error")) {
+      if (!pickMode.isEmpty()) beginPlanePick(pickMode);  // keep choosing
+      noteStatus(QString::fromStdString(result["error"].get<std::string>()));
+      return;
+    }
+    if (!pickMode.isEmpty()) planePicked(pickMode, result["plane"]);
+    else newSketch(result["plane"]);
   });
 }
 
 void MainWindow::newSketch(const json& plane) {
   if (!editId_.isEmpty()) acceptEdit();
+  viewer_->clearSelectedBasePlane();  // used: the next Sketch asks again
   const json& doc = model_->doc();
   const json features = doc.value("features", json::array());
   int number = 1;
@@ -1170,6 +1269,12 @@ QString MainWindow::featureTip(const QString& featureId) const {
 }
 
 void MainWindow::escapeStep() {
+  if (!planePick_.isEmpty()) {
+    endPlanePick();
+    pendingSketchTool_.clear();
+    noteStatus("Cancelled");
+    return;
+  }
   if (model_->busy() && stopRebuild_->isVisible()) { stopRebuild_->click(); return; }
   if (viewer_->draftAnalysis()) { toggleDraftAnalysis(); return; }
   if (exploded_) { toggleExplode(); return; }
@@ -3426,16 +3531,24 @@ void MainWindow::openSketchEditor(const QString& id) {
 void MainWindow::acceptEdit() {
   if (editId_.isEmpty()) return;
   if (editMode_ == "sketch" && sketchEditor_->tool() == "line") sketchEditor_->finishChain();
+  // Extrude with nothing selected, then a plane: closing the new sketch carries on with the extrude.
+  const QString feature = editMode_ == "sketch" ? std::exchange(pendingFeature_, QString()) : QString();
+  const QString sketch = editId_;
   editPanel_->flush();
   const json rollback = editDocBefore_.value("rollback", json());
   edit({{{"op", "rollback"}, {"id", rollback}}}, "Edit " + ownerLabel(editId_), editGroup_);
   model_->history().closeGroup();
   finishEditUi();
   updateUndo();
+  if (!feature.isEmpty()) {
+    tree_->selectIds({sketch});
+    insertFeature(feature);
+  }
 }
 
 void MainWindow::cancelEdit() {
   if (editId_.isEmpty()) return;
+  pendingFeature_.clear();
   closingEdit_ = true;
   editPanel_->discardPending();
   const QString group = editGroup_;
@@ -4281,6 +4394,51 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
           if (v.size() == 4) sketchEditor_->dragFromTo(v[0].toDouble(), v[1].toDouble(), v[2].toDouble(), v[3].toDouble());
         }
         else if (item == "skdelete") sketchEditor_->deleteSelected();  // the Delete key in the sketch
+        // Steps a person takes, through the real widgets: the mouse moves, presses and lets go on
+        // the button, tree row or view; keys go to whatever has the focus then.
+        else if (item.startsWith("viewclick=")) {  // viewclick=x,y,z: a click in the 3D view at that model point
+          const QStringList c = item.mid(10).split(',');
+          if (c.size() == 3) humanClick(viewer_, viewer_->toScreenPublic(P3{c[0].toDouble(), c[1].toDouble(), c[2].toDouble()}).toPoint());
+        }
+        else if (item.startsWith("click=")) {  // click=extrude: its tab (if not shown), then its button
+          const QString id = item.mid(6);
+          QToolButton* tab = commands_->tabButtonFor(id);
+          if (tab && !tab->isChecked()) humanClick(tab, tab->rect().center());
+          QToolButton* b = commands_->button(id);
+          if (b && b->isVisible() && b->isEnabled() && !b->menu()) humanClick(b, b->rect().center());
+          else demoProblems_ << "click=" + id + ": no button to click";
+        }
+        else if (item.startsWith("treeclick=")) {  // treeclick=XZ: a click on that row's name
+          const QRect r = tree_->rowRect(item.mid(10));
+          if (r.isValid()) humanClick(tree_->viewport(), QPoint(r.left() + r.width() / 3, r.center().y()));
+          else demoProblems_ << item + ": no such row";
+        }
+        else if (item.startsWith("key=")) {  // key=Escape / Ctrl+Alt+M: pressed with the focus where it is
+          const QKeySequence k(item.mid(4));
+          bool custom = false;  // a custom shortcut (sent events do not reach Qt's shortcut map)
+          for (QAction* a : customKeys_)
+            if (!k.isEmpty() && a->shortcut() == k) { a->trigger(); custom = true; }
+          QWidget* target = QApplication::focusWidget() ? QApplication::focusWidget() : static_cast<QWidget*>(this);
+          if (!custom && !k.isEmpty())
+            for (QEvent::Type type : {QEvent::KeyPress, QEvent::KeyRelease}) {
+              QKeyEvent e(type, k[0].key(), k[0].keyboardModifiers());
+              QApplication::sendEvent(target, &e);
+            }
+        }
+        else if (item.startsWith("checkpoint=")) {  // what a test checks, now, in <shot>-<name>.json (one run, many scenarios)
+          QString base = path;
+          base.replace(QRegularExpression(R"(\.png$)", QRegularExpression::CaseInsensitiveOption), "");
+          QFile cf(base + "-" + item.mid(11) + ".json");
+          if (cf.open(QIODevice::WriteOnly)) cf.write(QByteArray::fromStdString(interactionState().dump(2)));
+        }
+        else if (item == "reload") {  // start the next scenario from the file as saved
+          endPlanePick();
+          pendingSketchTool_.clear();
+          viewer_->clearPicks();
+          tree_->selectIds({});
+          openFile(model_->path());
+          model_->markSaved();
+        }
         else if (item.startsWith("skadd=")) {  // skadd=x,y: a Ctrl-click in the sketch (adds to the selection)
           sketchEditor_->clickAt(item.mid(6).section(',', 0, 0).toDouble(), item.mid(6).section(',', 1).toDouble(), Qt::ControlModifier);
         }
@@ -4422,10 +4580,6 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
           }
         }
         else if (item.startsWith("shortcut=")) setCustomShortcut(item.mid(9).section(':', 0, 0), QKeySequence(item.mid(9).section(':', 1)));
-        else if (item.startsWith("key=")) {  // key=Ctrl+Alt+M: press it in the window
-          const QKeySequence k(item.mid(4));
-          for (QAction* a : customKeys_) if (a->shortcut() == k) a->trigger();
-        }
         else if (item.startsWith("gesture=")) viewer_->gestureTo(item.mid(8).section(',', 0, 0).toDouble(), item.mid(8).section(',', 1).toDouble());
         else if (item.startsWith("fold=")) { editPanel_->setGroupCollapsed(item.mid(5), true); QApplication::processEvents(); }
         else if (item.startsWith("unfold=")) editPanel_->setGroupCollapsed(item.mid(7), false);
@@ -4503,11 +4657,12 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
           if (value.startsWith("{") || value.startsWith("[")) v = json::parse(value.toStdString(), nullptr, false);
           edit({{{"op", "set"}, {"id", editId_.toStdString()}, {"path", path.toStdString()}, {"value", v}}}, "Edit " + ownerLabel(editId_), editGroup_);
         } else runCommand(item);
+        QApplication::processEvents();  // what the step queued (a tree pick finishes after its click), as for a person
         QElapsedTimer waited;
         waited.start();
         while ((model_->busy() || !model_->last() || model_->last()->version != model_->version()) && waited.elapsed() < 30000)
           QApplication::processEvents(QEventLoop::AllEvents, 20);
-        while (item == "sketch" && editId_.isEmpty() && waited.elapsed() < 5000)  // a face sketch asks the kernel first
+        while (((item == "sketch" && editId_.isEmpty()) || facePending_) && waited.elapsed() < 5000)  // a face sketch asks the kernel first
           QApplication::processEvents(QEventLoop::AllEvents, 20);
         // Picks made before the command are added one by one, each after a rebuild.
         while ((pendingEditPick_ >= 0 || !queuedPicks_.isEmpty() || pickJobs_ > 0 || editSelectionBusy_ || model_->busy()) &&
@@ -4625,6 +4780,8 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       for (const QString& id : tree_->selectedIds()) selected.push_back(id.toStdString());
       report["selected"] = selected;
       report["editing"] = editId_.toStdString();
+      report["editMode"] = editMode_.toStdString();
+      report.update(interactionState());
       report["editPicks"] = int(editSelectionIds_.size());
       report["sketchToolChecked"] = commands_->button("sk-" + sketchEditor_->tool()) && commands_->button("sk-" + sketchEditor_->tool())->isChecked();
       report["sketchTool"] = sketchEditor_->tool().toStdString();

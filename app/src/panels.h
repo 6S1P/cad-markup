@@ -39,6 +39,8 @@ public:
   void setHoverPart(const QString& id);
   void setPartStates(const QSet<QString>& hidden, const QSet<QString>& transparent);
   QStringList selectedIds() const;
+  QString selectedDatum() const;  // a selected XY / XZ / YZ row ("" = none)
+  QRect rowRect(const QString& id) const;  // that row (feature or reference plane) in viewport coordinates
   QPair<QString, QString> editTargets(const QString& id) const;
   int numberOf(const QString& featureId) const;  // the #number shown in the tree (0 = none)
   QString idOfNumber(int number) const;          // the feature shown as #number (empty = none)

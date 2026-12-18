@@ -169,6 +169,7 @@ void Viewer::setMarkup(Markup* markup) {
 QString Viewer::hint() const {
   if (!hoverComponent_.isEmpty()) return hoverComponent_;  // the imported component under the mouse
   if (!recalled_.isEmpty()) return "Showing the marks of a sent message · Esc hides them";
+  if (planePicking_) return planePickHint_;
   if (tool_ == "pin") return "Click the model to pin a note";
   if (tool_ == "pen") return "Draw on the model · middle-drag to rotate";
   if (tool_ == "arrow") return "Drag from the surface to show a direction · click for an arrow at the surface";
