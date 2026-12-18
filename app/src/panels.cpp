@@ -875,8 +875,10 @@ bool FeatureTree::partHasBoard(const QString& id) const {
 void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
   auto* it = itemAt(e->pos());
   QString id = it ? it->data(0, Qt::UserRole).toString() : QString();
+  const QString kind = it ? it->data(0, KindRole).toString() : QString();
+  const bool globalDatum = id == "origin" || id == "XY" || id == "XZ" || id == "YZ";
   QMenu m(this);
-  if (it && it->data(0, KindRole).toString() == "datum") {
+  if (it && (kind == "datum" || globalDatum)) {
     const QString datum = it->data(0, IdRole).toString();
     const bool hidden = hiddenDatums_.contains(datum);
     m.addAction(hidden ? "Show" : "Hide", [this, datum, hidden, it]() {
@@ -888,7 +890,7 @@ void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
     m.exec(e->globalPos());
     return;
   }
-  if (it && it->data(0, KindRole).toString() == "datumHeader") {
+  if (it && (kind == "datumHeader" || it->data(0, HeaderKeyRole).toString() == "references")) {
     const bool allHidden = hiddenDatums_.contains("origin") && hiddenDatums_.contains("XY") &&
                            hiddenDatums_.contains("XZ") && hiddenDatums_.contains("YZ");
     m.addAction(allHidden ? "Show all reference geometry" : "Hide all reference geometry", [this, allHidden]() {
