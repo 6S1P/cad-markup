@@ -637,7 +637,7 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
   } else if (type_ == "sketch") {
     consumed_ << "plane" << "entities" << "relations";
     addPlaneField("plane", "Plane");
-    auto* note = new QLabel("The 2D view is normal to the sketch. Click a dimension to enter a number, or enable Use expression in its dialog. Relation tools: parallel, perpendicular, collinear, tangent, equal and symmetry.", form_);
+    auto* note = new QLabel("The 2D view is normal to the sketch. Double-click a dimension to enter a number or an expression; drag it to move it, Delete removes it. Relation tools: parallel, perpendicular, collinear, tangent, equal and symmetry.", form_);
     note->setWordWrap(true);
     note->setObjectName("panelHint");
     rows_->addRow(note);

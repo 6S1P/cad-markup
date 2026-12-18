@@ -197,7 +197,10 @@ any other edit. The plan and the full item list are in `docs/MANUAL_MODELING_PLA
   vertical, coincident; or by hand) and Smart Dimensions (length, distance, angle, diameter).
   In Smart Dimension, cyan marks the next pick and orange marks selected geometry.
   Pick a sketch element and a straight model edge, endpoint, circular hole or origin
-  in either order. Circular edges use the center. Enter stores the projected reference
+  in either order. Circular edges and a fillet's round corners use the center. A distance
+  between parallel lines (or a point and a line) is drawn square to them, with extension lines.
+  Click a dimension to select it: drag moves its label, double-click changes the value, Delete
+  removes it (an entity's own number becomes free). Enter stores the projected reference
   as fixed construction geometry. It stays at that location if the source model changes.
   Esc cancels before adding the reference.
   Under-defined geometry is blue and can be dragged; fully defined is black, and the status bar
