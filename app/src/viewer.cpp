@@ -1213,8 +1213,11 @@ int Viewer::shownObjects() const {
   AIS_ListOfInteractive all;
   ctx_->DisplayedObjects(all);
   int n = 0;
-  for (const auto& o : all)
-    if (Handle(AIS_Shape)::DownCast(o)) ++n;
+  for (const auto& o : all) {
+    bool basePlane = false;  // Origin and the XY/XZ/YZ planes are helpers, not the model's shapes
+    for (const auto& b : basePlaneObjs_) basePlane = basePlane || b == o;
+    if (!basePlane && Handle(AIS_Shape)::DownCast(o)) ++n;
+  }
   return n;
 }
 
@@ -1499,6 +1502,7 @@ void Viewer::setBasePlaneVisible(const QString& plane, bool visible) {
       obj->SetColor(color);
       obj->SetTransparency(transparency);
       obj->SetWidth(1.5);
+      obj->SetInfiniteState(true);  // a helper, like the view cube: Fit zooms to the model, not to the planes
       ctx_->Display(obj, AIS_Shaded, AIS_Shape::SelectionMode(TopAbs_FACE), false);
       ctx_->Deactivate(obj);
       basePlaneObjs_[plane] = obj;
