@@ -879,10 +879,11 @@ void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
   if (it && it->data(0, KindRole).toString() == "datum") {
     const QString datum = it->data(0, IdRole).toString();
     const bool hidden = hiddenDatums_.contains(datum);
-    m.addAction(hidden ? "Show" : "Hide", [this, datum, hidden]() {
+    m.addAction(hidden ? "Show" : "Hide", [this, datum, hidden, it]() {
       if (hidden) hiddenDatums_.remove(datum); else hiddenDatums_.insert(datum);
+      it->setData(0, TypeRole, hidden ? "shown" : "hidden");
+      it->setForeground(0, hidden ? palette().brush(QPalette::Text) : palette().brush(QPalette::Disabled, QPalette::Text));
       emit datumVisibilityChanged(datum, hidden);
-      refresh(lastDoc_, lastBuild_, {});
     });
     m.exec(e->globalPos());
     return;
@@ -894,9 +895,15 @@ void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
       const QStringList ids = {"origin", "XY", "XZ", "YZ"};
       for (const QString& datum : ids) {
         if (allHidden) hiddenDatums_.remove(datum); else hiddenDatums_.insert(datum);
+        for (int row = 0; row < topLevelItemCount(); ++row) {
+          auto* child = topLevelItem(row);
+          if (child->data(0, KindRole).toString() != "datum" || child->data(0, IdRole).toString() != datum) continue;
+          child->setData(0, TypeRole, allHidden ? "shown" : "hidden");
+          child->setForeground(0, allHidden ? palette().brush(QPalette::Text) : palette().brush(QPalette::Disabled, QPalette::Text));
+          break;
+        }
         emit datumVisibilityChanged(datum, allHidden);
       }
-      refresh(lastDoc_, lastBuild_, {});
     });
     m.exec(e->globalPos());
     return;
