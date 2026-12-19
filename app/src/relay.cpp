@@ -779,7 +779,12 @@ QFuture<json> Relay::callTool(const QString& sid, const QString& name, const jso
         }
         QString head = !r->error.isEmpty() ? "Rebuild failed: " + r->error
                        : errors ? QString("Applied, but %1 feature(s) failed. Fix them before replying:").arg(errors)
-                                : QString("Applied and rebuilt OK. Volume %1 mm³, %2 faces.").arg(fmt(r->volume)).arg(r->faceCount);
+                                : QString("Applied and rebuilt OK. Volume %1 mm³, %2 faces").arg(fmt(r->volume)).arg(r->faceCount) +
+                                      // The box shows at once whether a sketch plane or extrude went the intended way.
+                                      (r->body ? QString(", bounding box (%1, %2, %3) to (%4, %5, %6) mm.")
+                                                     .arg(fmt(r->bbox[0].x)).arg(fmt(r->bbox[0].y)).arg(fmt(r->bbox[0].z))
+                                                     .arg(fmt(r->bbox[1].x)).arg(fmt(r->bbox[1].y)).arg(fmt(r->bbox[1].z))
+                                               : QString("."));
         QStringList hints;
         for (const QString& h : lint())
           if (!lintBefore.contains(h)) hints << h;
