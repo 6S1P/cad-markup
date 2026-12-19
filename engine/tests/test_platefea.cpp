@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 #include <cmath>
+#include <fstream>
 #include "plateassembly.h"
 
 using namespace cad::fea;
@@ -121,4 +122,47 @@ TEST_CASE("plate: CAD preparation respects bores, rigid transforms and depth") {
   CHECK(moved.maxMove == doctest::Approx(pressed.maxMove));
   poses["pin"].origin.z += 1;
   CHECK_THROWS(s.stops(poses));
+}
+
+TEST_CASE("plate: sliding latch unloads beyond a ramp and catches on the flat return face") {
+  const auto file = std::string(CADENGINE_EXAMPLES_DIR) + "/ramp_latch.cad.json";
+  const auto doc = cad::loadDocument(file);
+  cad::json data;
+  std::ifstream(file) >> data;
+  auto k = cad::makeOcctKernel();
+  cad::Engine engine(*k);
+  auto built = engine.rebuild(doc);
+  REQUIRE(built.ok());
+  auto s = prepare(*k, built.parts, data, "leaf", 50000, 0.3);
+  cad::DragRequest pull;
+  pull.part = "slider";
+  pull.rayDir = {0, 0, 1};
+  pull.start = s.rest;
+  auto field = s.plate->load({});
+  std::vector<Grip> grips;
+  auto drag = [&](double x) {
+    pull.grab = pull.start.at("slider").origin;
+    pull.rayPoint = {x, 0, 0};
+    auto motion = engine.dragParts(doc, built, pull);
+    for (auto& [id, pose] : motion.frames) pull.start[id] = pose;
+    REQUIRE(pull.start.at("leaf").origin.x == doctest::Approx(x).epsilon(1e-5));
+    field = s.plate->solve(grips, s.stops(pull.start), &field);
+    REQUIRE(field.converged);
+  };
+  double peak = 0;
+  for (int i = 1; i <= 92; ++i) {
+    drag(0.25 * i);
+    peak = std::max(peak, field.maxMove);
+  }
+  CHECK(peak > 1);
+  CHECK(field.maxMove == 0);
+  CHECK(field.contactForce == 0);
+  // A square shoulder resists withdrawal. Deflect the tip clear and repeat.
+  for (int i = 1; i <= 15 && field.contactForce < 100; ++i) drag(23 - 0.25 * i);
+  CHECK(field.contactForce > 100);
+  grips.push_back({s.plate->nearest({46, 0}), {0, -5}, 20});
+  for (int i = 0; i <= 50; ++i) {
+    drag(19 - i * 0.25);
+    CHECK(field.contactForce == 0);
+  }
 }

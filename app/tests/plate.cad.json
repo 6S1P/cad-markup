@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "units": "mm",
+  "parts": [
+    {"id": "strip", "name": "Cantilever", "material": "Carbon fiber (quasi-isotropic)",
+     "elastic": {"youngMPa": 50000, "poisson": 0.3}},
+    {"id": "stop", "name": "Stop", "at": [43, 12, 0]}
+  ],
+  "features": [
+    {"id": "outline", "type": "sketch", "plane": "XY",
+     "entities": [{"type": "rectangle", "width": 100, "height": 10}]},
+    {"id": "beam", "type": "extrude", "sketch": "outline", "depth": 2},
+    {"id": "pin", "type": "sketch", "part": "stop", "plane": "XY",
+     "entities": [{"type": "circle", "center": [0, 0], "d": 10}]},
+    {"id": "stop_body", "type": "extrude", "part": "stop", "sketch": "pin", "depth": 3}
+  ]
+}
