@@ -928,7 +928,12 @@ public:
       else bop = std::make_unique<BRepAlgoAPI_Cut>();
       bop->SetArguments(args);
       bop->SetTools(tools);
-      bop->SetRunParallel(true);
+      // Serial: when a parallel boolean fails inside OCCT 7.9 (e.g. BOPAlgo_AlertBuilderFailed on
+      // coincident cylinders), it leaves state behind that makes later booleans crash ("stack
+      // smashing detected") or hang. Non-destructive: the body is shared with the previous step's
+      // cached state, so a boolean (failed or not) must not change its tolerances in place.
+      bop->SetNonDestructive(true);
+      bop->SetRunParallel(false);
       bop->Build();
       if (!bop->IsDone() || bop->HasErrors()) throw KernelError(std::string(what) + " failed: " + bopErrors(*bop));
 
