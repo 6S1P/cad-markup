@@ -24,6 +24,7 @@ struct BuildResult {
   std::vector<cad::FaceLookPtr> faceLook;  // per face: color / component name from an import, or null
   std::vector<cad::FeatureStatus> features;
   std::vector<cad::PartResult> parts;  // assemblies: one per part (empty = a single part)
+  std::vector<cad::MateStatus> mates;  // every listed mate after the solve
   std::map<std::string, cad::State> before;  // pre-feature bodies and owners for edit picking
   std::map<std::string, cad::Frame> sketchFrames;  // evaluated planes: sketches and reference planes
   std::map<std::string, std::pair<cad::Vec3, cad::Vec3>> refAxes;  // reference axes: point, direction

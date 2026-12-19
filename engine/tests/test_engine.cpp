@@ -1111,11 +1111,18 @@ TEST_CASE("assembly mates: coincident, distance, concentric") {
   auto an = build2(R"([{"type": "angle", "angle": 120, "face": {"feature": "p", "normal": "-z"}, "to": {"part": "box", "face": {"normal": "+z"}}}])");
   CHECK(plate(an).error.empty());
   CHECK(hasFace(an, 100 - 4 * 3.14159265358979, -0.5));
-  // Then a coincident mate on the turned part: perpendicular, then the side now facing down onto the top.
+  // Mates are solved together and pick faces as the part was built: the bottom perpendicular to
+  // the top, and the +x side down on the top (consistent: the plate stands on its side).
   auto pc = build2(R"([{"type": "perpendicular", "face": {"feature": "p", "normal": "-z"}, "to": {"part": "box", "face": {"normal": "+z"}}},
-                       {"type": "coincident", "face": {"feature": "p", "normal": "-z"}, "to": {"part": "box", "face": {"normal": "+z"}}}])");
+                       {"type": "coincident", "face": {"feature": "p", "normal": "+x"}, "to": {"part": "box", "face": {"normal": "+z"}}}])");
   CHECK(plate(pc).error.empty());
-  CHECK(plate(pc).bounds[0].z == doctest::Approx(10));  // selectors see the turned part: its old -x side is now down
+  CHECK(plate(pc).bounds[0].z == doctest::Approx(10));
+  CHECK(hasFace(pc, 40, -1));
+  // The same face both perpendicular and coincident to the top cannot hold: reported, nothing moves.
+  auto bad = build2(R"([{"type": "perpendicular", "face": {"feature": "p", "normal": "-z"}, "to": {"part": "box", "face": {"normal": "+z"}}},
+                        {"type": "coincident", "face": {"feature": "p", "normal": "-z"}, "to": {"part": "box", "face": {"normal": "+z"}}}])");
+  CHECK(plate(bad).error.find("over-defined") != std::string::npos);
+  CHECK(plate(bad).bounds[0].z == doctest::Approx(1));  // where "at" put it (7, less the 6 mm pin)
 }
 
 TEST_CASE("sub-assembly mates: the group moves as one; its parts' own mates still apply") {
@@ -1442,4 +1449,97 @@ TEST_CASE("full round fillet: a half-round exactly as wide as the face") {
       {"id": "f2", "type": "fillet", "edges": {"feature": "tab", "meets": "s1"}, "r": 1}])").c_str()), false);
     CHECK(status(r4, "f2").message.find("no edge of tab meets") != std::string::npos);
   }
+}
+
+// Two plates hinged on a pin: the base lies on the XY plane with a hole; the lid has a pin.
+static const char* kHinge = R"({"version": 1, "units": "mm", "parameters": {}, "parts": [
+    {"id": "base", "name": "Base"},
+    {"id": "lid", "name": "Lid", "at": [40, 25, 13], "rotate": {"axis": "z", "angle": 30}, "mates": %MATES%}],
+    "features": [
+    {"id": "s1", "type": "sketch", "part": "base", "plane": "XY", "entities": [{"type": "rectangle", "width": 30, "height": 20}, {"type": "circle", "center": [10, 0], "d": 4}]},
+    {"id": "b", "type": "extrude", "part": "base", "sketch": "s1", "depth": 5},
+    {"id": "s2", "type": "sketch", "part": "lid", "plane": "XY", "entities": [{"type": "rectangle", "width": 30, "height": 20}]},
+    {"id": "l", "type": "extrude", "part": "lid", "sketch": "s2", "depth": 3},
+    {"id": "s3", "type": "sketch", "part": "lid", "plane": "XY", "entities": [{"type": "circle", "center": [-10, 0], "d": 4}]},
+    {"id": "pin", "type": "extrude", "part": "lid", "sketch": "s3", "depth": 5, "direction": "reverse"}]})";
+
+static RebuildResult hinge(Engine& e, const std::string& mates) {
+  std::string d = kHinge;
+  d.replace(d.find("%MATES%"), 7, mates);
+  return build(e, parseDocument(d));
+}
+
+TEST_CASE("mate solver: a hinge leaves one turn; limits stop it; degrees of freedom are reported") {
+  Engine e(kernel());
+  const std::string pinIn = R"({"type": "concentric", "face": {"feature": "pin", "type": "cylinder"}, "to": {"part": "base", "face": {"type": "cylinder"}}})";
+  const std::string onTop = R"({"type": "coincident", "face": {"feature": "l", "normal": "-z"}, "to": {"part": "base", "face": {"normal": "+z"}}})";
+  auto r = hinge(e, "[" + pinIn + ", " + onTop + "]");
+  INFO(report(r));
+  const PartResult& lid = r.parts.at(1);
+  CHECK(lid.error.empty());
+  CHECK(r.parts.at(0).fixed);
+  CHECK(lid.dof == 1);
+  CHECK(lid.motion.find("turns about") != std::string::npos);
+  CHECK(lid.bounds[0].z == doctest::Approx(0));  // the pin reaches 5 below the lid's bottom at z 5
+  // The pin is on the hole's axis: the lid's datum origin is 10 from it, still turned 30 degrees.
+  CHECK(std::hypot(lid.frame.origin.x - 10 - 10 * std::cos(M_PI / 6), lid.frame.origin.y - 10 * std::sin(M_PI / 6)) < 1e-3);
+
+  SUBCASE("the same as one hinge mate, with an angle limit that pushes the lid back to 0..10 degrees") {
+    Engine e2(kernel());
+    auto h = hinge(e2, R"([{"type": "hinge", "face": {"feature": "pin", "type": "cylinder"}, "to": {"part": "base", "face": {"type": "cylinder"}},
+      "planes": {"face": {"feature": "l", "normal": "-z"}, "to": {"normal": "+z"}},
+      "limits": {"face": "XZ", "to": "XZ", "min": 0, "max": 10}}])");
+    INFO(report(h));
+    const PartResult& l2 = h.parts.at(1);
+    CHECK(l2.error.empty());
+    CHECK(l2.dof == 1);
+    const double turn = std::atan2(l2.frame.xdir.y, l2.frame.xdir.x) * 180 / M_PI;
+    CHECK(turn == doctest::Approx(10).epsilon(1e-4));  // 30 was past the limit: stopped at 10
+  }
+  SUBCASE("a picked face (near) is in the part's own coordinates: found wherever the part sits") {
+    Engine e4(kernel());
+    auto n = hinge(e4, "[" + pinIn + R"(, {"type": "coincident", "face": {"near": [[5, 0, 0]]}, "to": {"part": "base", "face": {"normal": "+z"}}}])");
+    INFO(report(n));
+    CHECK(n.parts.at(1).error.empty());
+    CHECK(n.parts.at(1).bounds[0].z == doctest::Approx(0));
+  }
+  SUBCASE("datums: the lid's own planes on the world's, fully defined") {
+    Engine e3(kernel());
+    auto d = hinge(e3, R"([{"type": "coincident", "face": "origin", "to": {"part": "world", "face": "origin"}},
+      {"type": "coincident", "face": "XY", "to": {"part": "world", "face": "XY"}},
+      {"type": "coincident", "face": "XZ", "to": {"part": "world", "face": "XZ"}}])");
+    INFO(report(d));
+    const PartResult& l3 = d.parts.at(1);
+    CHECK(l3.error.empty());
+    CHECK(l3.dof == 0);
+    CHECK(l3.motion == "fully defined");
+    CHECK(std::abs(l3.frame.origin.x) < 1e-6);
+    CHECK(l3.frame.xdir.x == doctest::Approx(1));
+  }
+}
+
+TEST_CASE("mate solver: a chain solves in any order, and a lock carries a part along") {
+  Engine e(kernel());
+  // c mates to b, b mates to the fixed a: listed before b's mates, solved together anyway.
+  auto r = build(e, parseDocument(R"({"version": 1, "units": "mm", "parameters": {}, "parts": [
+    {"id": "a", "name": "A"},
+    {"id": "c", "name": "C", "at": [0, 0, 50], "mates": [{"type": "coincident", "face": {"normal": "-z"}, "to": {"part": "b", "face": {"normal": "+z"}}}]},
+    {"id": "b", "name": "B", "at": [0, 0, 20], "mates": [{"type": "distance", "face": {"normal": "-z"}, "to": {"part": "a", "face": {"normal": "+z"}}, "distance": 2}]},
+    {"id": "d", "name": "D", "at": [30, 0, 40], "mates": [{"type": "lock", "face": "origin", "to": {"part": "b", "face": "origin"}}]}],
+    "features": [
+    {"id": "s1", "type": "sketch", "part": "a", "plane": "XY", "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+    {"id": "e1", "type": "extrude", "part": "a", "sketch": "s1", "depth": 10},
+    {"id": "s2", "type": "sketch", "part": "b", "plane": "XY", "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+    {"id": "e2", "type": "extrude", "part": "b", "sketch": "s2", "depth": 10},
+    {"id": "s3", "type": "sketch", "part": "c", "plane": "XY", "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+    {"id": "e3", "type": "extrude", "part": "c", "sketch": "s3", "depth": 10},
+    {"id": "s4", "type": "sketch", "part": "d", "plane": "XY", "entities": [{"type": "rectangle", "width": 4, "height": 4}]},
+    {"id": "e4", "type": "extrude", "part": "d", "sketch": "s4", "depth": 4}]})"));
+  INFO(report(r));
+  auto part = [&](const std::string& id) { for (const auto& p : r.parts) if (p.id == id) return p; return PartResult(); };
+  CHECK(part("b").bounds[0].z == doctest::Approx(12));
+  CHECK(part("c").bounds[0].z == doctest::Approx(22));
+  CHECK(part("d").bounds[0].z == doctest::Approx(32));  // locked to b: b moved down 8, so did d
+  CHECK(r.mates.size() == 3);
+  for (const auto& m : r.mates) CHECK(m.ok);
 }

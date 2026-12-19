@@ -380,6 +380,12 @@ void MainWindow::buildUi() {
     showModel();
     tree_->selectIds(ids);
     viewer_->highlightFeatures(ids);
+    // The selected parts' own datums (origin and axes where each part sits).
+    std::vector<cad::Frame> frames;
+    if (const BuildPtr b = model_->last())
+      for (const auto& pr : b->parts)
+        if (parts.contains(QString::fromStdString(pr.id))) frames.push_back(pr.frame);
+    viewer_->setPartDatums(frames);
     chat_->selectionChanged();
   });
   connect(tree_, &FeatureTree::newSheet, this, &MainWindow::newSheet);
@@ -2350,9 +2356,16 @@ void MainWindow::addMate(const QString& typeIn) {
     if (fa >= int(all.size()) || fb >= int(all.size())) return {};
     auto sel = [&](int f) {
       const cad::FaceInfo& i = all[size_t(f)];
-      // The center of a ring-shaped face is off the face: allow up to the face size.
+      // The center of a ring-shaped face is off the face: allow up to the face size. Mates pick
+      // faces in the part's own coordinates (they stay put when the part moves): convert.
       const cad::Vec3 span = i.bounds[1] - i.bounds[0];
-      json s = {{"near", json::array({json::array({i.centroid.x, i.centroid.y, i.centroid.z})})},
+      cad::Vec3 c = i.centroid;
+      for (const auto& pr : r->parts)
+        if (f >= pr.faceStart && f < pr.faceStart + pr.faceCount) {
+          const cad::Vec3 d = c - pr.frame.origin;
+          c = {cad::dot(d, pr.frame.xdir), cad::dot(d, pr.frame.ydir), cad::dot(d, pr.frame.normal)};
+        }
+      json s = {{"near", json::array({json::array({c.x, c.y, c.z})})},
                 {"tol", std::max(0.5, std::sqrt(cad::dot(span, span)))}};
       if (f < int(r->faceOwner.size())) s["feature"] = r->faceOwner[size_t(f)];
       return s;
@@ -5785,6 +5798,11 @@ void MainWindow::partAction(const QString& id, const QString& action) {
     showModel();
     tree_->selectIds(ids);
     viewer_->highlightFeatures(ids);
+    std::vector<cad::Frame> frames;  // the part's own datum, where it sits
+    if (const BuildPtr b = model_->last())
+      for (const auto& pr : b->parts)
+        if (pr.id == id.toStdString()) frames.push_back(pr.frame);
+    viewer_->setPartDatums(frames);
     chat_->selectionChanged();
     return;
   }

@@ -48,7 +48,31 @@ struct PartResult {
   bool modified = false;  // its geometry changed since that revision was released
   Shape shape;            // the placed part
   Shape body;         // the part's own solid, before placement (null when it has none)
+  // The part's own datum (origin, X, Y, Z = normal) where it ended up: placement, then mates.
+  Frame frame;
+  bool fixed = false;  // anchored: mates move other parts, never this one
+  int dof = -1;        // degrees of freedom the mates leave free (-1: not moved by mates)
+  std::string motion;  // what is still free: "fully defined", "turns about [0, 0, 1]", ...
 };
+
+// One listed mate after the solve.
+struct MateStatus {
+  std::string part;  // the part that lists it
+  int index = 0;     // 1-based, in that part's "mates"
+  std::string type;
+  bool ok = true;
+  std::string message;
+};
+
+// A part's placement, from its own level up through its parents: rotate about the origin, then move.
+struct PlaceStep {
+  Vec3 axis{0, 0, 1};
+  double angle = 0;
+  Vec3 at{0, 0, 0};
+};
+struct RebuildResult;
+std::vector<PlaceStep> placementChain(const Document& doc, const RebuildResult& res, const Part& p);
+Frame placeFrame(const std::vector<PlaceStep>& steps);
 
 struct RebuildResult;
 
@@ -64,6 +88,7 @@ struct RebuildResult {
   std::vector<FaceLookPtr> faceLook;   // per face of `body`: color / component name, or null
   std::vector<FeatureStatus> features;
   std::vector<PartResult> parts;       // one per part (empty when the document has no parts)
+  std::vector<MateStatus> mates;       // every listed mate, after the solve
   std::map<std::string, State> before;  // pre-feature bodies for fillet/chamfer/shell picking
   std::map<std::string, Frame> sketchFrames;  // evaluated planes: sketches and reference planes
   std::map<std::string, std::pair<Vec3, Vec3>> refAxes;  // reference axes: point, direction

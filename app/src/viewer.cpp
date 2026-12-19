@@ -1474,6 +1474,34 @@ void Viewer::fit() {
   update();
 }
 
+void Viewer::setPartDatums(const std::vector<cad::Frame>& frames) {
+  init();
+  for (const auto& o : partDatumObjs_) ctx_->Remove(o, false);
+  partDatumObjs_.clear();
+  const double len = 15;
+  for (const cad::Frame& f : frames) {
+    const gp_Pnt o(f.origin.x, f.origin.y, f.origin.z);
+    const struct { cad::Vec3 d; Quantity_Color c; } axes[] = {
+        {f.xdir, Quantity_Color(0.85, 0.25, 0.2, Quantity_TOC_RGB)},
+        {f.ydir, Quantity_Color(0.2, 0.65, 0.3, Quantity_TOC_RGB)},
+        {f.normal, Quantity_Color(0.25, 0.45, 0.9, Quantity_TOC_RGB)}};
+    for (const auto& a : axes) {
+      try {
+        Handle(AIS_Shape) s = new AIS_Shape(BRepBuilderAPI_MakeEdge(o, gp_Pnt(o.X() + a.d.x * len, o.Y() + a.d.y * len, o.Z() + a.d.z * len)).Edge());
+        s->SetColor(a.c);
+        s->SetWidth(3);
+        s->SetInfiniteState(true);  // a helper: Fit zooms to the model
+        ctx_->Display(s, AIS_WireFrame, AIS_Shape::SelectionMode(TopAbs_EDGE), false);
+        ctx_->Deactivate(s);
+        partDatumObjs_.push_back(s);
+      } catch (const Standard_Failure&) {
+      }
+    }
+  }
+  view_->Invalidate();
+  update();
+}
+
 void Viewer::setRefGeometry(const std::vector<cad::Frame>& planes, const std::vector<std::pair<cad::Vec3, cad::Vec3>>& axes) {
   init();
   for (const auto& o : refObjs_) ctx_->Remove(o, false);

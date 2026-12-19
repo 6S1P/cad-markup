@@ -474,6 +474,8 @@ QString Relay::summaryFor(const QString& focus, bool full) const {
           if (pr.id == p.value("id", "")) {
             line += QString(" · %1 mm³").arg(fmt(pr.volume));
             if (!pr.rev.empty()) line += " · rev " + s(pr.rev) + (pr.modified ? " (modified since released)" : "");
+            if (pr.dof >= 0) line += " · mates: " + s(pr.motion);
+            else if (pr.fixed && !b->mates.empty()) line += " · fixed";
             if (!pr.error.empty()) line += " · ERROR: " + s(pr.error);
           }
       out << line;

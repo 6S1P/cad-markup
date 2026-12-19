@@ -465,6 +465,22 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
               it->setText(0, it->text(0) + " · rev " + QString::fromStdString(pr.rev) + (pr.modified ? "*" : ""));
               tip += "\nrev " + QString::fromStdString(pr.rev) + (pr.modified ? " · modified since its release (Release parts bumps it)" : " · released");
             }
+            // Its own datum, and what the mates leave free (SolidWorks' (f) fixed / (-) under defined).
+            auto v = [](cad::Vec3 a) { return QString("[%1, %2, %3]").arg(a.x, 0, 'g', 6).arg(a.y, 0, 'g', 6).arg(a.z, 0, 'g', 6); };
+            tip += "\nown datum: origin " + v(pr.frame.origin) + " · x " + v(pr.frame.xdir) + " · z " + v(pr.frame.normal);
+            const bool shown = !hiddenParts_.contains(pid) && !transparentParts_.contains(pid);
+            if (pr.dof >= 0) {
+              tip += "\nmates: " + QString::fromStdString(pr.motion);
+              if (shown) it->setData(0, TypeRole, pr.motion.rfind("over", 0) == 0 ? "over-defined" : pr.dof == 0 ? "defined" : QString("%1 DOF").arg(pr.dof));
+            } else if (pr.fixed && build->mates.size() > 0) {
+              tip += "\nfixed: mates move other parts, not this one";
+              if (shown) it->setData(0, TypeRole, "fixed");
+            }
+            for (const auto& m : build->mates)
+              if (m.part == pr.id && !m.ok) {
+                tip += QString("\nmate %1 (%2) does not hold").arg(m.index).arg(QString::fromStdString(m.type));
+                it->setData(0, StatusRole, "error");
+              }
             if (!pr.error.empty()) { tip += "\n" + QString::fromStdString(pr.error); it->setData(0, StatusRole, "error"); }
           }
       it->setToolTip(0, tip + "\nRight-click to move it.");

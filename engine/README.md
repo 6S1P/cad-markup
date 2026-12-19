@@ -362,10 +362,29 @@ A document can hold several parts. List them in `"parts"` and give each feature 
   a copy of another part: no features of its own, the same solid built once, its own placement
   (and the same display mesh, since placing shares the geometry). Change it by changing the
   part it copies. Not an instance of an instance, and not the first part.
-- **Mates.** A part may have `"mates": [{"type": "coincident" | "distance" | "concentric" |
-  "angle" | "parallel" | "perpendicular", "face": selector on this part, "to": {"part": id,
-  "face": selector}, "distance": mm, "angle": degrees}]`. Applied after `rotate` / `at`, in
-  order, parts in document order; a sub-assembly moves as one.
+- **Datums.** Every part has its own datum: the origin, planes `XY` / `XZ` / `YZ` and axes
+  `x` / `y` / `z` it was built in, carried by its placement (and its mates). The world datum
+  never moves. `parts[].frame` is where a part's datum ended up.
+- **Mates** (`src/mates.cpp`), solved together as in SolidWorks. A part may have `"mates":
+  [{"type", "face": what on this part, "to": {"part": id | "world", "face": what}, ...}]`. *what*
+  is a face selector (a flat face is a plane, a round face its axis), `{"edge": selector}` (a
+  straight edge, or a circle's axis), or a datum name (`"origin"`, `"XY"`, `"x"`, ...), picked in
+  the part's own coordinates (like its features: `near` points too), so it holds wherever the
+  part moves. Types:
+  `coincident`, `distance` (`distance`; along the target plane's normal, `"flip": true` for
+  behind it), `concentric`, `parallel`, `perpendicular`, `angle` (`angle`, 0–180; with `"about":
+  an axis of the other part` it is signed, -360–360, and says which way to turn), `lock`
+  (moves exactly with the other part), `limit_distance` / `limit_angle` (`min`, `max`; never take
+  a degree of freedom away), and `hinge` (`face`/`to`: round faces, optional `"planes": {"face",
+  "to"}` coincident, optional `"limits": {"face", "to", "min", "max"}` signed about the hinge).
+  `"align": "aligned" | "anti_aligned"` fixes which way two planes or axes face (default: as
+  placed). A part is fixed where `at` / `rotate` put it unless it has mates (or `"fixed":
+  false`); mated parts move by the smallest motion from where they were placed, so what the
+  mates leave free stays as placed. A part in a sub-assembly without mates of its own moves with
+  its parent. The report gives each mated part `dof` and `motion` ("fully defined", "turns about
+  [0, 1, 0]", "2 degrees of freedom left") and lists every mate with `ok`. Mates that cannot all
+  hold are an error on the parts ("mates conflict (over-defined) ... cannot all hold") and
+  nothing moves.
 - Doc op: `{"op": "parts", "value": [...]}` sets the list (a part still used by features
   can't be removed). Move a feature with `{"op": "set", "id", "path": "part", "value": "lid"}`.
 

@@ -137,9 +137,23 @@ int main(int argc, char** argv) {
         if (p.modified) j["modified"] = true;
         if (!p.instanceOf.empty()) j["instance_of"] = p.instanceOf;
         if (!p.error.empty()) j["error"] = p.error;
+        if (p.fixed) j["fixed"] = true;
+        if (p.dof >= 0) {
+          j["dof"] = p.dof;
+          j["motion"] = p.motion;
+        }
         parts.push_back(j);
       }
       report["parts"] = parts;
+      if (!res.mates.empty()) {
+        json mates = json::array();
+        for (const auto& m : res.mates) {
+          json j = {{"part", m.part}, {"index", m.index}, {"type", m.type}, {"ok", m.ok}};
+          if (!m.message.empty()) j["message"] = m.message;
+          mates.push_back(j);
+        }
+        report["mates"] = mates;
+      }
     }
     if (res.body) {
       auto b = kernel->bounds(res.body);

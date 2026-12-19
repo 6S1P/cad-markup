@@ -38,6 +38,7 @@ add_library(cadengine STATIC
   src/sketchanalysis.cpp
   src/features.cpp
   src/engine.cpp
+  src/mates.cpp
   src/docops.cpp
   src/lint.cpp
   src/flex.cpp

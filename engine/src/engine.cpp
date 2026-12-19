@@ -351,47 +351,15 @@ RebuildResult Engine::rebuild(const Document& in) {
       pr.body = st.body;
       if (st.body) {
         // The part's own placement, then each parent's, up to the top level.
-        struct Step {
-          Vec3 axis{0, 0, 1};
-          double angle = 0;
-          Vec3 at{0, 0, 0};
-        };
-        std::vector<Step> steps;
+        std::vector<PlaceStep> steps;
         try {
-          for (const Part* level = &p; level;) {
-            const Params& pp = res.paramsFor(level->id);
-            Step step;
-            if (level->placement.contains("rotate")) {
-              const json& r = level->placement["rotate"];
-              if (!r.is_object()) throw FeatureError("\"rotate\" must be {\"axis\": \"z\", \"angle\": degrees}");
-              if (r.contains("axis")) {
-                const json& a = r["axis"];
-                if (a == "x") step.axis = {1, 0, 0};
-                else if (a == "y") step.axis = {0, 1, 0};
-                else if (a == "z") step.axis = {0, 0, 1};
-                else if (a.is_array() && a.size() == 3)
-                  step.axis = {evalValue(a[0], pp, "axis"), evalValue(a[1], pp, "axis"), evalValue(a[2], pp, "axis")};
-                else throw FeatureError("rotate \"axis\" must be \"x\", \"y\", \"z\" or [x, y, z]");
-              }
-              step.angle = r.contains("angle") ? evalValue(r["angle"], pp, "rotate angle") : 0;
-            }
-            if (level->placement.contains("at")) {
-              const json& a = level->placement["at"];
-              if (!a.is_array() || a.size() != 3) throw FeatureError("\"at\" must be [x, y, z]");
-              step.at = {evalValue(a[0], pp, "at"), evalValue(a[1], pp, "at"), evalValue(a[2], pp, "at")};
-            }
-            if (step.angle != 0 || dot(step.at, step.at) > 0) steps.push_back(step);
-            const Part* parent = nullptr;
-            for (const Part& q : doc.parts)
-              if (q.id == level->in) parent = &q;
-            level = parent;
-          }
+          steps = placementChain(doc, res, p);
         } catch (const std::exception& e) {
           pr.error = std::string("part ") + p.id + ": " + e.what();
           steps.clear();  // a bad placement leaves the part where it was built
         }
         std::string placement;
-        for (const Step& s : steps) {
+        for (const PlaceStep& s : steps) {
           char buf[200];
           std::snprintf(buf, sizeof buf, "\nplace %.17g %.17g %.17g %.17g %.17g %.17g %.17g", s.axis.x, s.axis.y, s.axis.z,
                         s.angle, s.at.x, s.at.y, s.at.z);
@@ -405,7 +373,7 @@ RebuildResult Engine::rebuild(const Document& in) {
         } else {
           placed.key = key;
           placed.shape = st.body;
-          for (const Step& s : steps) placed.shape = kernel_.place(placed.shape, s.axis, s.angle, s.at);
+          for (const PlaceStep& s : steps) placed.shape = kernel_.place(placed.shape, s.axis, s.angle, s.at);
           placed.volume = kernel_.volume(placed.shape);
           placed.bounds = kernel_.bounds(placed.shape);
         }
@@ -434,109 +402,6 @@ RebuildResult Engine::rebuild(const Document& in) {
   }
   res.ms = msSince(t0);
   return res;
-}
-
-// Assembly mates (SolidWorks), on the part that moves:
-//   "mates": [{"type": "coincident" | "distance" | "concentric" | "angle" | "parallel" | "perpendicular",
-//              "face": selector on this part, "to": {"part": id, "face": selector}, "distance": mm,
-//              "angle": degrees}]
-// The part slides so its face lies on the other part's face (coincident), distance away from it
-// along that face's normal (distance), or so the two cylinders share an axis (concentric); angle
-// mates turn it (about its face's center) until the two flat faces' normals are angle degrees apart
-// (parallel = 0, perpendicular = 90). Mates are applied in order, parts in document order. A
-// sub-assembly moves as one: every part in it follows.
-void Engine::applyMates(const Document& doc, RebuildResult& res, std::map<std::string, State>& states, std::vector<Shape>& bodies) {
-  size_t bodyIndex = 0;
-  std::map<std::string, size_t> bodyOf;
-  for (const PartResult& pr : res.parts)
-    if (pr.shape) bodyOf[pr.id] = bodyIndex++;
-  auto partResult = [&](const std::string& id) -> PartResult* {
-    for (PartResult& pr : res.parts)
-      if (pr.id == id) return &pr;
-    return nullptr;
-  };
-  auto faceOf = [&](const std::string& partId, const json& sel, const Params& params) -> FaceInfo {
-    PartResult* pr = partResult(partId);
-    if (!pr || !pr->shape) throw FeatureError("mate: part \"" + partId + "\" has no solid");
-    State st;
-    st.body = pr->shape;
-    st.faceOwner = states[partId].faceOwner;
-    const std::vector<int> faces = selectFaces(kernel_, st, sel, params, nullptr);
-    if (faces.empty()) throw FeatureError("mate: no face on \"" + partId + "\" matches " + sel.dump());
-    return kernel_.faces(pr->shape).at(size_t(faces.front()));
-  };
-  for (const Part& p : doc.parts) {
-    if (!p.placement.contains("mates") || !p.placement["mates"].is_array()) continue;
-    PartResult* me = partResult(p.id);
-    if (!me) continue;
-    const Params& params = res.paramsFor(p.id);
-    // The part and everything inside it (a sub-assembly moves as one).
-    std::set<std::string> inside{p.id};
-    for (bool grew = true; grew;) {
-      grew = false;
-      for (const Part& q : doc.parts)
-        if (!q.in.empty() && inside.count(q.in) && inside.insert(q.id).second) grew = true;
-    }
-    try {
-      for (const json& m : p.placement["mates"]) {
-        const std::string type = m.value("type", "coincident");
-        if (!m.contains("face") || !m.contains("to") || !m["to"].is_object()) throw FeatureError("a mate needs \"face\" and \"to\": {\"part\", \"face\"}");
-        const std::string other = m["to"].value("part", "");
-        if (other == p.id) throw FeatureError("a part cannot mate to itself");
-        // A sub-assembly (no solid of its own) mates through one of its parts: "of": part id.
-        const std::string mine = m.value("of", p.id);
-        const FaceInfo a = faceOf(mine, m["face"], params), b = faceOf(other, m["to"]["face"], params);
-        std::set<std::string> moving = inside;
-        moving.insert(mine);
-        auto apply = [&](const std::function<Shape(const Shape&)>& f) {
-          for (const std::string& id : moving) {
-            PartResult* c = partResult(id);
-            if (!c || !c->shape) continue;
-            c->shape = f(c->shape);
-            c->bounds = kernel_.bounds(c->shape);
-            bodies[bodyOf[id]] = c->shape;
-          }
-        };
-        if (type == "angle" || type == "parallel" || type == "perpendicular") {
-          if (a.kind != SurfaceKind::Plane || b.kind != SurfaceKind::Plane) throw FeatureError(type + " mates join two flat faces");
-          const double want = type == "parallel" ? 0 : type == "perpendicular" ? 90 : evalValue(m.value("angle", json(90)), params, "mate angle");
-          if (want < 0 || want > 180) throw FeatureError("mate angle must be 0 to 180 degrees");
-          const double c = std::max(-1.0, std::min(1.0, dot(a.normal, b.normal)));
-          const double now = std::acos(c) * 180 / 3.14159265358979323846;
-          Vec3 axis = cross(a.normal, b.normal);
-          if (dot(axis, axis) < 1e-12) {  // parallel now: turn about any line in the face
-            if (std::abs(now - want) < 1e-9) continue;
-            axis = std::abs(a.normal.z) < 0.9 ? cross(a.normal, Vec3{0, 0, 1}) : cross(a.normal, Vec3{1, 0, 0});
-          }
-          axis = normalized(axis);
-          const double turn = now - want;  // turning about a x b brings a toward b
-          if (std::abs(turn) < 1e-9) continue;
-          apply([&](const Shape& s) { return kernel_.rotate(s, a.centroid, axis, turn); });
-          continue;
-        }
-        Vec3 delta{0, 0, 0};
-        if (type == "coincident" || type == "distance") {
-          if (a.kind != SurfaceKind::Plane || b.kind != SurfaceKind::Plane) throw FeatureError(type + " mates join two flat faces");
-          if (std::abs(dot(a.normal, b.normal)) < 0.999) throw FeatureError("the faces are not parallel: add a parallel or angle mate before this one");
-          const double d = type == "distance" ? evalValue(m.value("distance", json(0)), params, "mate distance") : 0;
-          const double s = dot(a.centroid - b.centroid, b.normal);
-          delta = b.normal * (d - s);
-        } else if (type == "concentric") {
-          auto round = [](SurfaceKind k) { return k == SurfaceKind::Cylinder || k == SurfaceKind::Cone; };
-          if (!round(a.kind) || !round(b.kind)) throw FeatureError("concentric mates join two round faces");
-          if (std::abs(dot(a.axis, b.axis)) < 0.999) throw FeatureError("the axes are not parallel: add an angle mate between two flat faces first");
-          const Vec3 v = b.center - a.center;
-          delta = v - b.axis * dot(v, b.axis);
-        } else {
-          throw FeatureError("mate type must be coincident, distance, concentric, angle, parallel or perpendicular (got \"" + type + "\")");
-        }
-        if (dot(delta, delta) < 1e-18) continue;
-        apply([&](const Shape& s) { return kernel_.translate(s, delta); });
-      }
-    } catch (const std::exception& e) {
-      me->error = std::string("part ") + p.id + " mates: " + e.what();
-    }
-  }
 }
 
 std::string nextRevision(const std::string& rev) {

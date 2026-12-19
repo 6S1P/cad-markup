@@ -173,6 +173,7 @@ void AppModel::scheduleRebuild() {
       r->faceLook = rr.faceLook;
       r->features = rr.features;
       r->parts = rr.parts;
+      r->mates = rr.mates;
       r->before = std::move(rr.before);
       r->sketchFrames = std::move(rr.sketchFrames);
       r->refAxes = std::move(rr.refAxes);
