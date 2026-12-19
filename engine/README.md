@@ -211,6 +211,10 @@ of the filled region).
 (variable radius: `r` at each edge's start, `r2` at its end). **`chamfer`**: `edges` or
 `faces`, `d`, optional `d2` (distance-distance). One fillet may take several kinds of edges.
 If it fails, the engine searches for the largest value that works and puts it in the suggestion.
+`"full_round": face selector` instead of `edges`/`r` is SolidWorks' full round fillet: each picked
+flat face (a tab's end) becomes a half-round exactly as wide as the face, between the closest
+pair of parallel side faces next to it, running as far as those sides go. (A fillet of exactly
+half the width fails in OpenCascade.)
 
 **`shell`**: `faces` (selector: the faces to remove, i.e. the openings), `thickness`.
 Walls grow inward, so the outside stays where it was.
@@ -372,6 +376,7 @@ A selector is an object; all its keys must match. An array of selectors is a uni
 | key | faces | edges |
 |---|---|---|
 | `feature: "id"` | made by that feature | touching a face made by that feature |
+| `meets: "id"` (with `feature`) | – | only where that feature's faces meet faces of `id` (or a list of ids, or `"other"`: any other feature): a boss's base edges are `{"feature": "boss", "meets": "base"}` |
 | `type` | `plane` `cylinder` `cone` `sphere` `torus` | `line` `circle` |
 | `normal: "+z"` | flat faces facing that way | – |
 | `parallel: "x"` | – | straight edges along that axis |

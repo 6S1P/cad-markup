@@ -368,7 +368,9 @@ std::vector<int> selectEdgesImpl(Kernel& k, const State& st, const json& sel, co
     return {all.begin(), all.end()};
   }
   if (!sel.is_object()) throw FeatureError("an edge selector must be an object like {\"at\": \"+z\"}");
-  checkKeys(sel, {"feature", "type", "parallel", "axis", "radius", "at", "all", "ids", "near", "tol", "exclude"}, "edge");
+  checkKeys(sel, {"feature", "meets", "type", "parallel", "axis", "radius", "at", "all", "ids", "near", "tol", "exclude"}, "edge");
+  if (sel.contains("meets") && !sel.contains("feature"))
+    throw FeatureError("selector \"meets\" requires \"feature\"", "{\"feature\": \"boss\", \"meets\": \"base\"}: the edges where boss meets base");
   if (sel.contains("tol") && !sel.contains("near")) throw FeatureError("selector \"tol\" requires \"near\"");
 
   const auto& edges = k.edges(st.body);
@@ -392,6 +394,30 @@ std::vector<int> selectEdgesImpl(Kernel& k, const State& st, const json& sel, co
       return false;
     });
     if (picked.empty() && !allowEmpty) missingReference(id, "edge");
+    // "meets": only the edges where this feature's faces meet another feature's faces (a feature
+    // id, a list of them, or "other": any face this feature did not make), e.g. a boss's base edges.
+    if (sel.contains("meets")) {
+      std::set<std::string> others;
+      const json& m = sel["meets"];
+      for (const json& v : m.is_array() ? m : json::array({m})) {
+        if (!v.is_string()) throw FeatureError("selector \"meets\" must be a feature id, a list of them, or \"other\"");
+        others.insert(v.get<std::string>());
+      }
+      const bool anyOther = others.count("other") > 0;
+      auto owner = [&](int f) { return f >= 0 && size_t(f) < st.faceOwner.size() ? st.faceOwner[f] : std::string(); };
+      filter([&](const EdgeInfo& e) {
+        bool mine = false, theirs = false;
+        for (int f : e.faces) {
+          const std::string o = owner(f);
+          if (o == id) mine = true;
+          else if (anyOther || others.count(o)) theirs = true;
+        }
+        return mine && theirs;
+      });
+      if (picked.empty() && !allowEmpty)
+        throw FeatureError("no edge of " + id + " meets " + m.dump(),
+                           "the faces there may belong to a later feature (a fillet or chamfer): name that feature, or use \"other\"");
+    }
   }
   if (sel.contains("type")) {
     std::string t = sel["type"].is_string() ? sel["type"].get<std::string>() : "";

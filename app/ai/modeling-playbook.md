@@ -112,6 +112,8 @@ Values may be numbers or expressions with parameters ("w/2 + 3", sin/cos in degr
 - revolve: {"sketch", "axis": "x"|"y"|{"point","dir"}, "angle"?: 360, "op"}
 - hole: {"plane": like a sketch plane (usually {"face": ...}), "points": [[x,y],...], "size": "M3", "kind": "clearance"|"tap" | "d", "depth" | "through": true, "cbore_d"?, "cbore_depth"?}
 - fillet: {"edges": selector | "faces": selector (all their edges), "r", "r2"? (variable: r at start, r2 at end)}
+  | {"full_round": face selector} (a tab's end face becomes a half-round as wide as the tab; use it
+  instead of r = half the width, which fails)
   · chamfer: {"edges" | "faces", "d", "d2"? (distance-distance)}
 - sweep: {"sketch" (profile), "path" (a sketch with an open path, or a sketch3d), "twist"?, "end_scale"?, "op"}
   · sketch3d: {"points": [[x,y,z], ...], "corner_r"?} (a 3D path)
@@ -195,6 +197,9 @@ An object (all keys must match) or an array (union):
 feature: "id" · type: plane|cylinder|cone (faces), line|circle (edges) · normal: "+z" (planar faces)
 · parallel: "z" (straight edges) · axis: "z" · radius: 3 · at: "+z" (the extreme ones, applied last)
 · all: true. Example: top edges of the base = {"feature": "base", "at": "+z"}.
+· meets: "id" | ["id", ...] | "other" (edges, with feature): only where the feature meets those
+features. The edges where a boss meets the plate = {"feature": "boss", "meets": "plate"}: use it
+instead of near points to round a joint.
 · component: "J1" (faces of an imported component: a KiCad footprint by its reference, or a STEP
 assembly's first-level part by name).
 Use cad_select to check a selector before using it in a fillet or chamfer.

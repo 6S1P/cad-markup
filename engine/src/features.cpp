@@ -784,6 +784,107 @@ std::string selectorWarnings(const std::vector<std::string>& warnings) {
   return out;
 }
 
+// SolidWorks' full round fillet: {"type": "fillet", "full_round": <face selector>} replaces each
+// picked flat face (say a tab's end) with a half-round as wide as the face, between the two
+// parallel side faces next to it. A fillet of exactly half the width fails in OpenCascade, so
+// this cuts the two corners away with a tool whose arc is tangent to both sides.
+std::string fullRound(Kernel& k, const Feature& f, const Params& p, State& st) {
+  std::vector<std::string> warnings;
+  std::vector<int> centers;
+  try {
+    centers = selectFaces(k, st, f.data["full_round"], p, &warnings);
+  } catch (FeatureError& e) {
+    if (e.fix.is_object() && e.fix.contains("value")) e.fix["path"] = "full_round";
+    throw;
+  }
+  // Each face's geometry is read up front: the cuts renumber the faces.
+  struct Round { Vec3 o, m, n, t; double r, len; };
+  std::vector<Round> rounds;
+  const std::vector<FaceInfo> faces = k.faces(st.body);
+  const std::vector<EdgeInfo>& edges = k.edges(st.body);
+  for (int c : centers) {
+    const FaceInfo& C = faces[size_t(c)];
+    const std::string where = "full_round face at " + fmt(C.centroid.x) + ", " + fmt(C.centroid.y) + ", " + fmt(C.centroid.z);
+    if (C.kind != SurfaceKind::Plane) throw FeatureError(where + " is not flat", "pick the flat face the round replaces (a tab's end)");
+    const Vec3 n = C.normal;
+    std::set<int> next;
+    for (const EdgeInfo& e : edges)
+      if (std::find(e.faces.begin(), e.faces.end(), c) != e.faces.end())
+        for (int g : e.faces)
+          if (g != c) next.insert(g);
+    // The two side faces: flat, at right angles to the face, facing away from each other; of
+    // several such pairs (a rectangular face has two), the closest: a round goes the narrow way.
+    int s1 = -1, s2 = -1;
+    double best = 1e300;
+    for (int a : next)
+      for (int b : next) {
+        const FaceInfo &A = faces[size_t(a)], &B = faces[size_t(b)];
+        if (A.kind != SurfaceKind::Plane || B.kind != SurfaceKind::Plane || std::abs(dot(A.normal, n)) > 1e-6 ||
+            dot(A.normal, B.normal) > -1 + 1e-9)
+          continue;
+        const double gap = dot(A.centroid - B.centroid, A.normal);
+        if (gap > 1e-6 && gap < best) {
+          best = gap;
+          s1 = a;
+          s2 = b;
+        }
+      }
+    if (s1 < 0)
+      throw FeatureError(where + " has no two parallel side faces next to it",
+                         "a full round goes between two parallel flat faces (a tab's sides); use a fillet with r instead");
+    const Vec3 m = faces[size_t(s1)].normal;
+    const double w = dot(faces[size_t(s1)].centroid - faces[size_t(s2)].centroid, m);
+    const double r = w / 2;
+    const Vec3 t = normalized(cross(n, m));
+    // Along the round it runs as far as both side faces go (as in SolidWorks, it carries on past
+    // the face until it runs out of the sides or into another face), from bounding box corners.
+    auto span = [&](const std::array<Vec3, 2>& b) {
+      double lo = 1e300, hi = -1e300;
+      for (int i = 0; i < 8; ++i) {
+        const Vec3 q{(i & 1 ? b[1] : b[0]).x, (i & 2 ? b[1] : b[0]).y, (i & 4 ? b[1] : b[0]).z};
+        lo = std::min(lo, dot(q, t));
+        hi = std::max(hi, dot(q, t));
+      }
+      return std::pair<double, double>(lo, hi);
+    };
+    const auto sc = span(C.bounds), sa = span(faces[size_t(s1)].bounds), sb = span(faces[size_t(s2)].bounds);
+    const double t0 = std::min(sc.first, std::max(sa.first, sb.first));
+    const double t1 = std::max(sc.second, std::min(sa.second, sb.second));
+    const double e = std::min(0.1, 0.05 * r);  // overshoot into the air around the face
+    Vec3 o = C.centroid - m * (dot(C.centroid - faces[size_t(s1)].centroid, m) + r);  // middle line
+    o = o + t * (t0 - e - dot(o, t));
+    rounds.push_back({o, m, n, t, r, t1 - t0 + 2 * e});
+  }
+  for (const Round& rd : rounds) {
+    const double r = rd.r, e = std::min(0.1, 0.05 * r);
+    Profile pr;
+    pr.frame.origin = rd.o;
+    pr.frame.xdir = rd.m;
+    pr.frame.ydir = rd.n * -1.0;  // into the part
+    pr.frame.normal = rd.t;
+    // The two corners, joined by a sliver above the face: everything outside the half circle.
+    Loop l;
+    const Vec2 q[6] = {{-r - e, -e}, {r + e, -e}, {r + e, r}, {r, r}, {-r, r}, {-r - e, r}};
+    for (int i = 0; i < 6; ++i) {
+      if (i == 3) l.segments.push_back({Segment::Kind::Arc, q[3], q[4], {0, 0}});
+      else l.segments.push_back({Segment::Kind::Line, q[i], q[(i + 1) % 6], {}});
+    }
+    pr.loops.push_back(l);
+    const Shape tool = k.prism(k.region(pr), rd.t * rd.len);
+    const double before = k.volume(st.body);
+    OpResult res;
+    try {
+      res = k.boolean(st.body, tool, Kernel::Bool::Cut);
+    } catch (const KernelError& err) {
+      throw FeatureError(std::string("full round r=") + fmt(r) + " failed (" + err.what() + ")");
+    }
+    requireValid(k, res.shape, "the full round");
+    if (k.volume(res.shape) >= before - 1e-9) throw FeatureError("full round r=" + fmt(r) + " removed nothing");
+    adopt(st, res, f.id);
+  }
+  return selectorWarnings(warnings);
+}
+
 std::string filletOrChamfer(Kernel& k, const Feature& f, const Params& p, State& st, bool isFillet) {
   const char* noun = isFillet ? "fillet" : "chamfer";
   const char* letter = isFillet ? "r" : "d";
@@ -1817,6 +1918,7 @@ std::string runFeature(Kernel& k, const Feature& f, const Params& p, State& st) 
   if (f.type == "loft") return loft(k, f, p, st);
   if (f.type == "fillet") {
     if (!st.body) throw FeatureError("there is no body to fillet yet");
+    if (f.data.contains("full_round")) return fullRound(k, f, p, st);
     return filletOrChamfer(k, f, p, st, true);
   }
   if (f.type == "chamfer") {
