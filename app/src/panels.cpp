@@ -99,7 +99,8 @@ enum Role {
   CollapsedRole,  // part and folder rows: collapsed
   HoverPartRole,  // part rows: the mouse is over this part in the 3D view
   MembersRole,    // copies group rows: the part ids in the group
-  SourceRole      // rows of an imported part's own tree: the .cad.json they come from
+  SourceRole,     // rows of an imported part's own tree: the .cad.json they come from
+  BaseTypeRole    // part rows: their own label ("defined", "assembly · 3"), shown when not hidden
 };
 constexpr int kIndent = 16;
 
@@ -299,9 +300,22 @@ FeatureTree::FeatureTree(QWidget* parent) : QTreeWidget(parent) {
       toggleCollapsed(it->data(0, HeaderKeyRole).toString());  // an imported part's own tree
       return;
     }
+    // A row of an imported part's own tree: its faces are the import's, so the part lights up.
+    auto importedPart = [](QTreeWidgetItem* row) {
+      for (const QString& k : row->data(0, AncestorsRole).toStringList())
+        if (k.startsWith("import:")) return k.mid(7).section('/', 0, 0);
+      return QString();
+    };
+    if (kind == "srcfeature" && !importedPart(it).isEmpty()) {
+      emit partsSelected({importedPart(it)});
+      return;
+    }
     if (kind == "folder") {
-      if (chevronHit(it) || !it->data(0, SourceRole).toString().isEmpty()) {
+      if (chevronHit(it)) {
         toggleCollapsed(it->data(0, HeaderKeyRole).toString());
+      } else if (!it->data(0, SourceRole).toString().isEmpty()) {
+        if (importedPart(it).isEmpty()) toggleCollapsed(it->data(0, HeaderKeyRole).toString());
+        else emit partsSelected({importedPart(it)});
       } else {
         const QString part = it->data(0, PartRole).toString(), path = it->data(0, FolderRole).toString();
         const json parts = lastDoc_.value("parts", json::array());
@@ -542,6 +556,11 @@ void FeatureTree::addMatesFolder(const json& doc, const std::vector<int>& kids, 
       row->setData(0, AncestorsRole, inside);
       row->setData(0, PartRole, QString::fromStdString(pid));
       QString tip = QString("%1 mate %2 of %3").arg(QString::fromStdString(type)).arg(index).arg(nameOf(pid));
+      if (m.value("suppressed", false)) {  // kept, not solved: greyed, like a suppressed feature
+        row->setData(0, TypeRole, "suppressed · " + QString::fromStdString(type).replace('_', ' '));
+        row->setForeground(0, palette().brush(QPalette::Disabled, QPalette::Text));
+        tip += "\nsuppressed: kept in the file, not solved (right-click to unsuppress)";
+      }
       if (lastBuild_)
         for (const auto& st : lastBuild_->mates)
           if (st.part == pid && st.index == index && !st.ok) {
@@ -979,6 +998,29 @@ void FeatureTree::applyCollapse() {
       if (it->data(0, HeaderKeyRole).toString().isEmpty() && matches(it))
         for (const QString& a : it->data(0, AncestorsRole).toStringList()) openHeaders.insert(a);
     }
+  // Isolated: a row shows when it is in an isolated part, or holds one (its sub-assembly, group).
+  QSet<QString> holding;
+  if (!isolated_.isEmpty())
+    for (int i = 0; i < topLevelItemCount(); ++i) {
+      const QTreeWidgetItem* it = topLevelItem(i);
+      if (it->data(0, KindRole).toString() == "part" && isolated_.contains(it->data(0, IdRole).toString()))
+        for (const QString& a : it->data(0, AncestorsRole).toStringList()) holding.insert(a);
+    }
+  auto isolatedRow = [&](const QTreeWidgetItem* it, const QString& key) {
+    const QString kind = it->data(0, KindRole).toString();
+    if (holding.contains(key)) return true;
+    QStringList chain = it->data(0, AncestorsRole).toStringList();
+    chain << key;
+    bool inPart = false;
+    for (const QString& a : chain)
+      if (a.startsWith("part:")) {
+        inPart = true;
+        if (isolated_.contains(a.mid(5))) return true;
+      }
+    if (kind == "part") return isolated_.contains(it->data(0, IdRole).toString());
+    // Not in any part: reference geometry and the rollback bar stay; the top level's mates go.
+    return !inPart && kind != "mates" && kind != "mate" && kind != "group";
+  };
   for (int i = 0; i < topLevelItemCount(); ++i) {
     QTreeWidgetItem* it = topLevelItem(i);
     QString key = it->data(0, HeaderKeyRole).toString();
@@ -991,9 +1033,21 @@ void FeatureTree::applyCollapse() {
     else
       for (const QString& a : ancestors) hide |= collapsed_.contains(a);
     if (!scope_.isEmpty() && key != scope_ && !it->data(0, AncestorsRole).toStringList().contains(scope_)) hide = true;
+    if (!isolated_.isEmpty() && !isolatedRow(it, key)) hide = true;
     it->setHidden(hide);
   }
   refreshing_ = was;
+}
+
+void FeatureTree::setIsolated(const QStringList& parts) {
+  isolated_ = QSet<QString>(parts.begin(), parts.end());
+  // Open the way down to them.
+  for (int i = 0; i < topLevelItemCount(); ++i) {
+    const QTreeWidgetItem* it = topLevelItem(i);
+    if (it->data(0, KindRole).toString() == "part" && isolated_.contains(it->data(0, IdRole).toString()))
+      for (const QString& a : it->data(0, AncestorsRole).toStringList()) collapsed_.remove(a);
+  }
+  applyCollapse();
 }
 
 void FeatureTree::setFilter(const QString& text) {
@@ -1133,6 +1187,8 @@ QPair<QString, QString> FeatureTree::editTargets(const QString& id) const {
 QRect FeatureTree::rowRect(const QString& id) const {
   for (int i = 0; i < topLevelItemCount(); ++i)
     if (topLevelItem(i)->data(0, IdRole).toString() == id) return visualItemRect(topLevelItem(i));
+  for (int i = 0; i < topLevelItemCount(); ++i)  // a folder, group or part by its key ("group:/bush")
+    if (topLevelItem(i)->data(0, HeaderKeyRole).toString() == id) return visualItemRect(topLevelItem(i));
   return {};
 }
 
@@ -1303,7 +1359,18 @@ void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
     }
     return;
   }
-  if (kind == "mates" || kind == "mate") return;
+  if (kind == "mate") {  // Suppress: keep the mate but stop solving it (to drag what it held)
+    const QString part = it->data(0, PartRole).toString();
+    const int index = it->data(0, NumRole).toInt();
+    const bool off = it->data(0, TypeRole).toString().startsWith("suppressed");
+    m.addAction(off ? "Unsuppress mate" : "Suppress mate", [this, part, index, off]() {
+      emit partAction(part, QString("%1:%2").arg(off ? "unsuppressmate" : "suppressmate").arg(index));
+    });
+    m.addAction("Select the part", [this, part]() { emit partAction(part, "select"); });
+    m.exec(e->globalPos());
+    return;
+  }
+  if (kind == "mates") return;
   if (it && it->data(0, KindRole).toString() == "mesh") {
     m.addAction("Remove mesh", [this, id]() { emit removeMesh(id); });
     m.exec(e->globalPos());
@@ -1666,7 +1733,8 @@ void FeatureTree::setPartStates(const QSet<QString>& hidden, const QSet<QString>
     QTreeWidgetItem* it = topLevelItem(i);
     if (it->data(0, KindRole).toString() != "part") continue;
     const QString pid = it->data(0, IdRole).toString();
-    it->setData(0, TypeRole, hidden.contains(pid) ? "hidden" : transparent.contains(pid) ? "see-through" : "part");
+    if (!it->data(0, BaseTypeRole).isValid()) it->setData(0, BaseTypeRole, it->data(0, TypeRole));
+    it->setData(0, TypeRole, hidden.contains(pid) ? QVariant("hidden") : transparent.contains(pid) ? QVariant("see-through") : it->data(0, BaseTypeRole));
     it->setForeground(0, hidden.contains(pid) ? palette().color(QPalette::Disabled, QPalette::Text) : QBrush());
   }
   refreshing_ = was;

@@ -39,6 +39,8 @@ public:
   // Open a sub-assembly, part or copies group in the tree (SolidWorks' Open / Edit in context,
   // for the tree only): only its rows show, under a breadcrumb. "" = the whole model. The 3D
   // view does not change (Isolate does that).
+  // Isolate: only these parts' rows (and the rows they sit in) show; empty = all.
+  void setIsolated(const QStringList& parts);
   void enterScope(const QString& key);
   QString scope() const { return scope_; }
   bool enterRow(const QString& name);  // enterScope on the row named so (UI tests)
@@ -113,6 +115,7 @@ private:
   QSet<QString> collapsed_;  // part / folder rows that are closed (kept across refreshes)
   QSet<QString> seenKeys_;   // copies groups and imported trees seen so far: they start closed
   QString baseDir_;
+  QSet<QString> isolated_;  // isolated parts (with what is inside them)
   QString scope_;       // the entered row's header key ("" = whole model)
   int scopeDepth_ = 0;  // its depth: rows inside draw that much further left
   bool chevronHit(const QTreeWidgetItem* it) const;  // the mouse is on that row's chevron

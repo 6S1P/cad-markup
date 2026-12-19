@@ -151,6 +151,7 @@ public:
   // Highlight every face owned by these features (tree selection, AI change cards).
   void highlightFeatures(const QStringList& ids);
   void highlightFaces(const QList<int>& faces, const QList<int>& edges = {});
+  int selectedFaceCount() const;  // faces lit up (selected) in the view
   // Briefly color faces: added (green) / modified (blue); `removedFrom` shows the old body in red.
   void flashChanges(const QStringList& added, const QStringList& modified, BuildPtr removedFrom);
   void setDark(bool dark);
@@ -183,6 +184,10 @@ public:
   QPointF triadTip(int axis) const;
   // Test hook: presses on that arrow's tip, drags it frac of its on-screen length outward, releases.
   void simulateTriadDrag(int axis, double frac, bool rotate = false);
+  // Test hook: presses on a visible point of the part, drags the mouse (dx, dy) px in steps, releases.
+  bool simulatePartDrag(const QString& part, double dx, double dy, int steps = 8);
+  // The part of an assembly whose face this is (by the build's face ranges, so copies count).
+  QString partOfFace(int face) const;
   // The drag as if the tip of arrow `axis` (pressed at `from`) went to `to` (also for tests).
   void dragTriad(int axis, const QPointF& from, const QPointF& to, bool rotate, bool finished);
   const QSet<QString>& hiddenParts() const { return hiddenParts_; }
@@ -234,6 +239,9 @@ signals:
   void depthDragged(double depth, bool finished);
   void depthEditRequested();
   void triadMoved(const QString& part, int axis, double amount, bool rotate, bool finished);
+  // Left-drag on a part of an assembly: the point grabbed (where the part is now) and the ray
+  // from the eye through the mouse; the caller moves the parts as their mates allow.
+  void partDragged(const QString& part, const P3& grab, const P3& rayPoint, const P3& rayDir, bool finished);
   void triadTypeRequested(const QString& part, int axis, bool rotate);  // a double-click on an arrow
   void pointTypeRequested();  // a right-click while picking points: type one
   void pointPicked(const P3& point);
@@ -409,6 +417,10 @@ private:
   QPointF dragFrom_;
   QPointF leftFrom_;      // where the left button went down (select tool: a click selects)
   bool leftDown_ = false;
+  QString dragPart_;          // left button down on this part: a drag may follow
+  bool partDragging_ = false;
+  gp_Pnt dragGrab_;
+  void emitPartDrag(const QPointF& at, bool finished);
   QPointF rightFrom_;     // right button: a click (no drag) opens the part menu
   bool rightDown_ = false;
   QHash<QString, QString> partMap_;               // feature id -> part id

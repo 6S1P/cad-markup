@@ -45,7 +45,8 @@ int main(int argc, char** argv) {
   }
 
   MainWindow w;
-  w.resize(1500, 920);
+  if (!shot.isEmpty()) w.resize(1500, 920);  // screenshots: always the same size
+  else w.fitToScreen();
   if (!shot.isEmpty()) w.setAttribute(Qt::WA_ShowWithoutActivating);  // a screenshot run does not take the focus
   // A screenshot run (the tests) is invisible and lets clicks through, so it never covers the
   // user's work; the pictures are rendered from the window, not read off the screen.

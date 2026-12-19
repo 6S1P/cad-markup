@@ -153,7 +153,7 @@ MainWindow::MainWindow() {
   theme::apply(dark_);
   buildUi();
   applyTheme(dark_);
-  restoreGeometry(st.value("geometry").toByteArray());
+  hasSavedGeometry_ = restoreGeometry(st.value("geometry").toByteArray());
   setAcceptDrops(true);
 
   connect(model_, &AppModel::rebuilt, this, &MainWindow::onRebuilt);
@@ -284,6 +284,7 @@ void MainWindow::buildUi() {
     }
     setEditDepth(depth);
   });
+  connect(viewer_, &Viewer::partDragged, this, &MainWindow::partDragged);
   connect(viewer_, &Viewer::triadMoved, this, [this](const QString& part, int axis, double amount, bool rotate, bool finished) {
     if (finished) moveWithTriad(part, axis, amount, rotate);
   });
@@ -379,7 +380,7 @@ void MainWindow::buildUi() {
       if (parts.contains(QString::fromStdString(f.value("part", first)))) ids << QString::fromStdString(f.value("id", ""));
     showModel();
     tree_->selectIds(ids);
-    viewer_->highlightFeatures(ids);
+    highlightParts(parts);
     // The selected parts' own datums (origin and axes where each part sits).
     std::vector<cad::Frame> frames;
     if (const BuildPtr b = model_->last())
@@ -566,7 +567,7 @@ void MainWindow::buildUi() {
 QWidget* MainWindow::buildCommandBar() {
   commands_ = new CommandBar(this);
   using C = CommandBar::Command;
-  const QString F = "Features", S = "Sketch", E = "Evaluate", M = "Markup";
+  const QString F = "Features", A = "Assembly", S = "Sketch", E = "Evaluate", M = "Markup";
   commands_->addCommand(F, C{"extrude", "extrude", "Extruded\nBoss/Base", "Extrude the selected sketch, or click one (or a plane for a new sketch) after"});
   commands_->addCommand(F, C{"revolve", "revolve", "Revolved\nBoss/Base", "Revolve a sketch around an axis"});
   commands_->addCommand(F, C{"sweep", "sweep", "Swept\nBoss/Base", "Sweep a profile sketch along a path sketch (select both, profile first)"});
@@ -589,16 +590,6 @@ QWidget* MainWindow::buildCommandBar() {
   commands_->addCommand(F, C{"trim", "extrudeCut", "Trim", "Surfacing: cut the body with a plane, keeping one side"});
   commands_->addCommand(F, C{"structural-member", "structural", "Structural\nMember", "Weldments: square tube along the lines of the selected sketch"});
   commands_->addCommand(F, C{"cavity", "cavity", "Mold\nCavity", "Mold tools: core and cavity blocks around the part"});
-  commands_->addMenu(F, C{"mate-menu", "mate", "Mate", "Assembly mates: pick a face on the part to move, then a face on the part to mate it to"},
-                     {C{"mate", "mate", "Mate (coincident / concentric)", "Flat faces: coincident; round faces: concentric"},
-                      C{"mate-distance", "mate", "Distance", "The flat faces parallel, 5 mm apart (edit the distance in the part's mates)"},
-                      C{"mate-angle", "mate", "Angle", "Turn the part so the flat faces are 90 degrees apart (edit the angle in the part's mates)"},
-                      C{"mate-parallel", "mate", "Parallel", "Turn the part so the flat faces face the same way"},
-                      C{"mate-perpendicular", "mate", "Perpendicular", "Turn the part so the flat faces are square to each other"}});
-  commands_->addCommand(F, C{"move-part", "explode", "Move with\nTriad", "Assembly: arrows on the selected part; drag one to move the part along it, Ctrl + drag to turn it"});
-  commands_->addCommand(F, C{"motion", "circularPattern", "Motion\nStudy", "Assembly: a motor turns the selected part about its round face's axis; stops at the first collision"});
-  commands_->addCommand(F, C{"display-states", "configurations", "Display\nStates", "Save and switch named sets of hidden / see-through parts"});
-  commands_->addCommand(F, C{"explode", "explode", "Exploded\nView", "Move the parts apart to see how they go together (click again to collapse)"});
   commands_->addCommand(F, C{"draft", "draft", "Draft", "Lean faces from a neutral plane, for molding (pick the side faces)"});
   commands_->addSeparator(F);
   commands_->addCommand(F, C{"linear-pattern", "linearPattern", "Linear\nPattern", "Repeat features in a row"});
@@ -611,6 +602,24 @@ QWidget* MainWindow::buildCommandBar() {
                       C{"ref-midplane", "plane", "Mid Plane", "Halfway between two parallel faces (pick both first)"},
                       C{"ref-csys", "axis", "Coordinate System", "An origin with its own X, Y, Z (planes and axes to build from)"},
                       C{"ref-point", "point", "Point", "A point (the center of a picked face), usable as Up To Vertex"}});
+
+  // Assembly (SolidWorks' Assembly tab). Left-drag a part in the view to move it as its mates allow.
+  commands_->addCommand(A, C{"insert-component", "import", "Insert\nComponent", "Add a part from a .cad.json or STEP file (as a new part, at its own origin)"});
+  commands_->addCommand(A, C{"new-subassembly", "layers", "New\nSub-assembly", "Group the selected parts (Ctrl-click them in the tree) into a sub-assembly"});
+  commands_->addSeparator(A);
+  commands_->addMenu(A, C{"mate-menu", "mate", "Mate", "Assembly mates: pick a face on the part to move, then a face on the part to mate it to"},
+                     {C{"mate", "mate", "Mate (coincident / concentric)", "Flat faces: coincident; round faces: concentric"},
+                      C{"mate-distance", "mate", "Distance", "The flat faces parallel, 5 mm apart (edit the distance in the part's mates)"},
+                      C{"mate-angle", "mate", "Angle", "Turn the part so the flat faces are 90 degrees apart (edit the angle in the part's mates)"},
+                      C{"mate-parallel", "mate", "Parallel", "Turn the part so the flat faces face the same way"},
+                      C{"mate-perpendicular", "mate", "Perpendicular", "Turn the part so the flat faces are square to each other"}});
+  commands_->addCommand(A, C{"move-part", "explode", "Move with\nTriad", "Assembly: arrows on the selected part; drag one to move the part along it, Ctrl + drag to turn it"});
+  commands_->addCommand(A, C{"motion", "circularPattern", "Motion\nStudy", "Assembly: a motor turns the selected part about its round face's axis; stops at the first collision"});
+  commands_->addCommand(A, C{"display-states", "configurations", "Display\nStates", "Save and switch named sets of hidden / see-through parts"});
+  commands_->addCommand(A, C{"explode", "explode", "Exploded\nView", "Move the parts apart to see how they go together (click again to collapse)"});
+  commands_->addSeparator(A);
+  commands_->addCommand(A, C{"isolate", "xray", "Isolate", "Show only the selected parts (and what is inside them); the tree shows only them too"});
+  commands_->addCommand(A, C{"interference", "interference", "Interference\nDetection", "Parts that overlap, and the clearance between the others"});
 
   commands_->addCommand(S, C{"sketch", "sketch", "Sketch",
                              "Sketch on the selected plane or flat face, or click one after"});
@@ -669,7 +678,6 @@ QWidget* MainWindow::buildCommandBar() {
   commands_->addCommand(E, C{"draft-analysis", "draft", "Draft\nAnalysis", "Color faces by draft along the pull direction (a selected flat face, else Top)"});
   commands_->addCommand(E, C{"thickness-analysis", "shell", "Thickness\nAnalysis", "Color faces by wall thickness: red under 1 mm, yellow under 2 mm (click again to turn off)"});
   commands_->addCommand(E, C{"undercut-analysis", "draft", "Undercut\nAnalysis", "Color the faces a mold could not pull out along the selected flat face's normal (else Top) red"});
-  commands_->addCommand(E, C{"interference", "interference", "Interference\nDetection", "Parts that overlap, and the clearance between the others"});
   commands_->addCommand(E, C{"whats-wrong", "error", "What's\nWrong", "Every rebuild error and warning, and how to fix it"});
   commands_->addCommand(E, C{"check", "lint", "Check\nModel", "Modeling-practice hints: unnamed features, fillets mid-tree, sizes that should match"});
   commands_->addCommand(E, C{"flex", "flex", "Flex\nTest", "Push every parameter ±20 % and report what breaks or collides"});
@@ -682,6 +690,20 @@ QWidget* MainWindow::buildCommandBar() {
   commands_->setCurrentTab(F);
   connect(commands_, &CommandBar::triggered, this, &MainWindow::runCommand);
   return commands_;
+}
+
+// Opens on the screen it fits: the size it had last time if that still fits this screen (a
+// laptop after a big monitor, or another display scale), else most of the screen, centered.
+void MainWindow::fitToScreen() {
+  QScreen* sc = screen() ? screen() : QGuiApplication::primaryScreen();
+  if (!sc) { resize(1500, 920); return; }
+  const QRect avail = sc->availableGeometry();
+  if (hasSavedGeometry_ && (isMaximized() || avail.contains(frameGeometry().adjusted(8, 0, -8, -8)))) return;
+  const QSize size(std::min(1500, int(avail.width() * 0.92)), std::min(920, int(avail.height() * 0.9)));
+  resize(size);
+  move(avail.center() - QPoint(size.width() / 2, size.height() / 2));
+  // The panels need more room than this screen has: use all of it.
+  if (minimumSizeHint().width() > avail.width() || minimumSizeHint().height() > avail.height()) setWindowState(Qt::WindowMaximized);
 }
 
 void MainWindow::runCommand(const QString& id) {
@@ -742,6 +764,14 @@ void MainWindow::runCommand(const QString& id) {
   if (id == "mate") { addMate({}); return; }
   if (id.startsWith("mate-")) { addMate(id.mid(5)); return; }
   if (id == "move-part") { toggleTriad(selectedPart()); return; }
+  if (id == "insert-component") { insertComponent(); return; }
+  if (id == "new-subassembly" || id == "isolate") {
+    QStringList chosen = tree_->selectedParts();
+    if (chosen.isEmpty() && !selectedPart().isEmpty()) chosen = {selectedPart()};
+    if (chosen.isEmpty()) { noteStatus(id == "isolate" ? "Isolate: select parts first (in the tree or the view)" : "New Sub-assembly: Ctrl-click the parts in the tree first"); return; }
+    partAction(chosen.join(','), id == "isolate" ? "isolate" : "subassembly");
+    return;
+  }
   if (id == "motion") { runMotion(selectedPart(), true); return; }
   if (id == "display-states") { displayStatesMenu(); return; }
   if (id == "thickness-analysis") {  // asks for the limit (the hook passes it instead)
@@ -1078,6 +1108,13 @@ json MainWindow::interactionState() const {
   for (const QString& id : tree_->selectedIds()) selected.push_back(id.toStdString());
   s["selected"] = selected;
   s["treeRows"] = tree_->visibleRows();
+  json dragged = json::object();  // parts a drag moved: their origin and x axis now
+  for (auto it = dragFrames_.cbegin(); it != dragFrames_.cend(); ++it)
+    dragged[it.key().toStdString()] = {{"origin", {it->origin.x, it->origin.y, it->origin.z}}, {"x", {it->xdir.x, it->xdir.y, it->xdir.z}}};
+  s["dragged"] = dragged;
+  s["dragNote"] = dragNote_.toStdString();
+  s["exitIsolation"] = exitIsolate_ && !exitIsolate_->isHidden();
+  s["selectedFaces"] = viewer_->selectedFaceCount();
   s["treeCrumbs"] = treeCrumbs_ && treeCrumbs_->isVisible() ? treeCrumbs_->text().toStdString() : std::string();
   s["file"] = model_->path().toStdString();
   json kinds = json::object();  // feature id -> type, each sketch's plane, each feature's sketch
@@ -1537,7 +1574,7 @@ void MainWindow::showCustomizeShortcuts() {
   table->verticalHeader()->hide();
   table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
   QSettings s;
-  for (const QString& tab : {QString("Features"), QString("Sketch"), QString("Evaluate"), QString("Markup")})
+  for (const QString& tab : {QString("Features"), QString("Assembly"), QString("Sketch"), QString("Evaluate"), QString("Markup")})
     for (const auto& c : commands_->commands(tab)) {
       const int r = table->rowCount();
       table->insertRow(r);
@@ -1998,6 +2035,143 @@ QString MainWindow::selectedPart() const {
       if (f.value("id", "") == id.toStdString() && f.contains("part")) return QString::fromStdString(f["part"].get<std::string>());
   }
   return {};
+}
+
+// Dragging a part (SolidWorks): it moves only as its mates allow, and parts mated to it follow.
+// Shown, not saved: the next rebuild puts everything back where the file says.
+// Lights up these parts in the view with everything in them (a sub-assembly's parts, down
+// through its own sub-assemblies), by their faces, so copies light up too.
+// Isolate in the tree too: only the isolated parts' rows, and a button to bring the rest back.
+void MainWindow::showIsolation(const QStringList& parts) {
+  if (tree_) tree_->setIsolated(parts);
+  if (exitIsolate_) {
+    exitIsolate_->setVisible(!parts.isEmpty());
+    exitIsolate_->setText(parts.isEmpty() ? "Exit isolation" : QString("Exit isolation (%1 part%2 shown)").arg(parts.size()).arg(parts.size() == 1 ? "" : "s"));
+  }
+}
+
+void MainWindow::highlightParts(const QStringList& parts) {
+  QSet<QString> all(parts.begin(), parts.end());
+  const json docParts = model_->doc().value("parts", json::array());
+  for (bool grew = true; grew;) {
+    grew = false;
+    for (const auto& p : docParts) {
+      const QString id = QString::fromStdString(p.value("id", "")), in = QString::fromStdString(p.value("in", ""));
+      if (!in.isEmpty() && all.contains(in) && !all.contains(id)) { all.insert(id); grew = true; }
+    }
+  }
+  QList<int> faces;
+  if (const BuildPtr b = model_->last())
+    for (const auto& pr : b->parts)
+      if (all.contains(QString::fromStdString(pr.id)))
+        for (int i = pr.faceStart; i < pr.faceStart + pr.faceCount; ++i) faces << i;
+  viewer_->highlightFaces(faces);
+}
+
+void MainWindow::partDragged(const QString& part, const P3& grab, const P3& rayPoint, const P3& rayDir, bool finished) {
+  const BuildPtr b = model_->last();
+  if (!b || b->parts.size() < 2 || part.isEmpty()) return;
+  if (!dragBusy_ && !dragPending_ && dragDocVersion_ != model_->version()) {  // the first move of a drag
+    try {
+      dragDoc_ = std::make_shared<cad::Document>(cad::parseDocument(model_->doc().dump()));
+      dragDocVersion_ = model_->version();
+    } catch (const std::exception&) {
+      return;
+    }
+  }
+  if (!dragDoc_) return;
+  cad::DragRequest q;
+  q.part = part.toStdString();
+  for (auto it = dragFrames_.cbegin(); it != dragFrames_.cend(); ++it) q.start[it.key().toStdString()] = it.value();
+  // The grabbed point moves with the part: from where the part was when the drag began to where
+  // the drag has put it since.
+  cad::Frame now;
+  for (const auto& pr : b->parts)
+    if (pr.id == q.part) now = pr.frame;
+  if (dragFrames_.contains(part)) now = dragFrames_[part];
+  auto ax = [](const cad::Frame& fr) {
+    return gp_Ax3(gp_Pnt(fr.origin.x, fr.origin.y, fr.origin.z), gp_Dir(fr.normal.x, fr.normal.y, fr.normal.z), gp_Dir(fr.xdir.x, fr.xdir.y, fr.xdir.z));
+  };
+  if (!dragActive_) {
+    dragActive_ = true;
+    dragGrab0_ = gp_Pnt(grab[0], grab[1], grab[2]);
+    dragPress_ = now;
+  }
+  gp_Pnt g = dragGrab0_;
+  try {
+    gp_Trsf t;
+    t.SetDisplacement(ax(dragPress_), ax(now));
+    g.Transform(t);
+  } catch (const Standard_Failure&) {
+  }
+  q.grab = {g.X(), g.Y(), g.Z()};
+  q.rayPoint = {rayPoint[0], rayPoint[1], rayPoint[2]};
+  q.rayDir = cad::normalized(cad::Vec3{rayDir[0], rayDir[1], rayDir[2]});
+  dragPending_ = q;
+  dragEnding_ = finished;
+  if (!dragBusy_) runPartDrag();
+}
+
+void MainWindow::runPartDrag() {
+  if (!dragPending_) return;
+  const cad::DragRequest q = *dragPending_;
+  dragPending_.reset();
+  dragBusy_ = true;
+  const std::shared_ptr<cad::Document> doc = dragDoc_;
+  model_->onKernel<cad::DragResult>([doc, q](cad::Kernel& k, BuildPtr b) -> cad::DragResult {
+    if (!b) return {};
+    cad::RebuildResult r;
+    r.parts = b->parts;
+    r.parameters = b->params;
+    r.partParameters = b->partParams;
+    r.faceOwner = b->faceOwner;
+    try {
+      cad::Engine e(k);
+      return e.dragParts(*doc, r, q);
+    } catch (const std::exception& ex) {
+      cad::DragResult bad;
+      bad.why = ex.what();
+      return bad;
+    }
+  }).then(this, [this, q](const cad::DragResult& got) {
+    dragBusy_ = false;
+    const BuildPtr b = model_->last();
+    if (b) {
+      for (const auto& [id, f] : got.frames) {
+        const QString pid = QString::fromStdString(id);
+        for (const auto& pr : b->parts) {
+          if (pr.id != id) continue;
+          auto ax = [](const cad::Frame& fr) {
+            return gp_Ax3(gp_Pnt(fr.origin.x, fr.origin.y, fr.origin.z), gp_Dir(fr.normal.x, fr.normal.y, fr.normal.z), gp_Dir(fr.xdir.x, fr.xdir.y, fr.xdir.z));
+          };
+          try {
+            gp_Trsf t;
+            t.SetDisplacement(ax(pr.frame), ax(f));
+            viewer_->setPartMotion(pid, t);
+            dragFrames_[pid] = f;
+          } catch (const Standard_Failure&) {
+          }
+        }
+      }
+    }
+    // Why it does not move, said once.
+    QString name = QString::fromStdString(q.part);
+    QString motion;
+    if (b)
+      for (const auto& pr : b->parts)
+        if (pr.id == q.part) { name = QString::fromStdString(pr.name.empty() ? pr.id : pr.name); motion = QString::fromStdString(pr.motion); }
+    QString note;
+    if (!got.why.empty()) note = QString::fromStdString(got.why);
+    else if (motion == "fully defined") note = name + " is fully defined by its mates";
+    else note = "Dragging " + name + (motion.isEmpty() ? QString(": free") : ": " + motion) + ". Shown only: a rebuild puts it back";
+    if (note != dragNote_) { dragNote_ = note; noteStatus(note); }
+    if (dragPending_) { runPartDrag(); return; }
+    if (dragEnding_) {
+      dragEnding_ = false;
+      dragActive_ = false;
+      viewer_->clearPartMotion(true);  // stays until the next rebuild
+    }
+  });
 }
 
 void MainWindow::toggleTriad(const QString& part) {
@@ -2770,6 +2944,12 @@ QWidget* MainWindow::buildLeftPanel() {
       updateCrumbs();
     });
     connect(tree_, &FeatureTree::openPartFile, this, &MainWindow::openPartFrom);
+    exitIsolate_ = new QPushButton("Exit isolation", box);
+    exitIsolate_->setObjectName("exitIsolate");
+    exitIsolate_->setToolTip("Show every part again, in the view and in the tree (Esc)");
+    exitIsolate_->hide();
+    connect(exitIsolate_, &QPushButton::clicked, this, [this]() { partAction("", "showall"); noteStatus("Showing all parts"); });
+    bl->addWidget(exitIsolate_);
     bl->addWidget(treeCrumbs_);
     bl->addWidget(treeFilter_);
     bl->addWidget(tree_, 1);
@@ -3280,6 +3460,7 @@ void MainWindow::updateStage(bool toModel) {
 }
 
 void MainWindow::onRebuilt(BuildPtr r) {
+  dragFrames_.clear();  // a drag lasts until the next rebuild puts the parts back where their mates say
   BuildPtr previous = viewer_ ? flash_.before : nullptr;
   bool wasWelcome = stageStack_->currentWidget() == welcome_;
   updateStage();
@@ -4540,6 +4721,14 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
           toggleTriad(t.value(0));
           if (t.size() >= 3) moveWithTriad(t.value(0), t.value(1).toInt(), t.value(2).toDouble(), t.value(3) == "rotate");
         }
+        else if (item.startsWith("insert=")) insertComponent(item.mid(7));  // insert=path: Insert Component
+        else if (item.startsWith("partdrag=")) {  // partdrag=part:dx,dy: the mouse drags the part that many px, then waits for it
+          const QStringList d = item.mid(9).section(':', 1).split(',');
+          viewer_->simulatePartDrag(item.mid(9).section(':', 0, 0), d.value(0).toDouble(), d.value(1).toDouble());
+          QElapsedTimer w;
+          w.start();
+          while ((dragBusy_ || dragPending_) && w.elapsed() < 30000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+        }
         else if (item.startsWith("triaddrag=")) {  // triaddrag=part:axis:frac: the mouse drags that arrow's tip outward
           const QStringList t = item.mid(10).split(':');
           if (viewer_->triadPart().isEmpty()) toggleTriad(t.value(0));
@@ -4860,6 +5049,7 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       if (viewer_->draftAnalysis()) { const auto c = viewer_->draftCounts(); report["draftAnalysis"] = {c[0], c[1], c[2]}; }
       report["exploded"] = viewer_->explodedParts();
       report["triadPart"] = viewer_->triadPart().toStdString();
+
       report["analysis"] = lastAnalysis_;
       report["faceColors"] = viewer_->faceColorCount();
       report["texturedParts"] = viewer_->texturedParts();
@@ -5059,6 +5249,7 @@ void MainWindow::resetModelState() {
   viewer_->resetForNewModel();
   exploded_ = false;
   isolated_ = false;
+  showIsolation({});
   activePart_.clear();
   fadedForContext_.clear();
   instantId_.clear();
@@ -5126,6 +5317,48 @@ bool MainWindow::openFile(const QString& path) {
   updateTitle();
   QTimer::singleShot(300, viewer_, &Viewer::fit);
   return true;
+}
+
+// Insert Component: a new part made of one file (a .cad.json part keeps its own feature tree,
+// opened in place in the tree; STEP comes in as a solid). It sits at its own origin; mate it.
+void MainWindow::insertComponent(const QString& given) {
+  QString path = given;
+  if (path.isEmpty())
+    path = QFileDialog::getOpenFileName(this, "Insert Component", startDir(), "Parts (*.cad.json *.step *.stp);;CAD Markup part (*.cad.json);;STEP (*.step *.stp)");
+  if (path.isEmpty()) return;
+  if (!editId_.isEmpty()) cancelEdit();
+  const QFileInfo fi(path);
+  QSettings().setValue("lastDir", fi.absolutePath());
+  const bool cad = path.endsWith(".cad.json", Qt::CaseInsensitive);
+  if (!cad) {
+    checkingSteps_ = true;
+    const QString bad = stepcheck::check(QDir::fromNativeSeparators(fi.absoluteFilePath()));
+    checkingSteps_ = false;
+    if (!bad.isEmpty()) { warnLater("Insert Component", bad); return; }
+  }
+  QString name = fi.fileName();
+  name = cad ? name.left(name.size() - 9) : fi.completeBaseName();
+  // A file next to the model is referenced by a relative path, so the folder can move.
+  QString file = QDir::fromNativeSeparators(fi.absoluteFilePath());
+  if (!model_->path().isEmpty()) {
+    const QString rel = QDir(QFileInfo(model_->path()).absolutePath()).relativeFilePath(fi.absoluteFilePath());
+    if (!rel.startsWith("..")) file = rel;
+  }
+  const json& doc = model_->doc();
+  json parts = doc.contains("parts") && doc["parts"].is_array() ? doc["parts"] : json::array();
+  if (parts.empty() && !doc.value("features", json::array()).empty()) parts.push_back({{"id", "part1"}, {"name", "Part 1"}});
+  std::string base = name.toStdString();
+  int n = 1;
+  for (const auto& p : parts) {
+    const std::string pn = p.value("name", "");
+    if (pn == base || pn.rfind(base + "-", 0) == 0) ++n;
+  }
+  json part = {{"id", partIdFor(name, parts)}, {"name", base + "-" + std::to_string(n)}};
+  parts.push_back(part);
+  json feature = {{"type", "import"}, {"name", base}, {"part", part["id"]}, {"file", file.toStdString()}};
+  const QString err = edit({{{"op", "parts"}, {"value", parts}}, {{"op", "insert"}, {"feature", feature}}}, "Insert " + fi.fileName());
+  if (!err.isEmpty()) { warnLater("Insert Component", err); return; }
+  noteStatus("Inserted " + QString::fromStdString(part["name"].get<std::string>()) + " at its own origin: mate it, or drag it into place");
 }
 
 void MainWindow::importModel() {
@@ -5864,11 +6097,12 @@ void MainWindow::partAction(const QString& id, const QString& action) {
     }
     tree_->setPartStates(viewer_->hiddenParts(), viewer_->transparentParts());
     isolated_ = true;
+    showIsolation(QStringList(keep.begin(), keep.end()));
     noteStatus("Isolated " + id + ": Esc, or right-click > Exit Isolate, brings the others back");
     return;
   }
   if (action == "hide" || action == "show" || action == "transparent" || action == "opaque" || action == "showall") {
-    if (action == "showall") { viewer_->showAllParts(); isolated_ = false; }
+    if (action == "showall") { viewer_->showAllParts(); isolated_ = false; showIsolation({}); }
     else if (action == "hide" || action == "show") viewer_->setPartHidden(id, action == "hide");
     else viewer_->setPartTransparent(id, action == "transparent");
     tree_->setPartStates(viewer_->hiddenParts(), viewer_->transparentParts());
@@ -5884,7 +6118,7 @@ void MainWindow::partAction(const QString& id, const QString& action) {
     showModel();
     tree_->selectIds(ids);
     tree_->revealPart(id);  // its row, opened up through its sub-assemblies and copies group
-    viewer_->highlightFeatures(ids);
+    highlightParts({id});
     std::vector<cad::Frame> frames;  // the part's own datum, where it sits
     if (const BuildPtr b = model_->last())
       for (const auto& pr : b->parts)
@@ -5938,6 +6172,18 @@ void MainWindow::partAction(const QString& id, const QString& action) {
     parts.push_back({{"id", pid}, {"name", "Part " + std::to_string(parts.size() + 1)}});
     report(edit({{{"op", "parts"}, {"value", parts}}}, "New part"));
     hint_->setText("New part: ask Claude to build it (\"in the new part, make ...\"), or right-click a feature → Move to part");
+    return;
+  }
+  if (action.startsWith("suppressmate:") || action.startsWith("unsuppressmate:")) {  // a mate kept but not solved, or back
+    const bool off = action.startsWith("suppressmate:");
+    const int index = action.section(':', 1).toInt();
+    for (auto& p : parts)
+      if (p.value("id", "") == id.toStdString() && p.contains("mates") && p["mates"].is_array() && index >= 1 && index <= int(p["mates"].size())) {
+        json& m = p["mates"][size_t(index - 1)];
+        if (off) m["suppressed"] = true;
+        else m.erase("suppressed");
+      }
+    report(edit({{{"op", "parts"}, {"value", parts}}}, off ? "Suppress mate" : "Unsuppress mate"));
     return;
   }
   if (action.startsWith("rename:")) {
