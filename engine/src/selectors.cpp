@@ -368,7 +368,7 @@ std::vector<int> selectEdgesImpl(Kernel& k, const State& st, const json& sel, co
     return {all.begin(), all.end()};
   }
   if (!sel.is_object()) throw FeatureError("an edge selector must be an object like {\"at\": \"+z\"}");
-  checkKeys(sel, {"feature", "meets", "type", "parallel", "axis", "radius", "at", "all", "ids", "near", "tol", "exclude"}, "edge");
+  checkKeys(sel, {"feature", "meets", "on", "type", "parallel", "axis", "radius", "at", "all", "ids", "near", "tol", "exclude"}, "edge");
   if (sel.contains("meets") && !sel.contains("feature"))
     throw FeatureError("selector \"meets\" requires \"feature\"", "{\"feature\": \"boss\", \"meets\": \"base\"}: the edges where boss meets base");
   if (sel.contains("tol") && !sel.contains("near")) throw FeatureError("selector \"tol\" requires \"near\"");
@@ -418,6 +418,21 @@ std::vector<int> selectEdgesImpl(Kernel& k, const State& st, const json& sel, co
         throw FeatureError("no edge of " + id + " meets " + m.dump(),
                            "the faces there may belong to a later feature (a fillet or chamfer): name that feature, or use \"other\"");
     }
+  }
+  // "on": only the edges that border a face the face selector picks, e.g. a slot's corners on
+  // the flat flank and not on the round next to it: {"feature": "slot", "on": {"type": "plane", "feature": "body"}}.
+  // Unlike a near point it follows the model when it changes.
+  if (sel.contains("on")) {
+    const std::vector<int> fs = selectFacesImpl(k, st, sel["on"], params, true, warnings, fixedRoot, path + "/on");
+    const std::set<int> on(fs.begin(), fs.end());
+    filter([&](const EdgeInfo& e) {
+      for (int f : e.faces)
+        if (on.count(f)) return true;
+      return false;
+    });
+    if (picked.empty() && !allowEmpty)
+      throw FeatureError("no edge selected so far borders a face of " + sel["on"].dump(),
+                         "check the face selector in \"on\" alone first");
   }
   if (sel.contains("type")) {
     std::string t = sel["type"].is_string() ? sel["type"].get<std::string>() : "";

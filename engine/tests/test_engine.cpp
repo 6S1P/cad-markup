@@ -1449,6 +1449,21 @@ TEST_CASE("full round fillet: a half-round exactly as wide as the face") {
       {"id": "f2", "type": "fillet", "edges": {"feature": "tab", "meets": "s1"}, "r": 1}])").c_str()), false);
     CHECK(status(r4, "f2").message.find("no edge of tab meets") != std::string::npos);
   }
+  SUBCASE("on: the edges bordering the faces a face selector picks (the tab's end corners)") {
+    Engine e5(kernel());
+    auto r5 = build(e5, doc((std::string(base) + R"(,
+      {"id": "c1", "type": "chamfer", "edges": {"feature": "tab", "on": {"normal": "+x"}, "parallel": "z"}, "d": 0.5}])").c_str()));
+    INFO(report(r5));
+    // Two vertical corners at x = 20, 18 long (z 5 to where the round starts at 23); the chamfer
+    // carries on round the end of the round, which they run into tangentially.
+    const double cut = kernel().volume(r.body) - kernel().volume(r5.body);
+    CHECK(cut > 2 * 0.5 * 0.5 / 2 * 18);
+    CHECK(cut < 2 * 0.5 * 0.5 / 2 * (18 + M_PI * 2));
+    Engine e6(kernel());
+    auto r6 = build(e6, doc((std::string(base) + R"(,
+      {"id": "c2", "type": "chamfer", "edges": {"feature": "tab", "parallel": "z", "on": {"normal": "-z"}}, "d": 0.5}])").c_str()), false);
+    CHECK(status(r6, "c2").message.find("borders a face of") != std::string::npos);
+  }
 }
 
 // Two plates hinged on a pin: the base lies on the XY plane with a hole; the lid has a pin.
