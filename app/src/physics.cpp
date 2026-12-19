@@ -1,0 +1,522 @@
+#include "mainwindow.h"
+#include "viewer.h"
+#include "plateassembly.h"
+
+#include <QApplication>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDialogButtonBox>
+#include <QDoubleSpinBox>
+#include <QFormLayout>
+#include <QMenu>
+#include <QMouseEvent>
+#include <QPushButton>
+#include <QVBoxLayout>
+#include <cmath>
+
+using cad::json;
+using namespace cad::fea;
+namespace {
+constexpr auto carbon = "Carbon fiber (quasi-isotropic)";
+constexpr double springRate = 20;  // N/mm at the pointer
+QString number(double v) {
+  return QString::number(v, 'f', v < 10 ? 2 : 1);
+}
+
+Point project(const Plane& plane, const P3& p) {
+  return plane.project({p[0], p[1], p[2]});
+}
+}  // namespace
+
+void MainWindow::partMaterial(const QString& part) {
+  json parts = model_->doc().value("parts", json::array());
+  for (auto& p : parts)
+    if (p.value("id", "") == part.toStdString()) {
+      QDialog dialog(this);
+      dialog.setWindowTitle("Part material · " + part);
+      auto* form = new QFormLayout(&dialog);
+      auto* name = new QComboBox;
+      name->addItem("Use document material", QString());
+      for (const auto& m : cad::materials()) name->addItem(QString::fromUtf8(m.name), QString::fromUtf8(m.name));
+      const auto old = QString::fromStdString(p.value("material", ""));
+      if (!old.isEmpty() && name->findData(old) < 0) name->addItem(old, old);
+      name->setCurrentIndex(std::max(0, name->findData(old)));
+      auto* density = new QLabel;
+      auto* young = new QDoubleSpinBox;
+      young->setRange(0, 10000000);
+      young->setSuffix(" MPa");
+      young->setSpecialValueText("Unspecified");
+      auto* poisson = new QDoubleSpinBox;
+      poisson->setRange(-0.99, 0.499);
+      poisson->setDecimals(3);
+      poisson->setSingleStep(0.01);
+      form->addRow("Material", name);
+      form->addRow("Density", density);
+      form->addRow("Young’s modulus", young);
+      form->addRow("Poisson’s ratio", poisson);
+      form->addRow(new QLabel("Carbon defaults are estimates for in-plane loading.\nEnter measured values for your laminate."));
+      auto update = [&] {
+        const QString chosen = name->currentData().toString();
+        const bool preset = chosen == carbon;
+        const double rho = cad::densityOf(chosen.toStdString());
+        density->setText(rho ? number(rho) + " g/cm³" : "—");
+        young->setEnabled(!chosen.isEmpty());
+        poisson->setEnabled(!chosen.isEmpty());
+        const json e = chosen == old && p.contains("elastic") && p["elastic"].is_object() ? p["elastic"] : json::object();
+        young->setValue(e.value("youngMPa", preset ? 50000. : 0.));
+        poisson->setValue(e.value("poisson", 0.3));
+      };
+      connect(name, &QComboBox::currentIndexChanged, &dialog, update);
+      update();
+      auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+      connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+      connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+      form->addRow(buttons);
+      const auto version = model_->version();
+      if (!dialog.exec()) return;
+      if (model_->version() != version) {
+        noteStatus("The assembly changed. Reopen Material.");
+        return;
+      }
+      auto value = name->currentData().toString().toStdString();
+      if (value.empty())
+        p.erase("material");
+      else
+        p["material"] = value;
+      if (young->value() && !value.empty())
+        p["elastic"] = {{"youngMPa", young->value()}, {"poisson", poisson->value()}};
+      else
+        p.erase("elastic");
+      auto error = edit({{{"op", "parts"}, {"value", parts}}}, "Material · " + part);
+      if (!error.isEmpty()) noteStatus(error);
+      return;
+    }
+}
+
+struct MainWindow::PhysicsSession {
+  QString id, material, issue;
+  double young = 0, poisson = 0, peak = 0;
+  Study study;
+  std::map<std::string, cad::Frame> poses;
+  Field field;
+  std::vector<Grip> grips;
+  int active = -1;
+  Point start;
+  QFrame* panel = nullptr;
+  QLabel *summary = nullptr, *legend = nullptr, *message = nullptr;
+  QComboBox *mode = nullptr, *quantity = nullptr;
+  QCheckBox *hold = nullptr, *sync = nullptr;
+  QPushButton *release = nullptr, *focus = nullptr, *latch = nullptr, *reset = nullptr;
+  QDoubleSpinBox* limit = nullptr;
+  bool ready() const { return panel != nullptr; }
+  Plane plane() const { return placed(study.local, poses.at(study.part)); }
+
+  bool solve(const std::vector<Grip>& targets) {
+    try {
+      auto next = study.plate->solve(targets, study.stops(poses), &field);
+      if (!next.converged || *std::max_element(next.strain.begin(), next.strain.end()) > 0.05) {
+        issue = next.converged ? "Beyond small strain · last valid pose" : "Contact unresolved · last valid pose";
+        return false;
+      }
+      field = std::move(next);
+      grips = targets;
+      issue.clear();
+      return true;
+    } catch (const std::exception& e) {
+      issue = QString::fromUtf8(e.what());
+      return false;
+    }
+  }
+};
+
+void MainWindow::beginPhysics(const QString& part) {
+  auto b = model_->last();
+  if (!b || model_->busy() || b->version != model_->version() || dragBusy_) {
+    noteStatus("Wait for the assembly to settle before starting Live FEA.");
+    return;
+  }
+  if (part.isEmpty() || b->parts.size() < 2) {
+    noteStatus("Select one plate in the assembly tree.");
+    return;
+  }
+  auto s = std::make_shared<PhysicsSession>();
+  s->id = part;
+  const auto doc = model_->doc();
+  for (const auto& p : doc.value("parts", json::array()))
+    if (p.value("id", "") == part.toStdString()) {
+      s->material = QString::fromStdString(p.value("material", ""));
+      if (p.contains("elastic") && p["elastic"].is_object()) {
+        const auto& e = p["elastic"];
+        if (e.contains("youngMPa") && e["youngMPa"].is_number()) s->young = e["youngMPa"];
+        if (e.contains("poisson") && e["poisson"].is_number())
+          s->poisson = e["poisson"];
+        else
+          s->young = 0;
+      }
+    }
+  if (s->material.isEmpty() || !(s->young > 0)) {
+    noteStatus("Right-click " + part + " → Material… and set its elastic properties first.");
+    return;
+  }
+  endPhysics();
+  physics_ = s;
+  setTool("select");
+  viewer_->clearPicks();
+  noteStatus("Meshing " + part + " for in-plane FEA…");
+  const auto version = b->version;
+  model_
+      ->onKernel<std::shared_ptr<Study>>([doc, part, E = s->young, nu = s->poisson](cad::Kernel& k, BuildPtr r) {
+        return std::make_shared<Study>(prepare(k, r->parts, doc, part.toStdString(), E, nu));
+      })
+      .then(this,
+            [this, s, version](std::shared_ptr<Study> study) {
+              if (physics_ != s) return;
+              if (model_->version() != version) {
+                endPhysics();
+                return;
+              }
+              s->study = std::move(*study);
+              s->poses = s->study.rest;
+              for (auto it = dragFrames_.cbegin(); it != dragFrames_.cend(); ++it) s->poses[it.key().toStdString()] = it.value();
+              auto* panel = s->panel = new QFrame(viewer_);
+              panel->setObjectName("platePreview");
+              panel->setStyleSheet(
+                  "#platePreview{background:#182532;border:1px solid #536877;border-radius:7px;}"
+                  "QLabel,QCheckBox{color:#f4f8ff;background:transparent;font-size:12px;}"
+                  "QComboBox,QPushButton{background:#2b4054;color:white;border:1px solid #506477;"
+                  "border-radius:4px;padding:4px;font-size:12px;} QPushButton:hover{background:#415f79;}");
+              auto* layout = new QVBoxLayout(panel);
+              layout->setSpacing(6);
+              auto row = [&](QWidget* a, QWidget* b) {
+                auto* line = new QHBoxLayout;
+                line->addWidget(a, 1);
+                line->addWidget(b);
+                layout->addLayout(line);
+              };
+              auto* close = new QPushButton("Exit");
+              row(new QLabel("<b>In-plane FEA</b> · estimate"), close);
+              connect(close, &QPushButton::clicked, this, &MainWindow::endPhysics);
+              auto* info = new QLabel(s->id + "  ·  " + number(s->study.local.thickness) + " mm\n" + s->material);
+              info->setTextFormat(Qt::PlainText);
+              info->setToolTip(QString("E %1 MPa · ν %2\n%3 elements · %4 mm mesh\nStop allowance %5 mm")
+                                   .arg(s->young)
+                                   .arg(s->poisson)
+                                   .arg(s->study.plate->section().triangles.size())
+                                   .arg(number(s->study.plate->section().pitch))
+                                   .arg(number(0.3 * s->study.plate->section().pitch)));
+              layout->addWidget(info);
+              s->mode = new QComboBox;
+              s->mode->addItems({"Position", "Spring drag"});
+              s->mode->setToolTip("Position prescribes the grab point. Spring uses 20 N/mm and limits the drive at contact.");
+              s->focus = new QPushButton("Face on");
+              row(s->mode, s->focus);
+              s->limit = new QDoubleSpinBox;
+              s->limit->setRange(1, 100000);
+              s->limit->setDecimals(0);
+              s->limit->setValue(100);
+              s->limit->setPrefix("Stop limit   ");
+              s->limit->setSuffix(" N");
+              s->limit->setToolTip("Preview limit on total normal reaction during spring-driven assembly motion.");
+              s->limit->hide();
+              layout->addWidget(s->limit);
+              connect(s->mode, &QComboBox::currentIndexChanged, panel, [this, s](int index) {
+                if (physics_ != s) return;
+                s->limit->setVisible(index == 1);
+                displayPhysics();
+              });
+              connect(s->focus, &QPushButton::clicked, viewer_, &Viewer::focusPlate);
+              s->quantity = new QComboBox;
+              s->quantity->addItems({"von Mises stress", "Principal strain |max|", "Displacement"});
+              auto* stops = new QPushButton("Stops");
+              auto* menu = new QMenu(stops);
+              stops->setMenu(menu);
+              row(s->quantity, stops);
+              for (auto& stop : s->study.obstacles) {
+                auto* a = menu->addAction(QString::fromStdString(stop.id));
+                a->setCheckable(true);
+                a->setChecked(stop.enabled);
+                connect(a, &QAction::toggled, panel, [this, &stop, a, s](bool enabled) {
+                  if (physics_ != s) return;
+                  stop.enabled = enabled;
+                  if (!s->solve(s->grips)) {
+                    QSignalBlocker block(a);
+                    a->setChecked(stop.enabled = !enabled);
+                  }
+                  displayPhysics();
+                });
+              }
+              stops->setEnabled(!menu->isEmpty());
+              connect(s->quantity, &QComboBox::currentIndexChanged, panel, [this] { displayPhysics(); });
+              auto* bar = new QFrame;
+              bar->setFixedHeight(9);
+              bar->setStyleSheet(
+                  "background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #1a4df2,stop:0.25 #00d6ff,"
+                  "stop:0.5 #17d473,stop:0.75 #ffd91a,stop:1 #ff261a);border-radius:3px;");
+              layout->addWidget(bar);
+              layout->addWidget(s->legend = new QLabel);
+              layout->addWidget(s->summary = new QLabel);
+              s->hold = new QCheckBox("Hold on release");
+              s->release = new QPushButton("Release all");
+              row(s->hold, s->release);
+              s->latch = new QPushButton("Assume latched");
+              s->latch->setCheckable(true);
+              s->latch->setToolTip(
+                  "Optional ideal catch at this pose. Blocks assembly dragging until all contacts clear. "
+                  "This does not establish physical retention.");
+              s->latch->setStyleSheet("QPushButton:checked{background:#9d521d;}");
+              s->reset = new QPushButton("Reset");
+              row(s->latch, s->reset);
+              connect(s->latch, &QPushButton::clicked, panel, [this, s](bool active) {
+                if (physics_ != s) return;
+                if (active) s->hold->setChecked(true);
+                displayPhysics();
+              });
+              connect(s->reset, &QPushButton::clicked, panel, [this, s] {
+                if (physics_ != s) return;
+                auto previous = s->poses;
+                s->poses = s->study.rest;
+                if (s->solve({})) {
+                  s->active = -1;
+                  s->peak = 0;
+                  s->latch->setChecked(false);
+                  dragPending_.reset();
+                  dragDoc_.reset();
+                  dragFrames_.clear();
+                  dragActive_ = false;
+                  viewer_->clearPartMotion(false);
+                } else
+                  s->poses = std::move(previous);
+                displayPhysics();
+              });
+              if (!s->study.linkedHinges.empty()) {
+                s->sync = new QCheckBox(QString("Match %1 hinge turns").arg(s->study.linkedHinges.size()));
+                s->sync->setChecked(true);
+                s->sync->setToolTip("Prefer the same rotation for hinges connected by copies of the same link.");
+                layout->addWidget(s->sync);
+              }
+              connect(s->release, &QPushButton::clicked, panel, [this, s] {
+                if (physics_ != s) return;
+                s->active = -1;
+                s->solve({});
+                displayPhysics();
+              });
+              s->message = new QLabel;
+              s->message->setStyleSheet("color:#ffcf85");
+              s->message->setWordWrap(true);
+              s->message->setFixedWidth(211);
+              layout->addWidget(s->message);
+              panel->move(12, 12);
+              if (!s->solve({})) {
+                // Let the user remove interfering geometry even when the initial set fails.
+                for (auto& stop : s->study.obstacles) stop.enabled = false;
+                for (auto* action : menu->actions()) {
+                  QSignalBlocker block(action);
+                  action->setChecked(false);
+                }
+                s->solve({});
+                s->issue = "Initial interference · choose Stops";
+              }
+              displayPhysics();
+              panel->show();
+              panel->raise();
+              noteStatus("Drag the colored plate or an assembly arm. Orange outlines show the active stops.");
+            })
+      .onFailed(this,
+                [this, s](const std::exception& ex) {
+                  if (physics_ == s) {
+                    endPhysics();
+                    noteStatus("Live FEA · " + QString::fromUtf8(ex.what()));
+                  }
+                })
+      .onFailed(this, [this, s] {
+        if (physics_ == s) {
+          endPhysics();
+          noteStatus("Could not prepare this plate.");
+        }
+      });
+}
+
+void MainWindow::endPhysics() {
+  if (!physics_) return;
+  if (auto* panel = physics_->panel) {
+    panel->hide();
+    panel->deleteLater();
+  }
+  viewer_->clearPlate();
+  physics_.reset();
+  dragPending_.reset();
+  dragDoc_.reset();
+  dragActive_ = false;
+  noteStatus("Live FEA closed");
+}
+
+void MainWindow::setPhysicsDrag(cad::DragRequest& request) const {
+  if (physics_->sync && physics_->sync->isChecked()) request.synchronizedTurns = physics_->study.linkedHinges;
+}
+
+void MainWindow::displayPhysics() {
+  if (!physics_ || !physics_->ready()) return;
+  auto& s = *physics_;
+  const auto& f = s.field;
+  s.peak = std::max(s.peak, f.peakStress);
+  const int q = s.quantity->currentIndex();
+  const double strain = 100 * *std::max_element(f.strain.begin(), f.strain.end());
+  const double current = q == 0 ? f.peakStress : q == 1 ? strain : f.maxMove;
+  const double scale = q == 0 ? std::max(10., s.peak) : std::max(0.01, current);
+  auto unit = q == 0 ? " MPa" : q == 1 ? " %" : " mm";
+  s.legend->setText(QString("0   ·   now %1   ·   scale %2%3").arg(number(current), number(scale), unit));
+  s.summary->setText(QString("Peak %1 MPa  ·  %2 mm\nGrip %3 N  ·  Stop %4 N\n%5  ·  %6 held")
+                         .arg(number(s.peak), number(f.maxMove), number(f.reaction), number(f.contactForce),
+                              s.study.mounts ? QString("%1 mount picks").arg(s.study.mounts) : QString("End clamp"),
+                              QString::number(s.grips.size())));
+  if (!f.contacts) s.latch->setChecked(false);
+  s.latch->setEnabled(f.contacts > 0);
+  s.message->setText(!s.issue.isEmpty()     ? s.issue
+                     : s.latch->isChecked() ? "Assumed latch · clear all contacts"
+                     : strain > 1           ? "Large strain · qualitative only"
+                     : f.contacts           ? "In contact"
+                                            : "Drag the plate or an arm");
+  s.release->setEnabled(!s.grips.empty());
+  s.panel->adjustSize();
+  std::vector<int> markers;
+  for (auto g : s.grips) markers.push_back(g.node);
+  viewer_->showPlate(s.id, s.plane(), s.study.plate->section(), f, s.study.stops(s.poses), markers, q, scale);
+}
+
+bool MainWindow::dragPlate(const QString& id, const P3& grab, const P3& point, const P3& dir, bool finished) {
+  auto& s = *physics_;
+  if (!s.ready()) return true;
+  if (id != s.id) return false;
+  auto plane = s.plane();
+  cad::Vec3 o{point[0], point[1], point[2]}, d{dir[0], dir[1], dir[2]}, g{grab[0], grab[1], grab[2]};
+  const double angle = cad::dot(d, plane.frame.normal);
+  if (std::abs(angle) < 0.05) {
+    s.active = -1;
+    return true;
+  }
+  if (s.active < 0) {
+    s.active = s.study.plate->nearest(project(plane, grab), &s.field);
+    for (auto grip : s.grips) {
+      const auto& section = s.study.plate->section();
+      auto at = section.nodes[grip.node] + s.field.displacement[grip.node];
+      if ((at - project(plane, grab)).norm2() < 9 * section.pitch * section.pitch) s.active = grip.node;
+    }
+    s.start = s.field.displacement[s.active];
+  }
+  const auto delta = plane.project(o + d * (cad::dot(g - o, plane.frame.normal) / angle)) - plane.project(g);
+  auto targets = s.grips;
+  targets.erase(std::remove_if(targets.begin(), targets.end(), [&](Grip a) { return a.node == s.active; }), targets.end());
+  if (!finished || s.hold->isChecked()) {
+    targets.push_back({s.active, s.start + delta, s.mode->currentIndex() ? springRate : 0});
+  }
+  s.solve(targets);
+  if (finished) s.active = -1;
+  displayPhysics();
+  return true;
+}
+
+// Move the plate and the selected rigid sections in short steps. Commit the
+// solved assembly pose as a whole, never a partially interpolated mate state.
+bool MainWindow::advancePhysics(const std::map<std::string, cad::Frame>& frames) {
+  auto& s = *physics_;
+  if (!s.ready()) return false;
+  if (s.latch->isChecked()) {
+    noteStatus("Assumed latch · drag both hooks clear or turn off the catch.");
+    return false;
+  }
+  try {
+    const auto& study = s.study;
+    auto end = s.poses;
+    for (const auto& [id, f] : frames) end[id] = f;
+    auto first = study.stops(s.poses), last = study.stops(end);
+    double travel = 0;
+    for (size_t i = 0; i < first.size(); ++i)
+      for (size_t j = 0; j < first[i].edges.size(); ++j)
+        travel = std::max(travel, (first[i].edges[j][0] - last[i].edges[j][0]).norm2());
+    travel = std::sqrt(travel);
+    const int steps = std::max(1, int(std::ceil(travel / study.plate->section().pitch)));
+    if (steps > 180) throw std::invalid_argument("Move more slowly near stops.");
+    Field next = s.field;
+    double peak = 0;
+    for (int step = 1; step <= steps; ++step) {
+      auto pose = end;
+      if (step < steps)
+        for (const auto& [id, b] : frames) {
+          auto& a = s.poses.at(id);
+          auto& f = pose.at(id);
+          const double t = double(step) / steps;
+          f.origin = a.origin * (1 - t) + b.origin * t;
+          f.xdir = cad::normalized(a.xdir * (1 - t) + b.xdir * t);
+          f.normal = cad::normalized(cad::cross(f.xdir, a.ydir * (1 - t) + b.ydir * t));
+          f.ydir = cad::cross(f.normal, f.xdir);
+        }
+      auto field = study.plate->solve(s.grips, step == steps ? last : study.stops(pose), &next);
+      if (!field.converged) throw std::invalid_argument("Contact unresolved · last valid pose");
+      if (*std::max_element(field.strain.begin(), field.strain.end()) > 0.05)
+        throw std::invalid_argument("Beyond small strain · last valid pose");
+      if (s.mode->currentIndex() && field.contacts && field.contactForce > s.limit->value() && field.energy > next.energy + 1e-5)
+        throw std::invalid_argument("Stop limit · squeeze to clear");
+      peak = std::max(peak, field.peakStress);
+      next = std::move(field);
+    }
+    s.poses = std::move(end);
+    s.field = std::move(next);
+    s.peak = std::max(s.peak, peak);
+    s.issue.clear();
+    displayPhysics();
+    return true;
+  } catch (const std::exception& e) {
+    s.issue = QString::fromUtf8(e.what());
+    displayPhysics();
+    return false;
+  }
+}
+
+json MainWindow::physicsState() const {
+  if (!physics_ || !physics_->ready()) return nullptr;
+  auto& s = *physics_;
+  json stops = json::array();
+  for (auto& ob : s.study.obstacles)
+    if (ob.enabled) stops.push_back(ob.id);
+  return {{"part", s.id.toStdString()},      {"peakMPa", s.peak},
+          {"stressMPa", s.field.peakStress}, {"assumedLatch", s.latch->isChecked()},
+          {"moveMM", s.field.maxMove},       {"contactN", s.field.contactForce},
+          {"gripN", s.field.reaction},       {"contacts", s.field.contacts},
+          {"held", s.grips.size()},          {"spring", s.mode->currentIndex() == 1},
+          {"mounts", s.study.mounts},        {"stops", stops},
+          {"issue", s.issue.toStdString()}};
+}
+
+void MainWindow::physicsDemo(const QString& command) {
+  QElapsedTimer wait;
+  wait.start();
+  while (physics_ && !physics_->ready() && wait.elapsed() < 30000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+  if (!physics_ || !physics_->ready()) return;
+  auto& s = *physics_;
+  if (command == "hold") s.hold->setChecked(true);
+  if (command == "release") s.release->click();
+  if (command == "latch") s.latch->click();
+  if (command == "reset") s.reset->click();
+  if (command == "spring") s.mode->setCurrentIndex(1);
+  if (command == "focus") s.focus->click();
+  if (command == "exit") {
+    endPhysics();
+    return;
+  }
+  if (command.startsWith("grip:")) {
+    auto coords = command.mid(5).split(',');
+    if (coords.size() != 4) return;
+    const auto plane = s.plane();
+    Point p{coords[0].toDouble(), coords[1].toDouble()};
+    auto a = plane.lift(p), b = plane.lift(p + Point{coords[2].toDouble(), coords[3].toDouble()});
+    auto send = [&](QEvent::Type type, cad::Vec3 v) {
+      auto at = viewer_->toScreenPublic({v.x, v.y, v.z});
+      QMouseEvent event(type, at, viewer_->mapToGlobal(at), Qt::LeftButton,
+                        type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+      QApplication::sendEvent(viewer_, &event);
+    };
+    send(QEvent::MouseButtonPress, a);
+    send(QEvent::MouseMove, b);
+    send(QEvent::MouseButtonRelease, b);
+  }
+}

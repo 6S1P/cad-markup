@@ -546,6 +546,8 @@ void MainWindow::buildUi() {
       m.addAction(clear ? "Make opaque" : "Make transparent", this, [this, id, clear]() { partAction(id, clear ? "opaque" : "transparent"); });
       m.addAction("Select this part", this, [this, id]() { partAction(id, "select"); });
       m.addAction("Isolate", this, [this, id]() { partAction(id, "isolate"); });
+      m.addAction("Material…", this, [this, id]() { partAction(id, "material"); });
+      m.addAction("Make Flexible", this, [this, id]() { partAction(id, "flexible"); });
       m.addAction(activePart_ == id ? "Exit Edit Part" : "Edit Part (in context)", this, [this, id]() { partAction(id, "editpart"); });
       if (!boardSources(id).isEmpty()) {
         m.addSeparator();
@@ -606,6 +608,7 @@ QWidget* MainWindow::buildCommandBar() {
   // Assembly (SolidWorks' Assembly tab). Left-drag a part in the view to move it as its mates allow.
   commands_->addCommand(A, C{"insert-component", "import", "Insert\nComponent", "Add a part from a .cad.json or STEP file (as a new part, at its own origin)"});
   commands_->addCommand(A, C{"new-subassembly", "layers", "New\nSub-assembly", "Group the selected parts (Ctrl-click them in the tree) into a sub-assembly"});
+  commands_->addCommand(A, C{"live-fea", "draft", "Live\nFEA", "Make the selected plate flexible, or close the active preview"});
   commands_->addSeparator(A);
   commands_->addMenu(A, C{"mate-menu", "mate", "Mate", "Assembly mates: pick a face on the part to move, then a face on the part to mate it to"},
                      {C{"mate", "mate", "Mate (coincident / concentric)", "Flat faces: coincident; round faces: concentric"},
@@ -764,6 +767,7 @@ void MainWindow::runCommand(const QString& id) {
   if (id == "mate") { addMate({}); return; }
   if (id.startsWith("mate-")) { addMate(id.mid(5)); return; }
   if (id == "move-part") { toggleTriad(selectedPart()); return; }
+  if (id == "live-fea") { if (physics_) endPhysics(); else beginPhysics(selectedPart()); return; }
   if (id == "insert-component") { insertComponent(); return; }
   if (id == "new-subassembly" || id == "isolate") {
     QStringList chosen = tree_->selectedParts();
@@ -1113,6 +1117,7 @@ json MainWindow::interactionState() const {
     dragged[it.key().toStdString()] = {{"origin", {it->origin.x, it->origin.y, it->origin.z}}, {"x", {it->xdir.x, it->xdir.y, it->xdir.z}}};
   s["dragged"] = dragged;
   s["dragNote"] = dragNote_.toStdString();
+  s["fea"] = physicsState();
   s["dragStepMs"] = dragStepMs_;
   s["exitIsolation"] = exitIsolate_ && !exitIsolate_->isHidden();
   s["selectedFaces"] = viewer_->selectedFaceCount();
@@ -1316,6 +1321,7 @@ QString MainWindow::featureTip(const QString& featureId) const {
 }
 
 void MainWindow::escapeStep() {
+  if (physics_) { endPhysics(); return; }
   if (!planePick_.isEmpty()) {
     endPlanePick();
     pendingSketchTool_.clear();
@@ -1437,6 +1443,11 @@ void MainWindow::applyAppearances() {
   if (a.is_object()) {
     read(a.value("features", json::object()), features);
     read(a.value("parts", json::object()), parts);
+  }
+  if (model_->doc().contains("parts")) for (const auto& p : model_->doc()["parts"]) {
+    if (!p.is_object() || !p.contains("material") || p["material"] != "Carbon fiber (quasi-isotropic)") continue;
+    const QString id = QString::fromStdString(p.value("id", ""));
+    if (!parts.contains(id)) parts[id] = QColor("#414950");
   }
   viewer_->setAppearances(features, parts);
 }
@@ -2074,6 +2085,7 @@ static gp_Ax3 dragAxes(const cad::Frame& fr) {
 }
 
 void MainWindow::partDragged(const QString& part, const P3& grab, const P3& rayPoint, const P3& rayDir, bool finished) {
+  if (physics_ && dragPlate(part, grab, rayPoint, rayDir, finished)) return;
   const BuildPtr b = model_->last();
   if (!b || b->version != model_->version() || b->parts.size() < 2 || part.isEmpty()) return;
   if (!dragDoc_ || dragDocVersion_ != b->version) {
@@ -2113,6 +2125,7 @@ void MainWindow::runPartDrag() {
   } catch (const Standard_Failure&) {
   }
   q.grab = {g.X(), g.Y(), g.Z()};
+  if (physics_) setPhysicsDrag(q);
   dragBusy_ = true;
   const std::shared_ptr<cad::Document> doc = dragDoc_;
   model_->onKernel<cad::DragResult>([doc, q](cad::Kernel& k, BuildPtr b) -> cad::DragResult {
@@ -2135,6 +2148,10 @@ void MainWindow::runPartDrag() {
     const BuildPtr b = model_->last();
     if (!b || doc != dragDoc_ || dragDocVersion_ != model_->version()) {
       if (dragPending_ && dragDocVersion_ == model_->version()) runPartDrag();
+      return;
+    }
+    if (!got.frames.empty() && physics_ && !advancePhysics(got.frames)) {
+      if (dragPending_) runPartDrag();
       return;
     }
     if (!got.frames.empty()) {
@@ -3454,6 +3471,7 @@ void MainWindow::updateStage(bool toModel) {
 }
 
 void MainWindow::onRebuilt(BuildPtr r) {
+  if (physics_) endPhysics();
   dragActive_ = false;
   dragPending_.reset();
   dragDoc_.reset();
@@ -4861,6 +4879,7 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
           while (w.elapsed() < item.mid(5).toInt()) QApplication::processEvents(QEventLoop::AllEvents, 20);
         }
         else if (item == "explode") toggleExplode();
+        else if (item.startsWith("fea=")) physicsDemo(item.mid(4));
         else if (item.startsWith("partaction=")) partAction(item.mid(11).section(":", 1), item.mid(11).section(":", 0, 0));  // partaction=isolate:box
         else if (item == "nextview") viewer_->nextView();
         else if (item.startsWith("selectother=")) {  // selectother=x,y:index (viewer pixels)
@@ -6022,6 +6041,10 @@ bool MainWindow::selectFeatureNumber(int n) {
 // ── Assemblies ────────────────────────────────────────────────────────────────────
 
 void MainWindow::partAction(const QString& id, const QString& action) {
+  if (action == "material") { partMaterial(id); return; }
+  if (action == "flexible") { beginPhysics(id); return; }
+  if (physics_ && (action == "hide" || action == "show" || action == "showall" || action == "isolate" ||
+                   action == "transparent" || action == "opaque" || action == "editpart")) endPhysics();
   const json& doc = model_->doc();
   json parts = doc.contains("parts") && doc["parts"].is_array() ? doc["parts"] : json::array();
   auto partOf = [&](const json& f) {
