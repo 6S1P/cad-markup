@@ -143,7 +143,7 @@ Document parseDocument(const std::string& text) {
       if (part.skeleton && !skeletonId.empty())
         throw ParseError("parts \"" + skeletonId + "\" and \"" + part.id + "\" are both a skeleton; keep one");
       if (part.skeleton) skeletonId = part.id;
-      for (const char* k : {"at", "rotate", "mates"})
+      for (const char* k : {"at", "rotate", "mates", "fixed"})
         if (p.contains(k)) part.placement[k] = p[k];
       if (p.contains("in")) {
         if (!p["in"].is_string()) throw ParseError("part \"" + part.id + "\": \"in\" must be a part id");
