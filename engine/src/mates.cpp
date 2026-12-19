@@ -622,12 +622,24 @@ void Engine::applyMates(const Document& doc, RebuildResult& res, std::map<std::s
   // A drag: the grabbed point is pulled (lightly, so the mates win) onto the mouse's ray.
   bool pull = drag != nullptr;
   const double pullWeight = 0.05;
+  std::vector<std::vector<int>> turns;
+  if (drag) for (const auto& id : drag->synchronizedTurns)
+    if (partOf.count(id) && !chainFor(id).empty()) turns.push_back(chainFor(id));
   auto pullResidual = [&](const std::vector<Pose>& ps, std::vector<double>& r) {
     const Vec3 v = movePoint(drag->grab, chainFor(drag->part), ps) - drag->rayPoint;
     const Vec3 e = v - drag->rayDir * dot(v, drag->rayDir);
     r.push_back(e.x * pullWeight);
     r.push_back(e.y * pullWeight);
     r.push_back(e.z * pullWeight);
+    // Repeated links can take opposite branches at dead center. Prefer the
+    // same incremental rotation during the mouse pull, then project onto the
+    // actual mates alone. Comparing world basis vectors also handles parents.
+    for (size_t i = 1; i < turns.size(); ++i) {
+      for (Vec3 axis : {Vec3{1,0,0}, Vec3{0,1,0}, Vec3{0,0,1}}) {
+        const Vec3 d = (moveDir(axis, turns[i], ps) - moveDir(axis, turns[0], ps)) * (L * pullWeight);
+        r.insert(r.end(), {d.x, d.y, d.z});
+      }
+    }
   };
   auto residuals = [&](const std::vector<double>& x, std::vector<double>& r, std::vector<size_t>* starts = nullptr) {
     r.clear();
@@ -660,6 +672,7 @@ void Engine::applyMates(const Document& doc, RebuildResult& res, std::map<std::s
     addSide(mates[i].chainB, i);
   }
   if (drag) addSide(chainFor(drag->part), mates.size());
+  for (const auto& chain : turns) addSide(chain, mates.size());
 
   using Sparse = Eigen::SparseMatrix<double>;
   auto jacobian = [&](const std::vector<double>& at, const std::vector<double>& r0,
