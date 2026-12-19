@@ -146,8 +146,15 @@ Values may be numbers or expressions with parameters ("w/2 + 3", sin/cos in degr
   patterns see only it) and is then turned about its origin and moved. Build each part at the
   origin in its own coordinates and place it with "at"; set the list with {op: "parts", value}.
   Use parts only when the user wants separate pieces (box + lid), not for features of one solid.
-  Mates on the moving part: "mates": [{"type": "coincident"|"distance"|"concentric"|"angle"|
-  "parallel"|"perpendicular", "face": selector, "to": {"part", "face"}, "distance"?, "angle"?}].
+  Mates (solved together, like SolidWorks) on the moving part: "mates": [{"type":
+  "coincident"|"distance"|"concentric"|"parallel"|"perpendicular"|"angle"|"lock"|"limit_angle"|
+  "limit_distance"|"hinge", "face": face selector | {"edge": selector} | a datum ("origin", "XY",
+  "XZ", "YZ", "x", "y", "z": the part's own; selectors and near points are in the part's own
+  coordinates, as built), "to": {"part": id | "world", "face": ...},
+  "distance"?, "flip"?, "angle"? (with "about": an axis of the other part, signed: which way it
+  turns), "min"/"max"? (limits), "align"?}]. Parts without mates stay fixed where "at" put them.
+  Drive a motion with a parameter in an angle or distance mate (a hinge angle), stop it with a
+  limit, and read each part's "mates:" status (fully defined / turns about ... / over-defined).
   Configurations: document "configurations": {"Long": {"parameters": {...}, "suppressed": [ids]}},
   "configuration": the active one.
 - Mating sizes (hole and pin, pocket and boss, groove and O-ring) are written from one parameter:

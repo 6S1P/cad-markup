@@ -125,6 +125,8 @@ public:
   void setPlanePicking(bool on, const QString& hint = {});
   bool planePicking() const { return planePicking_; }
   int refGeometryCount() const { return int(refObjs_.size()); }
+  // Each selected part's own datum (origin with its x, y, z axes) where the part sits; empty clears.
+  void setPartDatums(const std::vector<cad::Frame>& frames);
   // While a feature is edited its faces are drawn yellow, as SolidWorks previews a feature.
   void setPreviewFeature(const QString& id);
   // While edges / faces are picked on the body before the feature, the feature's new faces from
@@ -373,6 +375,7 @@ private:
   QString tool_ = "select";
   std::vector<Handle(AIS_InteractiveObject)> markObjs_;
   std::vector<Handle(AIS_InteractiveObject)> refObjs_;  // reference planes and axes
+  std::vector<Handle(AIS_InteractiveObject)> partDatumObjs_;  // selected parts' own datums
   QMap<QString, Handle(AIS_InteractiveObject)> basePlaneObjs_;
   QSet<QString> visibleBasePlanes_{"Origin", "XY", "XZ", "YZ"};
   QString previewId_;
