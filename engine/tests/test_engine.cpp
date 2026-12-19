@@ -194,6 +194,46 @@ TEST_CASE("a failing fillet reports a suggestion; later features still run") {
     {"id": "big", "type": "fillet", "edges": {"at": "+z"}, "r": )" + std::to_string(suggested) + "}]"));
 }
 
+TEST_CASE("a failed boolean leaves the kernel usable for the features after it") {
+  // The caps' outer arcs lie on the bore's cylinder, so their union fails (BOPAlgo builder).
+  // With parallel booleans that failure corrupted OCCT's state: the next cut through the lug
+  // crashed the engine ("stack smashing detected") or hung.
+  auto features = [](bool caps) {
+    std::string s = R"([
+    {"id": "s_lug", "type": "sketch", "plane": {"origin": [0, -8, 0], "normal": [0, -1, 0], "xdir": [1, 0, 0]},
+     "entities": [{"type": "path", "start": [-15, 14], "segments": [{"arc": {"through": [-21, 8], "to": [-15, 2]}},
+                  {"line": [0, -12]}, {"line": [0, 14]}, {"line": [-15, 14]}]}]},
+    {"id": "lug", "type": "extrude", "sketch": "s_lug", "depth": 19, "reverse": true},
+    {"id": "s_tube", "type": "sketch", "plane": "XY", "entities": [{"type": "circle", "r": 11}]},
+    {"id": "tube", "type": "extrude", "sketch": "s_tube", "depth": 20},
+    {"id": "s_bore", "type": "sketch", "plane": {"origin": [0, 0, 20], "normal": [0, 0, 1], "xdir": [1, 0, 0]},
+     "entities": [{"type": "circle", "r": 10}]},
+    {"id": "bore", "type": "extrude", "sketch": "s_bore", "depth": 18, "op": "cut", "reverse": true},)";
+    if (caps) s += R"(
+    {"id": "s_cap", "type": "sketch", "plane": {"origin": [0, 0, 5], "normal": [0, 0, 1], "xdir": [1, 0, 0]}, "entities": [
+     {"type": "path", "start": [-7.141, 7], "segments": [{"line": [4.5826, 7]},
+      {"arc": {"through": [7.322, 6.183], "to": [9.1652, 4]}}, {"arc": {"through": [0, 10], "to": [-7.141, 7]}}]},
+     {"type": "path", "start": [-9.165, -4], "segments": [{"line": [4.899, -4]},
+      {"arc": {"through": [8.772, -2.162], "to": [9.798, 2]}}, {"arc": {"through": [0, -10], "to": [-9.165, -4]}}]}]},
+    {"id": "cap", "type": "extrude", "sketch": "s_cap", "depth": 2},)";
+    return s + R"(
+    {"id": "s_pin", "type": "sketch", "plane": {"origin": [-15, -15, 8], "normal": [0, 1, 0], "xdir": [1, 0, 0]},
+     "entities": [{"type": "circle", "r": 4}]},
+    {"id": "pin", "type": "extrude", "sketch": "s_pin", "depth": 30, "op": "cut"}])";
+  };
+  Engine e(kernel());
+  auto r = build(e, doc(features(true)), false);
+  INFO(report(r));
+  CHECK(status(r, "cap").status == "error");
+  CHECK(status(r, "pin").status == "ok");
+  REQUIRE(r.body);
+  CHECK(kernel().isValid(r.body));
+
+  Engine e2(kernel());
+  auto without = build(e2, doc(features(false)));
+  CHECK(kernel().volume(r.body) == doctest::Approx(kernel().volume(without.body)));
+}
+
 TEST_CASE("shell: open top box") {
   Engine e(kernel());
   auto r = build(e, doc(R"([
