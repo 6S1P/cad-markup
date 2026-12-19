@@ -450,14 +450,23 @@ bool MainWindow::advancePhysics(const std::map<std::string, cad::Frame>& frames)
           f.normal = cad::normalized(cad::cross(f.xdir, a.ydir * (1 - t) + b.ydir * t));
           f.ydir = cad::cross(f.normal, f.xdir);
         }
-      auto field = study.plate->solve(s.grips, step == steps ? last : study.stops(pose), &next);
-      if (!field.converged) throw std::invalid_argument("Contact unresolved · last valid pose");
-      if (*std::max_element(field.strain.begin(), field.strain.end()) > 0.05)
-        throw std::invalid_argument("Beyond small strain · last valid pose");
-      if (s.mode->currentIndex() && field.contacts && field.contactForce > s.limit->value() && field.energy > next.energy + 1e-5)
-        throw std::invalid_argument("Stop limit · squeeze to clear");
-      peak = std::max(peak, field.peakStress);
-      next = std::move(field);
+      const auto& stops = step == steps ? last : study.stops(pose);
+      // At a displayed pose, refresh the contact normal using the deflected
+      // boundary. A burst release must settle even if no further move arrives.
+      // Check the stop limit first so relaxation cannot skip a loaded shoulder.
+      for (int pass = 0; pass < 4; ++pass) {
+        auto field = study.plate->solve(s.grips, stops, &next);
+        if (!field.converged) throw std::invalid_argument("Contact unresolved · last valid pose");
+        if (*std::max_element(field.strain.begin(), field.strain.end()) > 0.05)
+          throw std::invalid_argument("Beyond small strain · last valid pose");
+        if (s.mode->currentIndex() && field.contacts && field.contactForce > s.limit->value() && field.energy > next.energy + 1e-5)
+          throw std::invalid_argument("Stop limit · squeeze to clear");
+        const bool steady = std::abs(field.contactForce - next.contactForce) < 1e-4 &&
+                            std::abs(field.maxMove - next.maxMove) < 1e-6;
+        next = std::move(field);
+        if (step != steps || !next.contacts || steady) break;
+      }
+      peak = std::max(peak, next.peakStress);
     }
     s.poses = std::move(end);
     s.field = std::move(next);
