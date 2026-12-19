@@ -410,6 +410,7 @@ QString Relay::focusPart() const {
   }
   for (const auto& p : doc["parts"])
     if (s(p.value("id", "")) == lastEditPart_) return lastEditPart_;
+  if (win_->treeScopeParts().size() == 1) return win_->treeScopeParts().first();  // one part opened in the tree
   return QString();
 }
 
@@ -434,6 +435,9 @@ QString Relay::summaryFor(const QString& focus, bool full) const {
     out << "Model: " + file + " (no solid yet)";
   }
   if (b && !b->error.isEmpty()) out << "Document error: " + b->error;
+  if (!win_->treeScopePath().isEmpty())  // what the user has open in the tree: likely what they mean
+    out << "The user has opened " + win_->treeScopePath() + " in the feature tree (parts in it: " + win_->treeScopeParts().join(", ") +
+               "). Work there unless they say otherwise.";
   QStringList params;
   std::map<std::string, std::set<std::string>> users;  // shared parameter -> parts using it
   try {

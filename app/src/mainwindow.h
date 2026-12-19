@@ -68,6 +68,9 @@ public:
   // What the user has selected, as text for the AI ("face 4 (plane +z) of Base plate").
   QString selectionContext() const;
   cad::json selectionJson() const;
+  // The sub-assembly / part opened in the tree (breadcrumb text, "" = none) and the parts in it.
+  QString treeScopePath() const { return crumbNames_.join(" › "); }
+  QStringList treeScopeParts() const;
   // "feature #3 "Upright wall" [wall]" or "mesh "bracket.stl" [mesh1]".
   QString ownerLabel(const QString& id) const;
   // Marks the features one AI turn changed (badges + a short color flash).
@@ -144,6 +147,12 @@ private:
   bool isolated_ = false;
   void resetModelState();  // before another model loads: nothing of the last one carries over
   class QLineEdit* treeFilter_ = nullptr;
+  // Tree breadcrumb: the scope entered in the tree, and the assemblies an "Open part" came from.
+  class QLabel* treeCrumbs_ = nullptr;
+  QStringList crumbNames_, crumbKeys_;
+  QStringList backStack_;  // files to go back to (the last is the assembly this part was opened from)
+  void updateCrumbs();
+  void openPartFrom(const QString& path);
   int lastPack_ = 0;
   cad::json lastDrawing_;  // tests: the exported drawing's scale and line counts
   int contextBarShown_ = 0;

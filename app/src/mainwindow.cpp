@@ -1078,6 +1078,8 @@ json MainWindow::interactionState() const {
   for (const QString& id : tree_->selectedIds()) selected.push_back(id.toStdString());
   s["selected"] = selected;
   s["treeRows"] = tree_->visibleRows();
+  s["treeCrumbs"] = treeCrumbs_ && treeCrumbs_->isVisible() ? treeCrumbs_->text().toStdString() : std::string();
+  s["file"] = model_->path().toStdString();
   json kinds = json::object();  // feature id -> type, each sketch's plane, each feature's sketch
   for (const auto& f : model_->doc().value("features", json::array())) {
     kinds[f.value("id", "")] = f.value("type", "");
@@ -2744,6 +2746,31 @@ QWidget* MainWindow::buildLeftPanel() {
     treeFilter_->setPlaceholderText("Filter features (name or type)");
     treeFilter_->setClearButtonEnabled(true);
     connect(treeFilter_, &QLineEdit::textChanged, tree_, &FeatureTree::setFilter);
+    treeCrumbs_ = new QLabel(box);
+    treeCrumbs_->setObjectName("treeCrumbs");
+    treeCrumbs_->setWordWrap(true);
+    treeCrumbs_->setTextFormat(Qt::RichText);
+    treeCrumbs_->hide();
+    connect(treeCrumbs_, &QLabel::linkActivated, this, [this](const QString& link) {
+      if (link == "back") {
+        const QString to = backStack_.value(backStack_.size() - 1);
+        if (to.isEmpty() || !maybeSave()) return;
+        backStack_.removeLast();
+        const QStringList keep = backStack_;
+        openFile(to);
+        backStack_ = keep;
+        updateCrumbs();
+      } else if (link.startsWith("scope:")) {
+        tree_->enterScope(link.mid(6));
+      }
+    });
+    connect(tree_, &FeatureTree::scopeChanged, this, [this](const QStringList& names, const QStringList& keys) {
+      crumbNames_ = names;
+      crumbKeys_ = keys;
+      updateCrumbs();
+    });
+    connect(tree_, &FeatureTree::openPartFile, this, &MainWindow::openPartFrom);
+    bl->addWidget(treeCrumbs_);
     bl->addWidget(treeFilter_);
     bl->addWidget(tree_, 1);
     auto* actions = new QWidget(box);
@@ -4425,6 +4452,13 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
           if (b && b->isVisible() && b->isEnabled() && !b->menu()) humanClick(b, b->rect().center());
           else demoProblems_ << "click=" + id + ": no button to click";
         }
+        else if (item.startsWith("treeenter=")) {  // treeenter=Boom Top-3: double-click that row (opens it in the tree)
+          if (!tree_->enterRow(item.mid(10))) demoProblems_ << item + ": no such row";
+        }
+        else if (item.startsWith("crumb=")) {  // crumb=back / crumb=scope:<key>: a breadcrumb link
+          emit treeCrumbs_->linkActivated(item.mid(6));
+        }
+        else if (item.startsWith("openpart=")) openPartFrom(item.mid(9));  // openpart=<file>: Open part from the tree
         else if (item.startsWith("treeopen=")) {  // treeopen=Boom Top: that row's chevron
           if (!tree_->toggleRow(item.mid(9))) demoProblems_ << item + ": no such row";
         }
@@ -5066,6 +5100,8 @@ void MainWindow::open() {
 
 bool MainWindow::openFile(const QString& path) {
   if (!editId_.isEmpty()) cancelEdit();
+  backStack_.clear();  // a part opened from an assembly puts it back after this
+  tree_->enterScope({});
   if (isModelFile(path)) return importPath(path);
   QFile f(path);
   if (!f.open(QIODevice::ReadOnly)) { QMessageBox::warning(this, "Open", "Cannot open " + path); return false; }
@@ -5354,6 +5390,39 @@ bool MainWindow::saveTo(const QString& path) {
   updateTitle();
   status_->setText("Saved " + QFileInfo(path).fileName());
   return true;
+}
+
+QStringList MainWindow::treeScopeParts() const { return tree_->scopeParts(); }
+
+// Opens an imported part's own file, remembering the assembly so the breadcrumb can go back.
+void MainWindow::openPartFrom(const QString& path) {
+  if (!QFileInfo::exists(path)) { noteStatus("The referenced model is not there: " + QDir::toNativeSeparators(path)); return; }
+  const QString from = model_->path();
+  if (!maybeSave()) return;
+  QStringList keep = backStack_;
+  if (!openFile(path)) return;
+  if (!from.isEmpty()) keep << from;
+  backStack_ = keep;
+  updateCrumbs();
+}
+
+void MainWindow::updateCrumbs() {
+  if (!treeCrumbs_) return;
+  const QString link = "color:" + theme::t().accent.name() + ";text-decoration:none";
+  QStringList bits;
+  if (!backStack_.isEmpty())
+    bits << QString("<a href=\"back\" style=\"%1\">‹ Back to %2</a>").arg(link, QFileInfo(backStack_.last()).completeBaseName().remove(".cad").toHtmlEscaped());
+  if (!crumbKeys_.isEmpty()) {
+    QStringList path;
+    const QString root = model_->path().isEmpty() ? QString("Model") : QFileInfo(model_->path()).completeBaseName().remove(".cad");
+    path << QString("<a href=\"scope:\" style=\"%1\">%2</a>").arg(link, root.toHtmlEscaped());
+    for (int i = 0; i < crumbKeys_.size(); ++i)
+      path << (i + 1 < crumbKeys_.size() ? QString("<a href=\"scope:%1\" style=\"%2\">%3</a>").arg(crumbKeys_[i].toHtmlEscaped(), link, crumbNames_[i].toHtmlEscaped())
+                                         : "<b>" + crumbNames_[i].toHtmlEscaped() + "</b>");
+    bits << path.join(" › ");
+  }
+  treeCrumbs_->setText(bits.join("<br>"));
+  treeCrumbs_->setVisible(!bits.isEmpty());
 }
 
 bool MainWindow::maybeSave() {
@@ -5755,9 +5824,9 @@ void MainWindow::partAction(const QString& id, const QString& action) {
   if (action == "open-source") {  // a referenced .cad.json: it is edited at its source
     for (const auto& f : doc["features"])
       if (QString::fromStdString(f.value("id", "")) == id) {
-        const QString file = QString::fromStdString(f.value("file", ""));
-        if (!QFileInfo::exists(file)) { report("The referenced model is not there: " + QDir::toNativeSeparators(file)); return; }
-        if (maybeSave()) openFile(file);
+        QString file = QString::fromStdString(f.value("file", ""));
+        if (QDir::isRelativePath(file) && !model_->path().isEmpty()) file = QFileInfo(model_->path()).dir().filePath(file);
+        openPartFrom(file);
       }
     return;
   }
@@ -5814,6 +5883,7 @@ void MainWindow::partAction(const QString& id, const QString& action) {
     for (const auto& f : doc["features"]) if (partOf(f) == id.toStdString()) ids << QString::fromStdString(f.value("id", ""));
     showModel();
     tree_->selectIds(ids);
+    tree_->revealPart(id);  // its row, opened up through its sub-assemblies and copies group
     viewer_->highlightFeatures(ids);
     std::vector<cad::Frame> frames;  // the part's own datum, where it sits
     if (const BuildPtr b = model_->last())
@@ -5831,6 +5901,37 @@ void MainWindow::partAction(const QString& id, const QString& action) {
       if (!used) return pid;
     }
   };
+  if (action.startsWith("subassembly")) {  // "a,b,c": a new sub-assembly holding these parts ("subassembly=Name" names it)
+    const QStringList chosen = id.split(',', Qt::SkipEmptyParts);
+    if (chosen.isEmpty()) return;
+    // It sits where they sit: in their common parent, if they have one.
+    std::string parent;
+    bool first = true, same = true;
+    for (const auto& p : parts)
+      if (chosen.contains(QString::fromStdString(p.value("id", "")))) {
+        const std::string in = p.value("in", "");
+        if (first) { parent = in; first = false; } else same &= in == parent;
+      }
+    if (!same) parent.clear();
+    bool ok = action.contains('=');
+    const QString name = ok ? action.section('=', 1).trimmed()
+                            : QInputDialog::getText(this, "New sub-assembly", "Name:", QLineEdit::Normal, "Sub-assembly", &ok).trimmed();
+    if (!ok || name.isEmpty()) return;
+    const std::string pid = newPartId();
+    json group = {{"id", pid}, {"name", name.toStdString()}};
+    if (!parent.empty()) group["in"] = parent;
+    // At the origin of its parent, so every part keeps its place (their "at" now counts from it).
+    json out = json::array();
+    bool placed = false;
+    for (auto p : parts) {
+      if (!placed && chosen.contains(QString::fromStdString(p.value("id", "")))) { out.push_back(group); placed = true; }
+      if (chosen.contains(QString::fromStdString(p.value("id", "")))) p["in"] = pid;
+      out.push_back(p);
+    }
+    report(edit({{{"op", "parts"}, {"value", out}}}, "New sub-assembly"));
+    noteStatus(QString("%1 parts are in %2 now. Double-click it in the tree to open it there.").arg(chosen.size()).arg(name));
+    return;
+  }
   if (action == "new") {
     if (parts.empty()) parts.push_back({{"id", newPartId()}, {"name", "Part 1"}});
     std::string pid = newPartId();
