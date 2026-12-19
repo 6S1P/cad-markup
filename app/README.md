@@ -371,6 +371,13 @@ taking over all JSON files; the app also opens a file passed on the command line
 | `ai/modeling-playbook.md` | rules for the AI |
 
 ## Checking the UI without clicking
+
+For assembly motion, `CAD_MARKUP_DEMO_COMMANDS="partdrag=lid:40,0;checkpoint=out;partdrag=lid:-40,0,4"`
+on `engine/examples/box_and_lid.cad.json` sends a burst of moves, then drags back in four steps,
+waiting for each solve. The optional third number enables `dragStepMs` in the shot report. It
+measures time spent waiting for each move and processing queued UI events, excluding the
+initial pick and final release. Display latency needs a separate measurement.
+
 `cadmarkup [file] --shot out.png [--demo] [--light|--dark]` opens the file, optionally draws
 a pin, a stroke, an arrow and a measurement like a user would (`--demo`), saves a
 screenshot of the window and quits. Set `CAD_MARKUP_PROFILE` to a folder to run a second

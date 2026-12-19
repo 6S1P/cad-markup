@@ -1019,6 +1019,21 @@ int main(int argc, char** argv) {
       const QJsonObject flat = commandRun("flat-not-sheet", bracket, "flat-pattern");
       check(flat["docFeatures"].toArray().size() == 8, "Flat Pattern on a part that is not sheet metal adds nothing (it says why)");
       const QString lid = examples.filePath("box_and_lid.cad.json");
+      // Burst moves are coalesced. Grab the moved part again and retrace the
+      // same distance in four separate solves. No drag edits the document.
+      const QJsonObject drag = commandRun("drag-return", lid,
+          "view=top;partdrag=lid:40,0;checkpoint=out;partdrag=lid:-40,0,4");
+      QFile dragCheckpoint(tmp.filePath("command-drag-return-out.json"));
+      check(dragCheckpoint.open(QIODevice::ReadOnly), "part drag: first checkpoint written");
+      auto originX = [](const QJsonObject& state) {
+        return state["dragged"].toObject()["lid"].toObject()["origin"].toArray().at(0).toDouble(1e6);
+      };
+      const auto away = QJsonDocument::fromJson(dragCheckpoint.readAll()).object();
+      check(away["dragged"].toObject().size() == 1 && std::abs(originX(away)) > 0.1,
+            "part drag: the lid follows the release, leaving the box behind");
+      // Allow two pixels out of 40 for the two screen-to-model picks and rounding.
+      check(drag["dragStepMs"].toArray().size() == 4 && std::abs(originX(drag)) < std::abs(originX(away)) * 0.05 &&
+                drag["historySize"].toInt() == 0, "part drag: re-grab and return without an edit");
       const QJsonObject liftY = commandRun("triad-drag", lid, "partclick=lid;triaddrag=lid:1:0.5;wait=1500");
       const QJsonArray at = liftY["docParts"].toArray()[1].toObject()["at"].toArray();
       check(at.size() == 3 && at[1].toDouble() > 1, "Move with Triad: dragging the Y arrow outward moves the part +Y");
