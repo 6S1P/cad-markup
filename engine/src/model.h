@@ -55,6 +55,10 @@ struct Document {
   std::vector<Part> parts;           // empty = a single part
   std::vector<Feature> features;
   std::string rollback;              // rebuild stops after this feature id ("" = all)
+  // The folder the document is in ("" = unknown, e.g. not saved yet). Relative "file" paths
+  // of imports are read from there, so a folder of models that reference each other can move.
+  // Not stored in the file: loadDocument() sets it, the app sets it from the open file's path.
+  std::string baseDir;
 };
 
 // The .cad.json format version this engine writes. The app updates often, so files from

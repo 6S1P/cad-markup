@@ -83,8 +83,11 @@ Values may be numbers or expressions with parameters ("w/2 + 3", sin/cos in degr
   - {"type": "rectangle", "width", "height", "center": [x,y] | "corner": [x,y], "r"?}
   - {"type": "circle", "center": [x,y], "r" | "d"}
   - {"type": "line", "a": [x,y], "b": [x,y], "construction": true} (a guide line, excluded from profiles)
-  - {"type": "polygon", "points": [[x,y], ...]}
+  - {"type": "polygon", "points": [[x,y], ...], "r"?} ("r" rounds every corner)
   - {"type": "path", "start": [x,y], "segments": [{"line": [x,y]}, {"arc": {"through": [x,y], "to": [x,y]}}]}
+    A segment's "r" rounds the corner at its end with a tangent arc (lines and arcs alike; the
+    last segment's is the corner at "start"): {"line": [10, 0], "r": 2}. Prefer this to a fillet
+    feature for edges along the extrude direction: it can't fail on the solid.
   - Loops inside loops are holes. Front plane XZ: sketch x = world X, sketch y = world Z.
   - Every number you write is a dimension (fixed). An entity's "free": true (or a list like
     ["center", "width"]) marks values the user may drag; the editor sets it on hand-drawn geometry.
@@ -169,11 +172,15 @@ Values may be numbers or expressions with parameters ("w/2 + 3", sin/cos in degr
 - Revisions: parts may carry "rev" ("C") and "rev_key" (set by the app's Release parts, which
   bumps only parts whose geometry changed). Don't write or change them yourself; a part shown
   "modified since released" just means its next release gets a new letter.
-- Reference import: {"type": "import", "file": "C:/.../display.cad.json", "source_part": "window"}
+- Reference import: {"type": "import", "file": "display.cad.json", "source_part": "window"}
   brings in a part of another model by reference (its own body, not its placement there; "at"
   moves it). It is read only here and rebuilds when its source file changes; change it in its
   own file. Use it for parts reused across models; copy features only when the user wants a copy
-  to change. Without parts in the source, leave out "source_part" (the whole solid).
+  to change. Without parts in the source, leave out "source_part" (the whole solid). A relative
+  "file" is read from the folder of the model that imports it. "source_rollback": id takes the
+  source as it is after that feature; "mirror": a plane ("XZ", {"origin", "normal"}) takes its
+  mirror image. Together: a left-hand part that stays linked to the right-hand one (SolidWorks'
+  mirrored derived part), e.g. {"type": "import", "file": "arm_right.cad.json", "mirror": "YZ"}.
 - Instances: the same part used several times (screws, standoffs, two identical buttons) is one
   real part plus {"id": "screw_2", "name": "Screw 2", "instance_of": "screw_1", "at": [x, y, z]}
   entries in "parts". Instances have no features; edit the part they copy.

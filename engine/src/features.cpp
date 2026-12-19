@@ -4,6 +4,8 @@
 #include <cctype>
 #include <cmath>
 #include <functional>
+#include <limits>
+#include <optional>
 #include <sstream>
 
 #include "engine.h"
@@ -148,6 +150,7 @@ public:
     loop_.segments.push_back(s);
     cur_ = to;
   }
+  size_t size() const { return loop_.segments.size(); }
   Loop open() const { return loop_; }  // an open contour, as drawn
   Loop close(const std::string& what) {
     double gap = std::hypot(cur_.x - start_.x, cur_.y - start_.y);
@@ -212,23 +215,220 @@ Loop circle(const json& e, const Params& p, const std::string& where) {
   return l;
 }
 
+// ---- sketch corner rounds (SolidWorks' sketch fillet) ----------------------------------------
+// A round of radius r at the corner between two segments (lines or arcs): its center is where the
+// two curves offset by r cross; of those crossings, the one whose tangent points lie on both
+// segments and nearest the corner wins. The segments are trimmed to the tangent points.
+namespace corner {
+Vec2 add(Vec2 a, Vec2 b) { return {a.x + b.x, a.y + b.y}; }
+Vec2 sub(Vec2 a, Vec2 b) { return {a.x - b.x, a.y - b.y}; }
+Vec2 mul(Vec2 a, double s) { return {a.x * s, a.y * s}; }
+double dot(Vec2 a, Vec2 b) { return a.x * b.x + a.y * b.y; }
+double cross(Vec2 a, Vec2 b) { return a.x * b.y - a.y * b.x; }
+double len(Vec2 a) { return std::hypot(a.x, a.y); }
+Vec2 unit(Vec2 a) { const double l = len(a); return {a.x / l, a.y / l}; }
+const double kTwoPi = 2 * 3.14159265358979323846;
+double wrap(double t) {  // into [0, 2 pi)
+  t = std::fmod(t, kTwoPi);
+  return t < 0 ? t + kTwoPi : t;
+}
+
+struct Curve {
+  bool arc = false;
+  Vec2 a, b;                 // line: start and end
+  Vec2 c;                    // arc: center
+  double R = 0, t0 = 0, sweep = 0;  // arc: radius, start angle, signed sweep (> 0 counterclockwise)
+};
+
+Curve of(const Segment& s, const std::string& where) {
+  Curve c;
+  c.a = s.a;
+  c.b = s.b;
+  if (s.kind != Segment::Kind::Arc) return c;
+  c.arc = true;
+  const double ax = s.a.x, ay = s.a.y, bx = s.mid.x, by = s.mid.y, cx = s.b.x, cy = s.b.y;
+  const double d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+  if (std::abs(d) < 1e-12) throw FeatureError(where + ": an arc's three points are in a line");
+  const double a2 = ax * ax + ay * ay, b2 = bx * bx + by * by, c2 = cx * cx + cy * cy;
+  c.c = {(a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d, (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d};
+  c.R = len(sub(s.a, c.c));
+  c.t0 = std::atan2(s.a.y - c.c.y, s.a.x - c.c.x);
+  const double t1 = std::atan2(s.b.y - c.c.y, s.b.x - c.c.x);
+  const bool ccw = cross(sub(s.mid, s.a), sub(s.b, s.mid)) > 0;
+  c.sweep = ccw ? wrap(t1 - c.t0) : -wrap(c.t0 - t1);
+  return c;
+}
+
+Vec2 at(const Curve& c, double u) {
+  if (!c.arc) return add(c.a, mul(sub(c.b, c.a), u));
+  const double t = c.t0 + u * c.sweep;
+  return {c.c.x + c.R * std::cos(t), c.c.y + c.R * std::sin(t)};
+}
+
+// The point of the (whole, unbounded) line or circle nearest q, and where it is along the segment
+// (0 = start, 1 = end; outside [0, 1] = beyond the segment).
+Vec2 foot(const Curve& c, Vec2 q, double& u) {
+  if (!c.arc) {
+    const Vec2 d = sub(c.b, c.a);
+    u = dot(sub(q, c.a), d) / dot(d, d);
+    return at(c, u);
+  }
+  const double t = std::atan2(q.y - c.c.y, q.x - c.c.x) - c.t0;
+  u = c.sweep > 0 ? wrap(t) / c.sweep : wrap(-t) / -c.sweep;
+  if (u > 1 + 1e-9) {  // past the end: measure from the start the other way if that is nearer
+    const double back = (kTwoPi - u * std::abs(c.sweep)) / std::abs(c.sweep);
+    if (back < u - 1) u = -back;
+  }
+  return add(c.c, mul(unit(sub(q, c.c)), c.R));
+}
+
+Segment piece(const Curve& c, double u0, double u1) {
+  Segment s;
+  s.a = at(c, u0);
+  s.b = at(c, u1);
+  if (c.arc) {
+    s.kind = Segment::Kind::Arc;
+    s.mid = at(c, (u0 + u1) / 2);
+  }
+  return s;
+}
+
+// Centers of circles of radius r touching both curves.
+std::vector<Vec2> centers(const Curve& p, const Curve& q, double r) {
+  struct Off {
+    bool circle;
+    Vec2 o, d;  // line: a point and the direction; circle: o = center
+    double R;
+  };
+  auto offsets = [r](const Curve& c) {
+    std::vector<Off> v;
+    if (!c.arc) {
+      const Vec2 d = unit(sub(c.b, c.a)), n{-d.y, d.x};
+      for (double s : {1.0, -1.0}) v.push_back({false, add(c.a, mul(n, s * r)), d, 0});
+    } else {
+      for (double s : {1.0, -1.0})
+        if (c.R + s * r > 1e-9) v.push_back({true, c.c, {}, c.R + s * r});
+    }
+    return v;
+  };
+  std::vector<Vec2> out;
+  auto lineCircle = [&out](const Off& l, const Off& c) {
+    const Vec2 f = sub(l.o, c.o);
+    const double b = dot(f, l.d), disc = b * b - (dot(f, f) - c.R * c.R);
+    if (disc < -1e-9) return;
+    const double s = std::sqrt(std::max(0.0, disc));
+    for (double t : {-b + s, -b - s}) out.push_back(add(l.o, mul(l.d, t)));
+  };
+  for (const Off& a : offsets(p))
+    for (const Off& b : offsets(q)) {
+      if (!a.circle && !b.circle) {
+        const double det = cross(a.d, b.d);
+        if (std::abs(det) < 1e-12) continue;
+        out.push_back(add(a.o, mul(a.d, cross(sub(b.o, a.o), b.d) / det)));
+      } else if (!a.circle) {
+        lineCircle(a, b);
+      } else if (!b.circle) {
+        lineCircle(b, a);
+      } else {
+        const double d = len(sub(b.o, a.o));
+        if (d < 1e-12) continue;
+        const double x = (a.R * a.R - b.R * b.R + d * d) / (2 * d), h2 = a.R * a.R - x * x;
+        if (h2 < -1e-9) continue;
+        const Vec2 e = unit(sub(b.o, a.o)), n{-e.y, e.x}, base = add(a.o, mul(e, x));
+        const double h = std::sqrt(std::max(0.0, h2));
+        out.push_back(add(base, mul(n, h)));
+        out.push_back(add(base, mul(n, -h)));
+      }
+    }
+  return out;
+}
+
+// radii[i] rounds the corner at the end of segment i (between it and the next one).
+Loop round(const Loop& in, const std::vector<double>& radii, const std::string& where) {
+  const size_t n = in.segments.size();
+  if (std::none_of(radii.begin(), radii.end(), [](double r) { return r > 0; })) return in;
+  std::vector<Curve> cs;
+  for (const Segment& s : in.segments) cs.push_back(of(s, where));
+  std::vector<double> u0(n, 0), u1(n, 1);
+  std::vector<std::optional<Segment>> arcs(n);
+  for (size_t i = 0; i < n; ++i) {
+    const double r = radii[i];
+    if (r <= 0) continue;
+    const size_t j = (i + 1) % n;
+    const Vec2 v = in.segments[i].b;
+    double best = std::numeric_limits<double>::infinity(), bi = 0, bj = 0;
+    Vec2 bc, bt1, bt2;
+    for (const Vec2& c : centers(cs[i], cs[j], r)) {
+      double a, b;
+      const Vec2 t1 = foot(cs[i], c, a), t2 = foot(cs[j], c, b);
+      const double tol = 1e-6 * std::max(1.0, r);
+      if (std::abs(len(sub(c, t1)) - r) > tol || std::abs(len(sub(c, t2)) - r) > tol) continue;
+      if (a < -1e-9 || a > 1 + 1e-9 || b < -1e-9 || b > 1 + 1e-9) continue;
+      const double score = len(sub(t1, v)) + len(sub(t2, v));
+      if (score < 1e-9 || score >= best) continue;
+      best = score;
+      bi = a;
+      bj = b;
+      bc = c;
+      bt1 = t1;
+      bt2 = t2;
+    }
+    if (best == std::numeric_limits<double>::infinity()) {
+      throw FeatureError(where + ": a corner radius of " + fmt(r) + " does not fit at the corner (" + fmt(v.x) + ", " + fmt(v.y) + ")",
+                         "use a smaller \"r\" (or check that the two segments really meet at an angle there)");
+    }
+    u1[i] = bi;
+    u0[j] = bj;
+    const Vec2 m = sub(mul(add(bt1, bt2), 0.5), bc);
+    if (len(m) < 1e-9) throw FeatureError(where + ": the corner at (" + fmt(v.x) + ", " + fmt(v.y) + ") is not a corner (the segments are tangent)");
+    Segment s;
+    s.kind = Segment::Kind::Arc;
+    s.a = bt1;
+    s.b = bt2;
+    s.mid = add(bc, mul(unit(m), r));
+    arcs[i] = s;
+  }
+  Loop out = in;
+  out.segments.clear();
+  for (size_t i = 0; i < n; ++i) {
+    if (u1[i] - u0[i] < -1e-9) {
+      throw FeatureError(where + ": the corner radii at both ends of segment " + std::to_string(i + 1) + " overlap",
+                         "use smaller radii there");
+    }
+    if (u1[i] - u0[i] > 1e-9) out.segments.push_back(piece(cs[i], u0[i], u1[i]));
+    if (arcs[i]) out.segments.push_back(*arcs[i]);
+  }
+  for (size_t i = 0; i < out.segments.size(); ++i)  // exact joins
+    out.segments[i].a = out.segments[(i + out.segments.size() - 1) % out.segments.size()].b;
+  return out;
+}
+}  // namespace corner
+
+// {"type": "polygon", "points": [[x, y], ...], "r": 2}: "r" rounds every corner.
 Loop polygon(const json& e, const Params& p, const std::string& where) {
   const json& pts = need(e, "points", where);
   if (!pts.is_array() || pts.size() < 3) throw FeatureError(where + ": \"points\" needs at least 3 points");
   LoopBuilder b(vec2(pts[0], p, where + " point"));
   for (size_t i = 1; i < pts.size(); ++i) b.line(vec2(pts[i], p, where + " point"));
   b.line(vec2(pts[0], p, where + " point"));
-  return b.close(where);
+  Loop loop = b.close(where);
+  const double r = numOr(e, "r", 0, p, where);
+  if (r < 0) throw FeatureError(where + ": corner radius r must be >= 0");
+  return corner::round(loop, std::vector<double>(loop.segments.size(), r), where);
 }
 
 // {"type": "path", "start": [x, y], "segments": [{"line": [x, y]}, {"arc": {"through": [x, y], "to": [x, y]}}]}
+// A segment's "r" rounds the corner at its end: {"line": [x, y], "r": 2} (the last segment's, the
+// corner at the start).
 Loop path(const json& e, const Params& p, const std::string& where) {
   LoopBuilder b(vec2(need(e, "start", where), p, where + " start"));
   const json& segs = need(e, "segments", where);
   if (!segs.is_array() || segs.empty()) throw FeatureError(where + ": \"segments\" must be a non-empty array");
+  std::vector<double> radii;
   for (size_t i = 0; i < segs.size(); ++i) {
     const json& s = segs[i];
     std::string w = where + " segment " + std::to_string(i + 1);
+    const size_t before = b.size();
     if (s.contains("line")) {
       b.line(vec2(s["line"], p, w));
     } else if (s.contains("arc")) {
@@ -237,8 +437,14 @@ Loop path(const json& e, const Params& p, const std::string& where) {
     } else {
       throw FeatureError(w + " must be {\"line\": [x, y]} or {\"arc\": {\"through\": [x, y], \"to\": [x, y]}}");
     }
+    const double r = numOr(s, "r", 0, p, w);
+    if (r < 0) throw FeatureError(w + ": corner radius r must be >= 0");
+    if (b.size() > before) radii.push_back(r);
+    else if (r > 0 && !radii.empty()) radii.back() = r;  // a zero-length line: its corner is the previous one's
   }
-  return b.close(where);
+  Loop loop = b.close(where);
+  radii.resize(loop.segments.size(), 0);
+  return corner::round(loop, radii, where);
 }
 
 // ---- body operations ---------------------------------------------------------------
@@ -1073,6 +1279,9 @@ std::string shell(Kernel& k, const Feature& f, const Params& p, State& st) {
 
 // A part of another .cad.json, by reference: rebuilt from its source each time the source
 // changes, read only here. {"type": "import", "file": "display.cad.json", "source_part": "window"}
+// "source_rollback": "f3" takes the source as it is after feature f3 (a variant without its
+// last details); "mirror": a plane (like a sketch plane) takes its mirror image. Together they
+// are SolidWorks' derived mirrored part: the left-hand part stays linked to the right-hand one.
 std::string importModel(Kernel& k, const Feature& f, const Params& p, State& st, const std::string& file) {
   static thread_local int depth = 0;
   if (depth >= 8) throw FeatureError("referenced models nest too deep (a model that references itself?)");
@@ -1081,6 +1290,17 @@ std::string importModel(Kernel& k, const Feature& f, const Params& p, State& st,
     src = loadDocument(file);
   } catch (const ParseError& e) {
     throw FeatureError(std::string("the referenced model cannot be read: ") + e.what(), "check the path and fix it at its source");
+  }
+  if (f.data.contains("source_rollback")) {
+    const std::string until = str(f.data, "source_rollback", "");
+    bool found = false;
+    std::string ids;
+    for (const auto& sf : src.features) {
+      found = found || sf.id == until;
+      ids += (ids.empty() ? "" : ", ") + sf.id;
+    }
+    if (!found) throw FeatureError("the referenced model has no feature \"" + until + "\" for \"source_rollback\"", "use one of " + ids);
+    src.rollback = until;
   }
   ++depth;
   RebuildResult r;
@@ -1114,6 +1334,12 @@ std::string importModel(Kernel& k, const Feature& f, const Params& p, State& st,
     if (!s) throw FeatureError("the referenced model has no part \"" + want + "\" with a solid (its parts: " + names + ")");
   }
   if (!s) throw FeatureError("the referenced model has no solid");
+  if (f.data.contains("mirror")) {
+    const json& spec = f.data["mirror"];
+    if (spec.is_object() && spec.contains("face")) throw FeatureError("an import mirrors across a plane, not a face", "give \"mirror\" as \"XY\" or {origin, normal}");
+    const Frame fr = resolvePlane(k, spec, json::object(), p, st);
+    s = k.mirror(s, fr.origin, fr.normal);
+  }
   if (f.data.contains("at")) s = k.translate(s, vec3(f.data["at"], p, "import \"at\""));
   return applyOp(k, st, s, str(f.data, "op", st.body ? "add" : "new"), f.id, looks);
 }

@@ -316,6 +316,47 @@ TEST_CASE("reference import: a part of another .cad.json, rebuilt when its sourc
   fs::remove_all(dir);
 }
 
+TEST_CASE("reference import: relative to its document, stopped early, mirrored") {
+  namespace fs = std::filesystem;
+  const fs::path dir = fs::temp_directory_path() / "cadengine_ref_mirror_test";
+  fs::create_directories(dir / "sub");
+  // The source: a 20 x 10 x 4 block from x = 5 to 25, then a 2 mm hole (the "last detail").
+  std::ofstream(dir / "arm.cad.json") << R"({"version": 1, "features": [
+    {"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "corner": [5, 0], "width": 20, "height": 10}]},
+    {"id": "e1", "type": "extrude", "sketch": "s1", "depth": 4},
+    {"id": "h1", "type": "hole", "plane": {"face": {"normal": "+z"}}, "points": [[15, 5]], "d": 2, "through": true}]})";
+  // The importing model sits in the same folder and names the source without a folder.
+  std::ofstream(dir / "left.cad.json") << R"({"version": 1, "features": [
+    {"id": "w", "type": "import", "file": "arm.cad.json", "source_rollback": "e1", "mirror": "YZ"}]})";
+  Engine e(kernel());
+  auto r = e.rebuild(loadDocument((dir / "left.cad.json").string()));
+  INFO(r.features[0].message);
+  REQUIRE(r.ok());
+  CHECK(kernel().volume(r.body) == doctest::Approx(20 * 10 * 4).epsilon(1e-9));  // stopped before the hole
+  auto b = kernel().bounds(r.body);
+  CHECK(b[0].x == doctest::Approx(-25).epsilon(1e-9));  // mirrored across YZ
+  CHECK(b[1].x == doctest::Approx(-5).epsilon(1e-9));
+
+  // A relative path is not read from the process's folder: the same text without a base dir fails.
+  const fs::path before = fs::current_path();
+  fs::current_path(dir / "sub");
+  Document noBase = parseDocument(R"({"version": 1, "features": [{"id": "w", "type": "import", "file": "arm.cad.json"}]})");
+  auto missing = e.rebuild(noBase);
+  CHECK(!missing.ok());
+  noBase.baseDir = dir.string();
+  auto found = e.rebuild(noBase);
+  CHECK(found.ok());
+  fs::current_path(before);
+
+  // A feature the source doesn't have is a clear error.
+  Document wrong = parseDocument(R"({"version": 1, "features": [{"id": "w", "type": "import", "file": "arm.cad.json", "source_rollback": "nope"}]})");
+  wrong.baseDir = dir.string();
+  auto bad = e.rebuild(wrong);
+  CHECK(bad.features[0].message.find("no feature \"nope\"") != std::string::npos);
+  CHECK(bad.features[0].suggestion.find("e1") != std::string::npos);
+  fs::remove_all(dir);
+}
+
 TEST_CASE("parallel parts: the same result as one after the other") {
   Engine serial(kernel());
   auto a = serial.rebuild(parseDocument(kTwoParts));

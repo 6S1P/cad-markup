@@ -8,6 +8,7 @@
 #include <QPromise>
 #include <QDebug>
 #include <QDir>
+#include <QFileInfo>
 #include <QStandardPaths>
 
 bool BuildResult::ok() const {
@@ -158,11 +159,14 @@ void AppModel::scheduleRebuild() {
     if (again_) { again_ = false; scheduleRebuild(); }
     else emit busyChanged(false);
   });
-  watcher->setFuture(QtConcurrent::run(&pool_, [doc, v, engine, kernel]() -> BuildPtr {
+  // Relative import paths are read from the open file's folder.
+  const std::string baseDir = path_.isEmpty() ? std::string() : QDir::toNativeSeparators(QFileInfo(path_).absolutePath()).toStdString();
+  watcher->setFuture(QtConcurrent::run(&pool_, [doc, v, engine, kernel, baseDir]() -> BuildPtr {
     auto r = std::make_shared<BuildResult>();
     r->version = v;
     try {
       cad::Document d = cad::parseDocument(doc.dump());
+      d.baseDir = baseDir;
       cad::RebuildResult rr = engine->rebuild(d);
       r->body = rr.body;
       r->faceOwner = rr.faceOwner;

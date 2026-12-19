@@ -194,6 +194,45 @@ TEST_CASE("a failing fillet reports a suggestion; later features still run") {
     {"id": "big", "type": "fillet", "edges": {"at": "+z"}, "r": )" + std::to_string(suggested) + "}]"));
 }
 
+TEST_CASE("sketch corner rounds: polygon and path corners, lines and arcs") {
+  // A rounded polygon is the same as a rectangle with corner radius.
+  Engine e(kernel());
+  auto poly = build(e, doc(R"([
+    {"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "polygon", "points": [[0, 0], [20, 0], [20, 10], [0, 10]], "r": 2}]},
+    {"id": "e1", "type": "extrude", "sketch": "s1", "depth": 1}])"));
+  CHECK(kernel().volume(poly.body) == doctest::Approx(200 - (4 - kPi) * 4).epsilon(1e-9));
+
+  // Path: "r" on a segment rounds its end corner; on the last one, the corner at the start.
+  Engine e2(kernel());
+  auto path = build(e2, doc(R"([
+    {"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "path", "start": [0, 0], "segments": [
+      {"line": [20, 0], "r": 2}, {"line": [20, 10]}, {"line": [0, 10]}, {"line": [0, 0], "r": 3}]}]},
+    {"id": "e1", "type": "extrude", "sketch": "s1", "depth": 1}])"));
+  CHECK(kernel().volume(path.body) == doctest::Approx(200 - (1 - kPi / 4) * (4 + 9)).epsilon(1e-9));
+
+  // A line meeting an arc: a half disc (r 10) with both corners rounded (r 2). The round's center
+  // is 2 from the diameter and 8 from the disc's center, so it touches the arc at radius 10.
+  Engine e3(kernel());
+  auto half = build(e3, doc(R"([
+    {"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "path", "start": [-10, 0], "segments": [
+      {"line": [10, 0], "r": 2}, {"arc": {"through": [0, 10], "to": [-10, 0]}, "r": 2}]}]},
+    {"id": "e1", "type": "extrude", "sketch": "s1", "depth": 1}])"));
+  // Each corner loses: the disc's sector from the corner to the arc tangent point (angle t), minus
+  // the polygon origin - line tangent point - round center - arc tangent point (area cx * r / 2),
+  // minus the round's own sector between its two tangent points (angle 90 deg + t).
+  const double r = 2, cx = std::sqrt(64.0 - r * r), t = std::atan2(r, cx);
+  const double corner = 50 * t - 0.5 * cx * r - 0.5 * r * r * (kPi / 2 + t);
+  CHECK(kernel().volume(half.body) == doctest::Approx(kPi * 50 - 2 * corner).epsilon(1e-6));
+
+  // A radius that doesn't fit says so.
+  Engine e4(kernel());
+  auto big = build(e4, doc(R"([
+    {"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "polygon", "points": [[0, 0], [20, 0], [20, 10], [0, 10]], "r": 6}]},
+    {"id": "e1", "type": "extrude", "sketch": "s1", "depth": 1}])"),
+                   false);
+  CHECK(status(big, "s1").message.find("overlap") != std::string::npos);
+}
+
 TEST_CASE("a failed boolean leaves the kernel usable for the features after it") {
   // The caps' outer arcs lie on the bore's cylinder, so their union fails (BOPAlgo builder).
   // With parallel booleans that failure corrupted OCCT's state: the next cut through the lug

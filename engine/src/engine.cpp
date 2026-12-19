@@ -93,7 +93,21 @@ bool RebuildResult::ok() const {
   return true;
 }
 
-RebuildResult Engine::rebuild(const Document& doc) {
+RebuildResult Engine::rebuild(const Document& in) {
+  // Relative import paths are relative to the document's folder, not to wherever the process
+  // runs: resolve them on a copy, which then builds like any other document.
+  if (!in.baseDir.empty()) {
+    Document resolved = in;
+    resolved.baseDir.clear();
+    for (Feature& f : resolved.features) {
+      if (f.type != "import" || !f.data.contains("file") || !f.data["file"].is_string()) continue;
+      const std::filesystem::path file(f.data["file"].get<std::string>());
+      if (!file.empty() && file.is_relative())
+        f.data["file"] = (std::filesystem::path(in.baseDir) / file).lexically_normal().generic_string();
+    }
+    return rebuild(resolved);
+  }
+  const Document& doc = in;
   auto t0 = std::chrono::steady_clock::now();
   done_ = 0;
   total_ = int(doc.features.size());

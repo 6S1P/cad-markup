@@ -1,6 +1,7 @@
 #include "model.h"
 
 #include <algorithm>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <set>
@@ -301,7 +302,9 @@ Document loadDocument(const std::string& path) {
   if (!in) throw ParseError("cannot open " + path);
   std::stringstream ss;
   ss << in.rdbuf();
-  return parseDocument(ss.str());
+  Document doc = parseDocument(ss.str());
+  doc.baseDir = std::filesystem::absolute(std::filesystem::path(path)).parent_path().string();
+  return doc;
 }
 
 std::map<std::string, double> resolveParameters(const json& parameters) {
