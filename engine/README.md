@@ -170,8 +170,8 @@ inside another is a hole, a loop inside that hole is solid again.
 |---|---|
 | `rectangle` | `width`, `height`, `center: [x,y]` (default 0,0) or `corner: [x,y]` (lower left), optional `r` (corner radius) |
 | `circle` | `center` (default 0,0), `r` or `d` |
-| `polygon` | `points: [[x,y], ...]` (closed automatically) |
-| `path` | `start: [x,y]`, `segments: [{"line": [x,y]}, {"arc": {"through": [x,y], "to": [x,y]}}]`, must end at `start` |
+| `polygon` | `points: [[x,y], ...]` (closed automatically), optional `r` (rounds every corner) |
+| `path` | `start: [x,y]`, `segments: [{"line": [x,y]}, {"arc": {"through": [x,y], "to": [x,y]}}]`, must end at `start`. A segment's `r` rounds the corner at its end with a tangent arc (the last segment's: the corner at `start`), between lines and arcs alike |
 | `line` | `a: [x,y]`, `b: [x,y]`; construction/guide geometry, not a profile loop |
 
 Any entity can also have `"construction": true` to keep it out of the solid profile. Entities may
@@ -243,7 +243,12 @@ takes `source_part` (a part id; leave it out when the source has no parts): the 
 solid, before its placement there, with its colors. It is read only here: edit it at its
 source. The source file's content is part of the cache key, so a changed source rebuilds the
 import and what follows; an error in the source is reported on the import. References may
-nest (up to 8 deep).
+nest (up to 8 deep). A relative `file` is read from the folder of the document that imports it
+(`Document::baseDir`, set by `loadDocument` and by the app from the open file), so a folder of
+models that reference each other can be moved. `source_rollback: "id"` takes the source as it is
+after that feature; `mirror` (a plane like a sketch plane: `"YZ"`, `{"origin", "normal"}`) takes
+its mirror image before `at`. Together they make a mirrored derived part that stays linked to its
+source, as SolidWorks' Insert > Mirror Part.
 
 **`linear_pattern`**, **`circular_pattern`**, **`mirror`** repeat the solids that earlier
 features added or cut (`extrude`, `revolve`, `hole`, `import`, or another pattern / mirror),
