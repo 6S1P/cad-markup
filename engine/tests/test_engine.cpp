@@ -1407,3 +1407,39 @@ TEST_CASE("move body: turn about a point, then move") {
   CHECK(b[1].y == doctest::Approx(5));
   CHECK(r.faceOwner.size() == 6);
 }
+
+TEST_CASE("full round fillet: a half-round exactly as wide as the face") {
+  // A 4 mm tab, 30 long and 20 high, on a plate. A fillet of r=2 on both top edges fails in
+  // OpenCascade; full_round replaces the top face with the half-round.
+  const char* base = R"([
+    {"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 60, "height": 40}]},
+    {"id": "base", "type": "extrude", "sketch": "s1", "depth": 5},
+    {"id": "s2", "type": "sketch", "plane": "XZ", "entities": [{"type": "polygon", "points": [[-10, 5], [20, 5], [20, 25], [-10, 25]]}]},
+    {"id": "tab", "type": "extrude", "sketch": "s2", "depth": 4, "midplane": true},
+    {"id": "fr", "type": "fillet", "full_round": {"normal": "+z", "at": "+z"}})";
+  Engine e(kernel());
+  auto r = build(e, doc((std::string(base) + "]").c_str()));
+  INFO(report(r));
+  // The two corners the round takes away: (w·r − π r²/2) across, 30 long.
+  CHECK(kernel().volume(r.body) == doctest::Approx(60 * 40 * 5 + 30 * 20 * 4 - (4 * 2 - M_PI * 2 * 2 / 2) * 30).epsilon(1e-6));
+  CHECK(kernel().bounds(r.body)[1].z == doctest::Approx(25));
+
+  SUBCASE("meets: the edges where the tab meets the plate, then a round there") {
+    Engine e2(kernel());
+    auto r2 = build(e2, doc((std::string(base) + R"(,
+      {"id": "fb", "type": "fillet", "edges": {"feature": "tab", "meets": "base"}, "r": 1}])").c_str()));
+    INFO(report(r2));
+    CHECK(kernel().volume(r2.body) > kernel().volume(r.body) + 14);  // R1 around the 68 mm base
+    CHECK(kernel().volume(r2.body) < kernel().volume(r.body) + 16);
+  }
+  SUBCASE("meets needs feature, and says when nothing meets") {
+    Engine e3(kernel());
+    auto r3 = build(e3, doc((std::string(base) + R"(,
+      {"id": "f1", "type": "fillet", "edges": {"meets": "base"}, "r": 1}])").c_str()), false);
+    CHECK(status(r3, "f1").message.find("requires \"feature\"") != std::string::npos);
+    Engine e4(kernel());
+    auto r4 = build(e4, doc((std::string(base) + R"(,
+      {"id": "f2", "type": "fillet", "edges": {"feature": "tab", "meets": "s1"}, "r": 1}])").c_str()), false);
+    CHECK(status(r4, "f2").message.find("no edge of tab meets") != std::string::npos);
+  }
+}
