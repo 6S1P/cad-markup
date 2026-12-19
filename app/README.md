@@ -133,6 +133,15 @@ as a skill and in the MCP server later).
   view lights up its row; right-click a part (in the view or the tree) to *Hide* it, *Make
   transparent* or *Show all parts* (view only, not saved in the file). Claude can build and place
   parts too (see engine/README.md, "Assemblies").
+- **Big assemblies:** the tree follows the assembly structure. Sub-assemblies (`in`) nest, copies
+  of a part fold under one row ("Bushing Hinge ×16", click it to select them all), and each
+  level has a *Mates* folder. An imported part (another .cad.json) opens to show its own
+  feature tree; double-click a row of it or right-click → *Open part* to edit it, and the
+  breadcrumb's *‹ Back to …* returns to the assembly. Double-click a part, sub-assembly or
+  copies row (or right-click → *Open in tree*) to show only what is in it, under a breadcrumb;
+  the 3D view does not change (use *Isolate* for that, which also works on a sub-assembly or a
+  copies group). Right-click parts → *New sub-assembly from these parts…* groups them in place.
+  Selecting a part in the view opens its row. Claude is told what is open in the tree.
 - **Feature links:** "#3" or "feature #3" in Claude's replies is a link: click it to select
   that feature in the tree and on the model ("pin #1", "mark #2" stay plain: those are marks).
 - **Signing in:** if Claude Code isn't signed in (or the sign-in expired), the chat shows a

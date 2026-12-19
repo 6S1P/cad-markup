@@ -150,8 +150,9 @@ public:
       p->setOpacity(1);
     }
     // Inside a part / folder: indented. Part and folder rows get a chevron (click to collapse).
-    r.setLeft(r.left() + kIndent * idx.data(DepthRole).toInt());
-    if (kind == "part" || kind == "folder" || kind == "datumHeader" || kind == "group" || !idx.data(HeaderKeyRole).toString().isEmpty()) {
+    const auto* tree = qobject_cast<const FeatureTree*>(parent());
+    r.setLeft(r.left() + kIndent * std::max(0, idx.data(DepthRole).toInt() - (tree ? tree->depthOffset() : 0)));
+    if (kind == "part" || kind == "folder" || kind == "datumHeader" || kind == "group" || kind == "mates" || !idx.data(HeaderKeyRole).toString().isEmpty()) {
       const bool collapsed = idx.data(CollapsedRole).toBool();
       QPointF c(r.left() + 11, r.center().y());
       QPainterPath chev;
@@ -162,7 +163,7 @@ public:
       p->drawPath(chev);
       r.setLeft(r.left() + 16);
     }
-    if (kind == "folder" || kind == "datumHeader" || kind == "group") {  // group icon, name, and optional feature count
+    if (kind == "folder" || kind == "datumHeader" || kind == "group" || kind == "mates") {  // group icon, name, and optional feature count
       QRectF ic(r.left() + 6, r.center().y() - 7, 18, 14);
       p->setPen(QPen(t.muted, 1.2));
       p->setBrush(t.panel2);
@@ -277,7 +278,9 @@ FeatureTree::FeatureTree(QWidget* parent) : QTreeWidget(parent) {
     const QString kind = it->data(0, KindRole).toString();
     if (kind == "sheet") emit openSheet(it->data(0, IdRole).toString());
     if (kind == "datumHeader") toggleCollapsed(it->data(0, HeaderKeyRole).toString());
-    const bool onChevron = viewport()->mapFromGlobal(QCursor::pos()).x() < 6 + kIndent * it->data(0, DepthRole).toInt() + 24;
+    const bool onChevron = chevronHit(it);
+    if (kind == "mates") { toggleCollapsed(it->data(0, HeaderKeyRole).toString()); return; }
+    if (kind == "mate") { emit partAction(it->data(0, PartRole).toString(), "select"); return; }
     if (kind == "group") {  // chevron: open / close; the rest: every copy selected
       if (onChevron) toggleCollapsed(it->data(0, HeaderKeyRole).toString());
       else {
@@ -297,8 +300,7 @@ FeatureTree::FeatureTree(QWidget* parent) : QTreeWidget(parent) {
       return;
     }
     if (kind == "folder") {
-      int x = viewport()->mapFromGlobal(QCursor::pos()).x();
-      if (x < 6 + kIndent * it->data(0, DepthRole).toInt() + 24 || !it->data(0, SourceRole).toString().isEmpty()) {
+      if (chevronHit(it) || !it->data(0, SourceRole).toString().isEmpty()) {
         toggleCollapsed(it->data(0, HeaderKeyRole).toString());
       } else {
         const QString part = it->data(0, PartRole).toString(), path = it->data(0, FolderRole).toString();
@@ -318,8 +320,7 @@ FeatureTree::FeatureTree(QWidget* parent) : QTreeWidget(parent) {
     }
     if (kind == "part") {
       // The chevron opens / closes the part; the rest of the row highlights it.
-      int x = viewport()->mapFromGlobal(QCursor::pos()).x();
-      if (x < 6 + kIndent * it->data(0, DepthRole).toInt() + 24) toggleCollapsed(it->data(0, HeaderKeyRole).toString());
+      if (chevronHit(it)) toggleCollapsed(it->data(0, HeaderKeyRole).toString());
       else clickPart(it->data(0, IdRole).toString(), QApplication::keyboardModifiers());
     }
   });
@@ -327,7 +328,11 @@ FeatureTree::FeatureTree(QWidget* parent) : QTreeWidget(parent) {
     if (!refreshing_) emit selectionIds(selectedIds());
   });
   connect(this, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* it, int) {
-    if (it && it->data(0, KindRole).toString() == "feature") emit editFeatureRequested(it->data(0, IdRole).toString());
+    if (!it) return;
+    const QString kind = it->data(0, KindRole).toString();
+    if (kind == "feature") emit editFeatureRequested(it->data(0, IdRole).toString());
+    if (kind == "part" || kind == "group") enterScope(it->data(0, HeaderKeyRole).toString());
+    if (kind == "srcfeature") emit openPartFile(it->data(0, SourceRole).toString());
   });
   // itemChanged also fires for visibility badges and foreground brushes.
   // Only a text change on an editable row can be a rename.
@@ -424,6 +429,128 @@ void FeatureTree::addSourceTree(QTreeWidgetItem* importRow, const json& f, const
     row->setToolTip(0, QString("#%1 · %2 · %3 in %4 (read only here: open the part to edit it)").arg(number).arg(stype, sid, QFileInfo(path).fileName()));
     row->setFlags(Qt::ItemIsEnabled);
     if (stype == "import") addSourceTree(row, sf, QFileInfo(path).absolutePath(), anc, base + int(segs.size()), key + "/" + sid, nesting + 1);
+  }
+}
+
+bool FeatureTree::chevronHit(const QTreeWidgetItem* it) const {
+  const int depth = std::max(0, it->data(0, DepthRole).toInt() - scopeDepth_);
+  return viewport()->mapFromGlobal(QCursor::pos()).x() < 6 + kIndent * depth + 24;
+}
+
+void FeatureTree::enterScope(const QString& key) {
+  const QTreeWidgetItem* row = nullptr;
+  for (int i = 0; i < topLevelItemCount() && !key.isEmpty(); ++i)
+    if (topLevelItem(i)->data(0, HeaderKeyRole).toString() == key) row = topLevelItem(i);
+  QStringList names, keys;
+  if (row) {
+    scope_ = key;
+    scopeDepth_ = row->data(0, DepthRole).toInt();
+    collapsed_.remove(key);  // entering opens it
+    for (const QString& a : row->data(0, AncestorsRole).toStringList())
+      for (int i = 0; i < topLevelItemCount(); ++i)
+        if (topLevelItem(i)->data(0, HeaderKeyRole).toString() == a) { names << topLevelItem(i)->text(0); keys << a; }
+    names << row->text(0);
+    keys << key;
+  } else {
+    scope_.clear();
+    scopeDepth_ = 0;
+  }
+  applyCollapse();
+  scrollToTop();
+  viewport()->update();
+  emit scopeChanged(names, keys);
+}
+
+QStringList FeatureTree::scopeParts() const {
+  QStringList out;
+  if (scope_.isEmpty()) return out;
+  for (int i = 0; i < topLevelItemCount(); ++i) {
+    const QTreeWidgetItem* it = topLevelItem(i);
+    if (it->data(0, KindRole).toString() == "part" &&
+        (it->data(0, HeaderKeyRole).toString() == scope_ || it->data(0, AncestorsRole).toStringList().contains(scope_)))
+      out << it->data(0, IdRole).toString();
+  }
+  return out;
+}
+
+void FeatureTree::revealPart(const QString& id) {
+  for (int i = 0; i < topLevelItemCount(); ++i) {
+    QTreeWidgetItem* it = topLevelItem(i);
+    if (it->data(0, KindRole).toString() != "part" || it->data(0, IdRole).toString() != id) continue;
+    const QStringList ancestors = it->data(0, AncestorsRole).toStringList();
+    if (!scope_.isEmpty() && !ancestors.contains(scope_) && it->data(0, HeaderKeyRole).toString() != scope_) enterScope({});
+    for (const QString& a : ancestors) collapsed_.remove(a);
+    applyCollapse();
+    refreshing_ = true;
+    it->setSelected(true);
+    refreshing_ = false;
+    scrollToItem(it);
+    viewport()->update();
+    return;
+  }
+}
+
+bool FeatureTree::enterRow(const QString& name) {
+  for (int i = 0; i < topLevelItemCount(); ++i)
+    if (topLevelItem(i)->text(0) == name && !topLevelItem(i)->data(0, HeaderKeyRole).toString().isEmpty()) {
+      enterScope(topLevelItem(i)->data(0, HeaderKeyRole).toString());
+      return true;
+    }
+  return false;
+}
+
+// Mates of the parts at one assembly level (the top, or the parts in one sub-assembly), in a
+// folder at that level: what holds them together, without opening every part.
+void FeatureTree::addMatesFolder(const json& doc, const std::vector<int>& kids, const QString& parentId, int depth, const QStringList& ancestors) {
+  const json& parts = doc["parts"];
+  auto nameOf = [&](const std::string& id) {
+    for (const auto& q : parts)
+      if (q.value("id", "") == id) return QString::fromStdString(q.value("name", id));
+    return QString::fromStdString(id);
+  };
+  int count = 0;
+  for (int k : kids) count += int(parts[size_t(k)].value("mates", json::array()).size());
+  if (count == 0) return;
+  const QString key = "mates:" + parentId;
+  if (!seenKeys_.contains(key)) { seenKeys_.insert(key); collapsed_.insert(key); }
+  auto* fr = new QTreeWidgetItem(this);
+  fr->setText(0, "Mates");
+  fr->setData(0, KindRole, "mates");
+  fr->setData(0, DepthRole, depth);
+  fr->setData(0, HeaderKeyRole, key);
+  fr->setData(0, AncestorsRole, ancestors);
+  fr->setData(0, CollapsedRole, collapsed_.contains(key));
+  fr->setData(0, TypeRole, QString::number(count));
+  fr->setToolTip(0, "The mates between the parts at this level");
+  fr->setFlags(Qt::ItemIsEnabled);
+  const QStringList inside = ancestors + QStringList{key};
+  for (int k : kids) {
+    const json& p = parts[size_t(k)];
+    const std::string pid = p.value("id", "");
+    int index = 0;
+    for (const auto& m : p.value("mates", json::array())) {
+      ++index;
+      const std::string type = m.value("type", "");
+      std::string to;
+      if (m.contains("to") && m["to"].is_object()) to = m["to"].value("part", "");
+      auto* row = new QTreeWidgetItem(this);
+      row->setText(0, nameOf(pid) + (to.empty() ? QString() : "  ↔  " + nameOf(to)));
+      row->setData(0, KindRole, "mate");
+      row->setData(0, NumRole, index);
+      row->setData(0, TypeRole, QString::fromStdString(type).replace('_', ' '));
+      row->setData(0, DepthRole, depth + 1);
+      row->setData(0, AncestorsRole, inside);
+      row->setData(0, PartRole, QString::fromStdString(pid));
+      QString tip = QString("%1 mate %2 of %3").arg(QString::fromStdString(type)).arg(index).arg(nameOf(pid));
+      if (lastBuild_)
+        for (const auto& st : lastBuild_->mates)
+          if (st.part == pid && st.index == index && !st.ok) {
+            row->setData(0, StatusRole, "error");
+            tip += "\ndoes not hold: " + QString::fromStdString(st.message);
+          }
+      row->setToolTip(0, tip + "\nClick to select the part");
+      row->setFlags(Qt::ItemIsEnabled);
+    }
   }
 }
 
@@ -579,6 +706,16 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
     it->setToolTip(0, datum.tip);
     it->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
   }
+  if (hasParts) {
+    std::vector<int> top;
+    for (int p : partOrder) {
+      const std::string in = doc["parts"][size_t(p)].value("in", "");
+      bool known = false;
+      for (const auto& q : doc["parts"]) known |= !in.empty() && q.value("id", "") == in;
+      if (!known) top.push_back(p);
+    }
+    addMatesFolder(doc, top, "", 0, {});
+  }
   QString curPart;          // part id of the rows being added ("" without parts)
   QStringList curFolder;    // folder path segments open right now
   QStringList ancestors;    // header keys above the next row
@@ -661,7 +798,7 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
             // Its own datum, and what the mates leave free (SolidWorks' (f) fixed / (-) under defined).
             auto v = [](cad::Vec3 a) { return QString("[%1, %2, %3]").arg(a.x, 0, 'g', 6).arg(a.y, 0, 'g', 6).arg(a.z, 0, 'g', 6); };
             tip += "\nown datum: origin " + v(pr.frame.origin) + " · x " + v(pr.frame.xdir) + " · z " + v(pr.frame.normal);
-            const bool shown = !hiddenParts_.contains(pid) && !transparentParts_.contains(pid);
+            const bool shown = !hiddenParts_.contains(pid) && !transparentParts_.contains(pid) && !(childCount[pIndex] > 0 && ownFeatures == 0);
             if (pr.dof >= 0) {
               tip += "\nmates: " + QString::fromStdString(pr.motion);
               if (shown) it->setData(0, TypeRole, pr.motion.rfind("over", 0) == 0 ? "over-defined" : pr.dof == 0 ? "defined" : QString("%1 DOF").arg(pr.dof));
@@ -676,8 +813,14 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
               }
             if (!pr.error.empty()) { tip += "\n" + QString::fromStdString(pr.error); it->setData(0, StatusRole, "error"); }
           }
-      it->setToolTip(0, tip + "\nRight-click to move it.");
+      it->setToolTip(0, tip + "\nRight-click to move it · double-click to open it in the tree.");
       it->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsEditable);
+      if (childCount[pIndex] > 0) {
+        std::vector<int> kids;
+        for (int q : partOrder)
+          if (doc["parts"][size_t(q)].value("in", "") == p.value("id", "")) kids.push_back(q);
+        addMatesFolder(doc, kids, pid, curLevel + 1, ancestors);
+      }
       continue;
     }
     const json& f = features[fIndex];
@@ -781,6 +924,7 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
     }
   }
   refreshing_ = false;
+  if (!scope_.isEmpty()) enterScope(scope_);  // still there? (else back to the whole model)
   applyCollapse();
   emit countChanged(number, meshNo, sheetNo);
 }
@@ -840,9 +984,13 @@ void FeatureTree::applyCollapse() {
     QString key = it->data(0, HeaderKeyRole).toString();
     if (!key.isEmpty()) it->setData(0, CollapsedRole, filter_.isEmpty() && collapsed_.contains(key));
     bool hide = false;
+    QStringList ancestors = it->data(0, AncestorsRole).toStringList();
+    // Inside an entered scope only what is closed below it hides rows (it may sit in a closed group).
+    if (!scope_.isEmpty()) ancestors = key == scope_ ? QStringList() : ancestors.mid(ancestors.indexOf(scope_) + 1);
     if (!filter_.isEmpty()) hide = key.isEmpty() ? !matches(it) : !openHeaders.contains(key);
     else
-      for (const QString& a : it->data(0, AncestorsRole).toStringList()) hide |= collapsed_.contains(a);
+      for (const QString& a : ancestors) hide |= collapsed_.contains(a);
+    if (!scope_.isEmpty() && key != scope_ && !it->data(0, AncestorsRole).toStringList().contains(scope_)) hide = true;
     it->setHidden(hide);
   }
   refreshing_ = was;
@@ -906,7 +1054,9 @@ void FeatureTree::selectIds(const QStringList& ids) {
   for (int i = 0; i < topLevelItemCount(); ++i) {
     auto* it = topLevelItem(i);
     if (it->data(0, KindRole).toString() != "feature" || !ids.contains(it->data(0, IdRole).toString())) continue;
-    for (const QString& ancestor : it->data(0, AncestorsRole).toStringList()) collapsed_.remove(ancestor);
+    const QStringList ancestors = it->data(0, AncestorsRole).toStringList();
+    if (!scope_.isEmpty() && !ancestors.contains(scope_)) { scope_.clear(); scopeDepth_ = 0; emit scopeChanged({}, {}); }
+    for (const QString& ancestor : ancestors) collapsed_.remove(ancestor);
   }
   applyCollapse();
   clearSelection();
@@ -1135,6 +1285,25 @@ void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
     }
     return;
   }
+  if (kind == "group") {  // copies of one part
+    const QStringList members = it->data(0, MembersRole).toStringList();
+    const QString key = it->data(0, HeaderKeyRole).toString();
+    m.addAction("Open in tree (only these)", [this, key]() { enterScope(key); });
+    m.addAction("Isolate", [this, members]() { emit partAction(members.join(','), "isolate"); });
+    m.addAction("New sub-assembly from these copies…", [this, members]() { emit partAction(members.join(','), "subassembly"); });
+    if (!hiddenParts_.isEmpty() || !transparentParts_.isEmpty()) m.addAction("Show all parts", [this]() { emit partAction({}, "showall"); });
+    m.exec(e->globalPos());
+    return;
+  }
+  if (kind == "srcfeature" || (kind == "folder" && !it->data(0, SourceRole).toString().isEmpty())) {
+    const QString source = it->data(0, SourceRole).toString();
+    if (source.endsWith(".cad.json", Qt::CaseInsensitive)) {
+      m.addAction("Open part (edit it there)", [this, source]() { emit openPartFile(source); });
+      m.exec(e->globalPos());
+    }
+    return;
+  }
+  if (kind == "mates" || kind == "mate") return;
   if (it && it->data(0, KindRole).toString() == "mesh") {
     m.addAction("Remove mesh", [this, id]() { emit removeMesh(id); });
     m.exec(e->globalPos());
@@ -1145,6 +1314,8 @@ void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
     m.addAction(hidden ? "Show" : "Hide", [this, id, hidden]() { emit partAction(id, hidden ? "show" : "hide"); });
     m.addAction(clear ? "Make opaque" : "Make transparent", [this, id, clear]() { emit partAction(id, clear ? "opaque" : "transparent"); });
     m.addAction("Isolate", [this, id]() { emit partAction(id, "isolate"); });
+    const QString key = it->data(0, HeaderKeyRole).toString();
+    m.addAction("Open in tree (only this)", [this, key]() { enterScope(key); });
     m.addAction("Edit Part (in context)", [this, id]() { emit partAction(id, "editpart"); });
     if (!hiddenParts_.isEmpty() || !transparentParts_.isEmpty()) m.addAction("Show all parts", [this]() { emit partAction({}, "showall"); });
     m.addSeparator();
@@ -1154,6 +1325,11 @@ void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
     m.addAction("Release parts (bump changed revisions)", [this]() { emit partAction({}, "release"); });
     m.addAction("Rename", [this, it]() { editItem(it, 0); });
     m.addAction("New part", [this]() { emit partAction({}, "new"); });
+    {  // the selected part rows (or this one) into a new sub-assembly
+      QStringList chosen = selectedParts_.contains(id) ? selectedParts_ : QStringList{id};
+      m.addAction(chosen.size() > 1 ? QString("New sub-assembly from these %1 parts…").arg(chosen.size()) : QString("New sub-assembly from this part…"),
+                  [this, chosen]() { emit partAction(chosen.join(','), "subassembly"); });
+    }
     m.addSeparator();
     m.addAction("Delete part (when empty)", [this, id]() { emit partAction(id, "delete"); });
     m.exec(e->globalPos());
@@ -1238,8 +1414,11 @@ void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
     m.addAction("Move to part…", [this, id]() { emit partAction(id, "assign"); });
     for (const auto& f : lastDoc_["features"])
       if (QString::fromStdString(f.value("id", "")) == id && f.value("type", "") == "import" &&
-          QString::fromStdString(f.value("file", "")).endsWith(".cad.json", Qt::CaseInsensitive))
-        m.addAction("Open referenced model (edit it there)", [this, id]() { emit partAction(id, "open-source"); });
+          QString::fromStdString(f.value("file", "")).endsWith(".cad.json", Qt::CaseInsensitive)) {
+        const QString source = it->data(0, SourceRole).toString();  // resolved from the open file's folder
+        if (!source.isEmpty()) m.addAction("Open referenced model (edit it there)", [this, source]() { emit openPartFile(source); });
+        else m.addAction("Open referenced model (edit it there)", [this, id]() { emit partAction(id, "open-source"); });
+      }
   }
   m.addAction("New part", [this]() { emit partAction({}, "new"); });
   m.addAction("New sketch sheet", [this]() { emit newSheet(); });
