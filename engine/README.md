@@ -396,6 +396,7 @@ A selector is an object; all its keys must match. An array of selectors is a uni
 |---|---|---|
 | `feature: "id"` | made by that feature | touching a face made by that feature |
 | `meets: "id"` (with `feature`) | – | only where that feature's faces meet faces of `id` (or a list of ids, or `"other"`: any other feature): a boss's base edges are `{"feature": "boss", "meets": "base"}` |
+| `on: face selector` | – | only edges bordering a face it picks: a slot's corners on the flat flank, not on the round beside it, are `{"feature": "slot", "on": {"feature": "body", "type": "plane"}}`. Prefer it to `near`: it follows the model when dimensions change |
 | `type` | `plane` `cylinder` `cone` `sphere` `torus` | `line` `circle` |
 | `normal: "+z"` | flat faces facing that way | – |
 | `parallel: "x"` | – | straight edges along that axis |

@@ -207,6 +207,10 @@ feature: "id" · type: plane|cylinder|cone (faces), line|circle (edges) · norma
 · meets: "id" | ["id", ...] | "other" (edges, with feature): only where the feature meets those
 features. The edges where a boss meets the plate = {"feature": "boss", "meets": "plate"}: use it
 instead of near points to round a joint.
+· on: face selector (edges): only edges bordering a face it picks. The corners of a slot on the
+flat flank, not on the round beside it = {"feature": "slot", "on": {"feature": "body", "type": "plane"}}.
+Pick edges by rule (feature, meets, on, parallel, radius) so they survive dimension changes; near
+points are a last resort and break when the part is resized.
 · component: "J1" (faces of an imported component: a KiCad footprint by its reference, or a STEP
 assembly's first-level part by name).
 Use cad_select to check a selector before using it in a fillet or chamfer.
