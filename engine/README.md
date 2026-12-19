@@ -364,7 +364,7 @@ A document can hold several parts. List them in `"parts"` and give each feature 
   part it copies. Not an instance of an instance, and not the first part.
 - **Datums.** Every part has its own datum: the origin, planes `XY` / `XZ` / `YZ` and axes
   `x` / `y` / `z` it was built in, carried by its placement (and its mates). The world datum
-  never moves. `parts[].frame` is where a part's datum ended up.
+  never moves. `parts[].frame` is where a part's datum ended up (the CLI report prints it too, as `origin`, `x`, `y`, `z`).
 - **Mates** (`src/mates.cpp`), solved together as in SolidWorks. A part may have `"mates":
   [{"type", "face": what on this part, "to": {"part": id | "world", "face": what}, ...}]`. *what*
   is a face selector (a flat face is a plane, a round face its axis), `{"edge": selector}` (a

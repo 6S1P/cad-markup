@@ -142,6 +142,9 @@ int main(int argc, char** argv) {
           j["dof"] = p.dof;
           j["motion"] = p.motion;
         }
+        // Where the part's own datum ended up (placement, then mates), so scripts can check motion.
+        auto v3 = [](const Vec3& v) { return json::array({round3(v.x), round3(v.y), round3(v.z)}); };
+        j["frame"] = {{"origin", v3(p.frame.origin)}, {"x", v3(p.frame.xdir)}, {"y", v3(p.frame.ydir)}, {"z", v3(p.frame.normal)}};
         parts.push_back(j);
       }
       report["parts"] = parts;
