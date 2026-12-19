@@ -384,7 +384,9 @@ A document can hold several parts. List them in `"parts"` and give each feature 
   its parent. The report gives each mated part `dof` and `motion` ("fully defined", "turns about
   [0, 1, 0]", "2 degrees of freedom left") and lists every mate with `ok`. Mates that cannot all
   hold are an error on the parts ("mates conflict (over-defined) ... cannot all hold") and
-  nothing moves.
+  nothing moves. `Engine::dragParts` is a mouse drag on a rebuilt assembly: the grabbed point is
+  pulled onto the mouse's ray while the mates keep holding, so only what they leave free moves
+  (fully defined and fixed parts stay; a part without mates that nothing is mated to is free).
 - Doc op: `{"op": "parts", "value": [...]}` sets the list (a part still used by features
   can't be removed). Move a feature with `{"op": "set", "id", "path": "part", "value": "lid"}`.
 

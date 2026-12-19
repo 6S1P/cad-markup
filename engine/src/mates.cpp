@@ -12,7 +12,8 @@
 // "mates": [{"type": "coincident" | "distance" | "concentric" | "parallel" | "perpendicular" |
 //            "angle" | "lock" | "limit_distance" | "limit_angle" | "hinge",
 //            "face": what on this part, "to": {"part": id | "world", "face": what},
-//            "distance", "angle", "min", "max", "align": "aligned" | "anti_aligned"}]
+//            "distance", "angle", "min", "max", "align": "aligned" | "anti_aligned",
+//            "suppressed": true (kept, not solved: a driving mate switched off to drag the part)}]
 // what: a face selector (a flat face is a plane, a round one its axis), {"edge": selector} (a
 // straight edge or a circle's axis), or a datum: "origin", "XY", "XZ", "YZ", "x", "y", "z".
 // hinge: {"type": "hinge", "face": round face, "to": {...round face}, "planes": {"face", "to"}?,
@@ -217,7 +218,23 @@ Frame placeFrame(const std::vector<PlaceStep>& steps) {
   return f;
 }
 
-void Engine::applyMates(const Document& doc, RebuildResult& res, std::map<std::string, State>& states, std::vector<Shape>& bodies) {
+DragResult Engine::dragParts(const Document& doc, const RebuildResult& last, const DragRequest& req) {
+  RebuildResult res;
+  res.parts = last.parts;
+  res.parameters = last.parameters;
+  res.partParameters = last.partParameters;
+  std::map<std::string, State> states;  // each part's face owners: its slice of the build's faces
+  for (const PartResult& pr : res.parts)
+    if (pr.faceStart >= 0 && size_t(pr.faceStart + pr.faceCount) <= last.faceOwner.size())
+      states[pr.id].faceOwner.assign(last.faceOwner.begin() + pr.faceStart, last.faceOwner.begin() + pr.faceStart + pr.faceCount);
+  std::vector<Shape> bodies;
+  DragResult out;
+  applyMates(doc, res, states, bodies, &req, &out);
+  return out;
+}
+
+void Engine::applyMates(const Document& doc, RebuildResult& res, std::map<std::string, State>& states, std::vector<Shape>& bodies,
+                        const DragRequest* drag, DragResult* dragOut) {
   res.mates.clear();
   size_t bodyIndex = 0;
   std::map<std::string, size_t> bodyOf;
@@ -228,13 +245,17 @@ void Engine::applyMates(const Document& doc, RebuildResult& res, std::map<std::s
   std::map<std::string, const Part*> partOf;
   for (const Part& p : doc.parts) partOf[p.id] = &p;
 
-  // Datums where each part was placed.
+  // Datums where each part was placed (a drag: where the last solve, or the drag so far, put them).
   for (const Part& p : doc.parts) {
+    if (drag) break;
     try {
       result[p.id]->frame = placeFrame(placementChain(doc, res, p));
     } catch (const std::exception&) {
     }
   }
+  if (drag)
+    for (const auto& [id, f] : drag->start)
+      if (result.count(id)) result[id]->frame = f;
   auto hasMates = [](const Part& p) { return p.placement.contains("mates") && p.placement["mates"].is_array() && !p.placement["mates"].empty(); };
   bool any = false;
   for (const Part& p : doc.parts) any = any || hasMates(p);
@@ -251,7 +272,7 @@ void Engine::applyMates(const Document& doc, RebuildResult& res, std::map<std::s
       movers.push_back({p.id, {}});
     }
   }
-  if (!any) return;
+  if (!any && !drag) return;
   // Each part's chain of movers: its own, then its parents' (a sub-assembly moves as one).
   auto chainOf = [&](const std::string& id) {
     std::vector<int> chain;
@@ -262,6 +283,81 @@ void Engine::applyMates(const Document& doc, RebuildResult& res, std::map<std::s
     }
     return chain;
   };
+  // A drag moves the dragged part's movers and every mover mated to them, the rest stay put.
+  auto matedParts = [&](const Part& p, const json& m, std::string& a, std::string& b) {
+    if (!m.is_object() || !m.contains("to") || !m["to"].is_object() || m.value("suppressed", false)) return false;
+    a = m.value("of", p.id);
+    b = m["to"].value("part", "");
+    return true;
+  };
+  if (drag) {
+    if (!partOf.count(drag->part)) { dragOut->why = "no part " + drag->part; return; }
+    std::vector<int> c = chainOf(drag->part);
+    if (c.empty()) {  // no mover: the top of its sub-assembly moves freely, unless it is held
+      const Part* top = partOf[drag->part];
+      while (!top->in.empty() && partOf.count(top->in)) top = partOf[top->in];
+      auto inside = [&](const std::string& id) {
+        for (const Part* q = partOf.count(id) ? partOf[id] : nullptr; q; q = !q->in.empty() && partOf.count(q->in) ? partOf[q->in] : nullptr)
+          if (q == top) return true;
+        return false;
+      };
+      bool held = top->placement.contains("fixed") && top->placement["fixed"].is_boolean() && top->placement["fixed"].get<bool>();
+      for (const Part& p : doc.parts) {
+        if (held || !hasMates(p) || inside(p.id)) continue;
+        for (const json& m : p.placement["mates"]) {
+          std::string a, b;
+          if (matedParts(p, m, a, b) && inside(b)) held = true;
+        }
+      }
+      const std::string name = top->name.empty() ? top->id : top->name;
+      if (held) { dragOut->why = name + " is fixed: other parts are mated to it"; return; }
+      moverOf[top->id] = int(movers.size());
+      movers.push_back({top->id, {}});
+      c = chainOf(drag->part);
+    }
+    dragOut->mover = movers[size_t(c.front())].id;
+    // A part its mates fully define (the last solve found no motion left) cannot move, and
+    // neither can what is only mated through it: those stay out of the solve.
+    auto stuck = [&](int i) { return result[movers[size_t(i)].id]->dof == 0; };
+    bool any = false;
+    for (int i : c) any = any || !stuck(i);
+    if (!any) {
+      const Part* me = partOf[drag->part];
+      dragOut->why = (me->name.empty() ? me->id : me->name) + " is fully defined by its mates";
+      dragOut->mover.clear();
+      return;
+    }
+    std::set<int> keep;
+    for (int i : c)
+      if (!stuck(i)) keep.insert(i);
+    for (bool grew = true; grew;) {
+      grew = false;
+      for (const Part& p : doc.parts) {
+        if (!hasMates(p)) continue;
+        for (const json& m : p.placement["mates"]) {
+          std::string a, b;
+          if (!matedParts(p, m, a, b)) continue;
+          std::vector<int> both = partOf.count(a) ? chainOf(a) : std::vector<int>{};
+          if (b != "world" && partOf.count(b))
+            for (int i : chainOf(b)) both.push_back(i);
+          bool touches = false;
+          for (int i : both) touches = touches || keep.count(i);
+          if (touches)
+            for (int i : both)
+              if (!stuck(i)) grew = keep.insert(i).second || grew;
+        }
+      }
+    }
+    std::vector<Mover> kept;
+    std::map<std::string, int> keptOf;
+    for (size_t i = 0; i < movers.size(); ++i)
+      if (keep.count(int(i))) {
+        keptOf[movers[i].id] = int(kept.size());
+        kept.push_back(movers[i]);
+      }
+    movers = std::move(kept);
+    moverOf = std::move(keptOf);
+  }
   // Pivots: the middle of everything a mover carries.
   double size = 10;
   for (Mover& m : movers) {
@@ -280,6 +376,9 @@ void Engine::applyMates(const Document& doc, RebuildResult& res, std::map<std::s
   // turn of one radian counts like a move of Lp mm: heavy, so what the mates leave free keeps the
   // orientation it was placed in.
   const double L = std::max(10.0, size / 2), Lp = 100 * L;
+  if (drag)  // the dragged mover turns about the point under the mouse
+    for (Mover& m : movers)
+      if (m.id == dragOut->mover) m.pivot = drag->grab;
 
   // ---- the mates, with their two sides as placed ----
   auto entity = [&](const std::string& partId, const json& spec, const Params& params) -> Ent {
@@ -328,6 +427,10 @@ void Engine::applyMates(const Document& doc, RebuildResult& res, std::map<std::s
       ++index;
       const std::string type = m.value("type", "coincident");
       const std::string label = p.id + " mate " + std::to_string(index) + " (" + type + ")";
+      if (m.is_object() && m.value("suppressed", false)) {  // kept in the file, not solved
+        if (!drag) res.mates.push_back({p.id, index, type, true, "suppressed"});
+        continue;
+      }
       try {
         if (!m.contains("face") || !m.contains("to") || !m["to"].is_object())
           throw FeatureError("a mate needs \"face\" and \"to\": {\"part\", \"face\"}");
@@ -335,6 +438,7 @@ void Engine::applyMates(const Document& doc, RebuildResult& res, std::map<std::s
         if (other != "world" && !result.count(other)) throw FeatureError("no part \"" + other + "\" to mate to");
         if (!result.count(mine)) throw FeatureError("no part \"" + mine + "\"");
         if (other == mine) throw FeatureError("a part cannot mate to itself");
+        if (drag && chainOf(mine).empty() && (other == "world" || chainOf(other).empty())) continue;  // neither side moves
         auto make = [&](const std::string& t, const json& fa, const json& fb) {
           Mate x;
           x.label = label;
@@ -539,6 +643,9 @@ void Engine::applyMates(const Document& doc, RebuildResult& res, std::map<std::s
       }
     }
   };
+  // A drag: the grabbed point is pulled (lightly, so the mates win) onto the mouse's ray.
+  bool pull = drag != nullptr;
+  const double pullWeight = 0.05;
   auto residuals = [&](const std::vector<double>& x, std::vector<double>& r, std::vector<size_t>* starts = nullptr) {
     r.clear();
     const std::vector<Pose> ps = poses(x);
@@ -547,6 +654,13 @@ void Engine::applyMates(const Document& doc, RebuildResult& res, std::map<std::s
       mateResidual(m, ps, r);
     }
     if (starts) starts->push_back(r.size());
+    if (pull) {
+      const Vec3 v = movePoint(drag->grab, chainFor(drag->part), ps) - drag->rayPoint;
+      const Vec3 e = v - drag->rayDir * dot(v, drag->rayDir);
+      r.push_back(e.x * pullWeight);
+      r.push_back(e.y * pullWeight);
+      r.push_back(e.z * pullWeight);
+    }
   };
   auto norm2 = [](const std::vector<double>& v) {
     double s = 0;
@@ -571,7 +685,7 @@ void Engine::applyMates(const Document& doc, RebuildResult& res, std::map<std::s
     std::vector<double> r;
     residuals(x, r);
     double cost = norm2(r), lambda = 1e-3;
-    for (int iter = 0; iter < 200 && cost > 1e-20 && n > 0; ++iter) {
+    for (int iter = 0; iter < (drag ? 60 : 200) && cost > 1e-20 && n > 0; ++iter) {
       const std::vector<double> J = jacobian(x, r);
       const size_t m = r.size();
       std::vector<double> A(n * n, 0), g(n, 0);
@@ -615,6 +729,23 @@ void Engine::applyMates(const Document& doc, RebuildResult& res, std::map<std::s
   };
   std::vector<double> x(n, 0), r;
   double cost = solve(x);
+  if (drag) {
+    pull = false;
+    solve(x);  // then the mates exactly, by the smallest motion from there
+    const std::vector<Pose> ps = poses(x);
+    for (const PartResult& pr : res.parts) {
+      const std::vector<int>& c = chainFor(pr.id);
+      if (c.empty()) continue;
+      Frame f = pr.frame;
+      f.origin = movePoint(f.origin, c, ps);
+      f.xdir = moveDir(f.xdir, c, ps);
+      f.ydir = moveDir(f.ydir, c, ps);
+      f.normal = moveDir(f.normal, c, ps);
+      const Vec3 d = f.origin - pr.frame.origin, dx = f.xdir - pr.frame.xdir, dn = f.normal - pr.frame.normal;
+      if (dot(d, d) + dot(dx, dx) * L * L + dot(dn, dn) * L * L > 1e-12) dragOut->frames[pr.id] = f;  // only what moved
+    }
+    return;
+  }
   // Stuck (a mate that starts exactly where it cannot tell which way to go, like an angle mate
   // between faces that face each other): start again from small nudges, keep the best.
   unsigned seed = 12345;
