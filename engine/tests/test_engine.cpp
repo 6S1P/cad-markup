@@ -273,6 +273,33 @@ TEST_CASE("a failed boolean leaves the kernel usable for the features after it")
   CHECK(kernel().volume(r.body) == doctest::Approx(kernel().volume(without.body)));
 }
 
+TEST_CASE("shell: a shell that changes nothing is an error, not a silent no-op") {
+  // An eye lug (arc into a tangent line). OCCT 7.9 "shells" it with the top face removed by
+  // returning the solid unchanged.
+  Engine e(kernel());
+  auto r = build(e, doc(R"([
+    {"id": "s_lug", "type": "sketch", "plane": {"origin": [0, -8, 0], "normal": [0, -1, 0], "xdir": [1, 0, 0]},
+     "entities": [{"type": "path", "start": [-15, 6], "segments": [{"arc": {"through": [-21, 0], "to": [-19.577, -3.879]}},
+                  {"line": [0, -26.979]}, {"line": [0, 6]}, {"line": [-15, 6]}]}]},
+    {"id": "lug", "type": "extrude", "sketch": "s_lug", "depth": 19, "reverse": true},
+    {"id": "sh", "type": "shell", "faces": {"normal": "+z", "at": "+z"}, "thickness": 1}])"),
+                 false);
+  INFO(report(r));
+  const auto& sh = status(r, "sh");
+  if (sh.status == "ok") {
+    // A future OCCT may really shell it: then the volume must have changed.
+    Engine e2(kernel());
+    auto solid = build(e2, doc(R"([
+      {"id": "s_lug", "type": "sketch", "plane": {"origin": [0, -8, 0], "normal": [0, -1, 0], "xdir": [1, 0, 0]},
+       "entities": [{"type": "path", "start": [-15, 6], "segments": [{"arc": {"through": [-21, 0], "to": [-19.577, -3.879]}},
+                    {"line": [0, -26.979]}, {"line": [0, 6]}, {"line": [-15, 6]}]}]},
+      {"id": "lug", "type": "extrude", "sketch": "s_lug", "depth": 19, "reverse": true}])"));
+    CHECK(kernel().volume(r.body) < kernel().volume(solid.body) - 1);
+  } else {
+    CHECK(sh.message.find("changed nothing") != std::string::npos);
+  }
+}
+
 TEST_CASE("shell: open top box") {
   Engine e(kernel());
   auto r = build(e, doc(R"([

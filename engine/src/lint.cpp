@@ -36,7 +36,11 @@ void collectNumbers(const json& v, const std::string& key, std::set<double>& out
     const double d = v.get<double>();
     if (std::abs(d) >= 2 && !skip.count(key) && d != 90 && d != 180 && d != 270 && d != 360) out.insert(std::abs(d));
   } else if (v.is_object()) {
-    for (auto it = v.begin(); it != v.end(); ++it) collectNumbers(it.value(), it.key(), out);
+    for (auto it = v.begin(); it != v.end(); ++it) {
+      // Selector pick points and raw indices say where something is, not how big: not dimensions.
+      if (it.key() == "near" || it.key() == "ids" || it.key() == "tol") continue;
+      collectNumbers(it.value(), it.key(), out);
+    }
   } else if (v.is_array()) {
     for (const auto& e : v) collectNumbers(e, key, out);
   }

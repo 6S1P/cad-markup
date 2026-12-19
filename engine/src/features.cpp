@@ -1273,6 +1273,13 @@ std::string shell(Kernel& k, const Feature& f, const Params& p, State& st) {
                        "smallest inside fillet), or remove different faces");
   }
   requireValid(k, r.shape, "the shell");
+  // OCCT sometimes "succeeds" without hollowing anything (seen with faces that meet tangentially):
+  // that is a failure, not a feature that silently does nothing.
+  const double before = k.volume(st.body), after = k.volume(r.shape);
+  if (std::abs(before - after) <= 1e-6 * std::max(1.0, before)) {
+    throw FeatureError("shell thickness=" + fmt(t) + " changed nothing (OpenCascade returned the solid unchanged)",
+                       "remove different faces, or model the walls directly (a cut that leaves walls of this thickness)");
+  }
   adopt(st, r, f.id);
   return selectorWarnings(warnings);
 }

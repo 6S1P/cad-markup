@@ -25,6 +25,18 @@ TEST_CASE("lint: a clean model has no issues") {
   CHECK(issues.empty());
 }
 
+TEST_CASE("lint: selector pick points are not repeated dimensions") {
+  // 4.5 appears in three fillets, but only as "near" pick points: where an edge is, not a size.
+  auto issues = lintDocument(parseDocument(R"({"version": 1, "parameters": {"w": 40, "h": 10},
+    "features": [
+      {"id": "s1", "name": "Base sketch", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": "w", "height": "w"}]},
+      {"id": "b1", "name": "Base", "type": "extrude", "sketch": "s1", "depth": "h"},
+      {"id": "f1", "name": "Round 1", "type": "fillet", "edges": {"near": [[20, 4.5, 10]]}, "r": 1},
+      {"id": "f2", "name": "Round 2", "type": "fillet", "edges": {"near": [[-20, 4.5, 10]]}, "r": 1},
+      {"id": "f3", "name": "Round 3", "type": "fillet", "edges": {"feature": "b1", "exclude": {"near": [[4.5, 20, 10]]}}, "r": 1}]})"));
+  CHECK(count(issues, "repeated-value") == 0);
+}
+
 TEST_CASE("lint: unnamed features, fillets mid-tree, sketches on fillets") {
   auto issues = lintDocument(parseDocument(R"({"version": 1, "features": [
       {"id": "s1", "type": "sketch", "plane": "XY", "entities": [{"type": "rectangle", "width": 40, "height": 30}]},
