@@ -142,6 +142,14 @@ as a skill and in the MCP server later).
   the 3D view does not change (use *Isolate* for that, which also works on a sub-assembly or a
   copies group). Right-click parts → *New sub-assembly from these parts…* groups them in place.
   Selecting a part in the view opens its row. Claude is told what is open in the tree.
+  Clicking a sub-assembly, copies group or folder lights up everything in it on the model.
+  *Isolate* also trims the tree to the isolated parts, with *Exit isolation* on top.
+- **Assembly tab:** *Insert Component* (a .cad.json or STEP file as a new part), *New
+  Sub-assembly*, *Mate*, *Move with Triad*, *Motion Study*, *Display States*, *Exploded View*,
+  *Isolate* and *Interference Detection*. **Drag a part** with the left button to move it as
+  its mates allow (a part on a hinge swivels about it; a part without mates that nothing is
+  mated to moves freely; a fixed or fully defined part stays). Parts mated to it follow. A drag
+  is shown only, not saved: the next rebuild puts everything back where the file says.
 - **Feature links:** "#3" or "feature #3" in Claude's replies is a link: click it to select
   that feature in the tree and on the model ("pin #1", "mark #2" stay plain: those are marks).
 - **Signing in:** if Claude Code isn't signed in (or the sign-in expired), the chat shows a

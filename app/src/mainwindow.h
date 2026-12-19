@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include <QElapsedTimer>
 #include <QFileSystemWatcher>
 #include <QSet>
@@ -39,6 +41,7 @@ class Updater;
 class MainWindow : public QMainWindow {
   Q_OBJECT
 public:
+  void fitToScreen();  // the saved size if it fits this screen, else most of the screen
   MainWindow();
   bool openFile(const QString& path);
   bool saveTo(const QString& path);
@@ -363,4 +366,20 @@ private:
   cad::json editPerfReport_;
   bool demoOpsDone_ = false;  // CAD_MARKUP_DEMO_OPS applied
   cad::json editTestReport_;
+  bool hasSavedGeometry_ = false;
+  // Dragging a part with the mouse (shown, not saved).
+  void partDragged(const QString& part, const P3& grab, const P3& rayPoint, const P3& rayDir, bool finished);
+  void runPartDrag();
+  std::shared_ptr<cad::Document> dragDoc_;
+  quint64 dragDocVersion_ = ~0ull;
+  bool dragBusy_ = false, dragEnding_ = false, dragActive_ = false;
+  gp_Pnt dragGrab0_;      // the point grabbed, where the part was when the drag began
+  cad::Frame dragPress_;  // and that part's datum then
+  std::optional<cad::DragRequest> dragPending_;
+  QHash<QString, cad::Frame> dragFrames_;  // where a drag left each part it moved
+  QString dragNote_;
+  void highlightParts(const QStringList& parts);  // with everything in them
+  void insertComponent(const QString& path = {});  // Assembly > Insert Component
+  void showIsolation(const QStringList& parts);  // the tree and its Exit isolation button
+  QPushButton* exitIsolate_ = nullptr;
 };
