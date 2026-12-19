@@ -24,6 +24,9 @@
 #include <QToolButton>
 #include <QStyledItemDelegate>
 #include <QMap>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 
 #include "sheet.h"
 #include "theme.h"
@@ -94,7 +97,9 @@ enum Role {
   FolderRole,     // folder rows: the folder path; PartRole: the part it belongs to
   PartRole,
   CollapsedRole,  // part and folder rows: collapsed
-  HoverPartRole   // part rows: the mouse is over this part in the 3D view
+  HoverPartRole,  // part rows: the mouse is over this part in the 3D view
+  MembersRole,    // copies group rows: the part ids in the group
+  SourceRole      // rows of an imported part's own tree: the .cad.json they come from
 };
 constexpr int kIndent = 16;
 
@@ -146,7 +151,7 @@ public:
     }
     // Inside a part / folder: indented. Part and folder rows get a chevron (click to collapse).
     r.setLeft(r.left() + kIndent * idx.data(DepthRole).toInt());
-    if (kind == "part" || kind == "folder" || kind == "datumHeader") {
+    if (kind == "part" || kind == "folder" || kind == "datumHeader" || kind == "group" || !idx.data(HeaderKeyRole).toString().isEmpty()) {
       const bool collapsed = idx.data(CollapsedRole).toBool();
       QPointF c(r.left() + 11, r.center().y());
       QPainterPath chev;
@@ -157,19 +162,24 @@ public:
       p->drawPath(chev);
       r.setLeft(r.left() + 16);
     }
-    if (kind == "folder" || kind == "datumHeader") {  // group icon, name, and optional feature count
+    if (kind == "folder" || kind == "datumHeader" || kind == "group") {  // group icon, name, and optional feature count
       QRectF ic(r.left() + 6, r.center().y() - 7, 18, 14);
-      QPainterPath folder;
-      folder.moveTo(ic.left(), ic.top() + 2);
-      folder.lineTo(ic.left() + 6, ic.top() + 2);
-      folder.lineTo(ic.left() + 8, ic.top() + 4);
-      folder.lineTo(ic.right(), ic.top() + 4);
-      folder.lineTo(ic.right(), ic.bottom());
-      folder.lineTo(ic.left(), ic.bottom());
-      folder.closeSubpath();
       p->setPen(QPen(t.muted, 1.2));
       p->setBrush(t.panel2);
-      p->drawPath(folder);
+      if (kind == "group") {  // copies of one part: two stacked cards
+        p->drawRoundedRect(QRectF(ic.left() + 4, ic.top(), 13, 10), 2, 2);
+        p->drawRoundedRect(QRectF(ic.left(), ic.top() + 4, 13, 10), 2, 2);
+      } else {
+        QPainterPath folder;
+        folder.moveTo(ic.left(), ic.top() + 2);
+        folder.lineTo(ic.left() + 6, ic.top() + 2);
+        folder.lineTo(ic.left() + 8, ic.top() + 4);
+        folder.lineTo(ic.right(), ic.top() + 4);
+        folder.lineTo(ic.right(), ic.bottom());
+        folder.lineTo(ic.left(), ic.bottom());
+        folder.closeSubpath();
+        p->drawPath(folder);
+      }
       QFont tf = opt.font;
       tf.setPointSizeF(tf.pointSizeF() - 1);
       QString count = idx.data(TypeRole).toString();
@@ -267,9 +277,28 @@ FeatureTree::FeatureTree(QWidget* parent) : QTreeWidget(parent) {
     const QString kind = it->data(0, KindRole).toString();
     if (kind == "sheet") emit openSheet(it->data(0, IdRole).toString());
     if (kind == "datumHeader") toggleCollapsed(it->data(0, HeaderKeyRole).toString());
+    const bool onChevron = viewport()->mapFromGlobal(QCursor::pos()).x() < 6 + kIndent * it->data(0, DepthRole).toInt() + 24;
+    if (kind == "group") {  // chevron: open / close; the rest: every copy selected
+      if (onChevron) toggleCollapsed(it->data(0, HeaderKeyRole).toString());
+      else {
+        selectedParts_ = it->data(0, MembersRole).toStringList();
+        emit partsSelected(selectedParts_);
+        refreshing_ = true;
+        for (int i = 0; i < topLevelItemCount(); ++i) {
+          auto* row = topLevelItem(i);
+          if (row->data(0, KindRole).toString() == "part") row->setSelected(selectedParts_.contains(row->data(0, IdRole).toString()));
+        }
+        refreshing_ = false;
+      }
+      return;
+    }
+    if ((kind == "feature" || kind == "srcfeature") && !it->data(0, HeaderKeyRole).toString().isEmpty() && onChevron) {
+      toggleCollapsed(it->data(0, HeaderKeyRole).toString());  // an imported part's own tree
+      return;
+    }
     if (kind == "folder") {
       int x = viewport()->mapFromGlobal(QCursor::pos()).x();
-      if (x < 6 + kIndent * it->data(0, DepthRole).toInt() + 24) {
+      if (x < 6 + kIndent * it->data(0, DepthRole).toInt() + 24 || !it->data(0, SourceRole).toString().isEmpty()) {
         toggleCollapsed(it->data(0, HeaderKeyRole).toString());
       } else {
         const QString part = it->data(0, PartRole).toString(), path = it->data(0, FolderRole).toString();
@@ -326,6 +355,102 @@ FeatureTree::FeatureTree(QWidget* parent) : QTreeWidget(parent) {
   });
 }
 
+// A reference import of another .cad.json: its part's own feature tree, in place under the
+// import row (read only here: it is edited in its own file). Nested references open too.
+void FeatureTree::addSourceTree(QTreeWidgetItem* importRow, const json& f, const QString& dir, QStringList ancestors, int depth,
+                                const QString& key, int nesting) {
+  const QString file = QString::fromStdString(f.value("file", std::string()));
+  if (!file.endsWith(".cad.json", Qt::CaseInsensitive) || nesting > 6) return;
+  const QString path = QDir::isAbsolutePath(file) || dir.isEmpty() ? file : QDir(dir).filePath(file);
+  QFile in(path);
+  if (!in.open(QIODevice::ReadOnly)) return;
+  json src;
+  try { src = json::parse(in.readAll().toStdString()); } catch (...) { return; }
+  if (!src.contains("features") || !src["features"].is_array()) return;
+  // A source with parts: only the features of the part taken ("source_part"; else its first).
+  std::string part = f.value("source_part", std::string());
+  const bool srcParts = src.contains("parts") && src["parts"].is_array() && !src["parts"].empty();
+  if (srcParts && part.empty()) part = src["parts"][0].value("id", "");
+  importRow->setData(0, HeaderKeyRole, key);
+  importRow->setData(0, SourceRole, path);
+  if (!seenKeys_.contains(key)) { seenKeys_.insert(key); collapsed_.insert(key); }
+  importRow->setData(0, CollapsedRole, collapsed_.contains(key));
+  importRow->setToolTip(0, importRow->toolTip(0) + "\nOpens to show " + QFileInfo(path).fileName() + "'s own feature tree (edit it in its file)");
+  ancestors << key;
+  const int base = depth + 1;
+  QStringList curFolder, folderKeys;
+  QStringList anc = ancestors;
+  int number = 0;
+  for (const auto& sf : src["features"]) {
+    ++number;
+    if (srcParts) {
+      std::string fp = sf.value("part", std::string());
+      if (fp.empty()) fp = src["parts"][0].value("id", "");
+      if (fp != part) continue;
+    }
+    QStringList segs = QString::fromStdString(sf.value("folder", std::string())).split('/', Qt::SkipEmptyParts);
+    for (QString& seg : segs) seg = seg.trimmed();
+    int same = 0;
+    while (same < segs.size() && same < curFolder.size() && segs[same] == curFolder[same]) ++same;
+    folderKeys = folderKeys.mid(0, same);
+    anc = ancestors + folderKeys;
+    for (int k = same; k < segs.size(); ++k) {
+      const QString fkey = key + "/folder:" + segs.mid(0, k + 1).join('/');
+      folderKeys << fkey;
+      auto* fr = new QTreeWidgetItem(this);
+      fr->setText(0, segs[k]);
+      fr->setData(0, KindRole, "folder");
+      fr->setData(0, DepthRole, base + k);
+      fr->setData(0, HeaderKeyRole, fkey);
+      fr->setData(0, AncestorsRole, anc);
+      fr->setData(0, SourceRole, path);
+      fr->setData(0, CollapsedRole, collapsed_.contains(fkey));
+      fr->setToolTip(0, "Folder in " + QFileInfo(path).fileName());
+      fr->setFlags(Qt::ItemIsEnabled);
+      anc << fkey;
+    }
+    curFolder = segs;
+    auto* row = new QTreeWidgetItem(this);
+    const QString sid = QString::fromStdString(sf.value("id", ""));
+    const QString stype = QString::fromStdString(sf.value("type", ""));
+    row->setText(0, QString::fromStdString(sf.value("name", sf.value("id", ""))));
+    row->setData(0, KindRole, "srcfeature");
+    row->setData(0, NumRole, number);
+    row->setData(0, TypeRole, typeLabel(stype));
+    row->setData(0, DepthRole, base + int(segs.size()));
+    row->setData(0, AncestorsRole, anc);
+    row->setData(0, SourceRole, path);
+    row->setData(0, StatusRole, sf.value("suppressed", false) ? "skipped" : "ok");
+    row->setToolTip(0, QString("#%1 · %2 · %3 in %4 (read only here: open the part to edit it)").arg(number).arg(stype, sid, QFileInfo(path).fileName()));
+    row->setFlags(Qt::ItemIsEnabled);
+    if (stype == "import") addSourceTree(row, sf, QFileInfo(path).absolutePath(), anc, base + int(segs.size()), key + "/" + sid, nesting + 1);
+  }
+}
+
+bool FeatureTree::toggleRow(const QString& name) {
+  for (bool exact : {true, false})  // the row named exactly that, else the first that starts with it
+    for (int i = 0; i < topLevelItemCount(); ++i) {
+      const QTreeWidgetItem* it = topLevelItem(i);
+      if (it->isHidden() || it->data(0, HeaderKeyRole).toString().isEmpty()) continue;
+      if (exact ? it->text(0) != name : !it->text(0).startsWith(name)) continue;
+      toggleCollapsed(it->data(0, HeaderKeyRole).toString());
+      return true;
+    }
+  return false;
+}
+
+json FeatureTree::visibleRows() const {
+  json rows = json::array();
+  for (int i = 0; i < topLevelItemCount(); ++i) {
+    const QTreeWidgetItem* it = topLevelItem(i);
+    if (it->isHidden()) continue;
+    rows.push_back({{"kind", it->data(0, KindRole).toString().toStdString()}, {"name", it->text(0).toStdString()},
+                    {"depth", it->data(0, DepthRole).toInt()}, {"type", it->data(0, TypeRole).toString().toStdString()},
+                    {"opens", !it->data(0, HeaderKeyRole).toString().isEmpty()}, {"open", !it->data(0, CollapsedRole).toBool()}});
+  }
+  return rows;
+}
+
 void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& aiChanged) {
   refreshing_ = true;
   lastBuild_ = build;
@@ -344,25 +469,69 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
   std::map<int, int> partLevel;              // part index -> nesting depth (0 = top level)
   std::map<int, QStringList> partAncestors;  // part index -> header keys of the parts it sits in
   std::vector<int> partOrder;                // parents first, each followed by what sits in it
+  // Copies: parts of one assembly level that are the same part (instance_of) fold under one
+  // group row, "Bushing Hinge ×16", placed where the first of them is.
+  struct CopiesGroup { QString key, label; QStringList members; int level = 0; QStringList ancestors; };
+  std::map<int, CopiesGroup> groupBefore;   // part index -> the group row shown just before it
+  std::map<int, int> childCount;            // part index -> parts sitting in it
   if (hasParts) {
     const json& parts = doc["parts"];
     std::map<std::string, int> index;
     for (size_t p = 0; p < parts.size(); ++p) index[parts[p].value("id", "")] = int(p);
-    std::function<void(int, int, QStringList)> visit = [&](int p, int level, QStringList keys) {
-      if (partLevel.count(p) || level > 16) return;  // a broken "in" cycle shows flat
+    auto rootOf = [&](int p) {
+      const std::string of = parts[size_t(p)].value("instance_of", "");
+      return of.empty() || !index.count(of) ? parts[size_t(p)].value("id", "") : of;
+    };
+    std::function<void(int, int, QStringList)> visit;
+    // One assembly level: copies of a part together (the original first), as groups.
+    auto visitLevel = [&](const std::vector<int>& kids, int level, const QStringList& keys, const QString& parentId) {
+      std::vector<std::string> roots;
+      std::map<std::string, std::vector<int>> byRoot;
+      for (int q : kids) {
+        const std::string r = rootOf(q);
+        if (!byRoot.count(r)) roots.push_back(r);
+        byRoot[r].push_back(q);
+      }
+      for (const std::string& r : roots) {
+        std::vector<int>& m = byRoot[r];
+        if (m.size() < 2) { visit(m[0], level, keys); continue; }
+        std::stable_partition(m.begin(), m.end(), [&](int q) { return parts[size_t(q)].value("id", "") == r; });
+        CopiesGroup g;
+        g.key = "group:" + parentId + "/" + QString::fromStdString(r);
+        QString name = QString::fromStdString(parts[size_t(index.count(r) ? index[r] : m[0])].value("name", r));
+        name.remove(QRegularExpression("\\s*-\\s*\\d+$"));  // "Bushing Hinge-2" names the copies "Bushing Hinge"
+        g.label = name;
+        g.level = level;
+        g.ancestors = keys;
+        for (int q : m) g.members << QString::fromStdString(parts[size_t(q)].value("id", ""));
+        groupBefore[m[0]] = g;
+        for (int q : m) visit(q, level + 1, keys + QStringList{g.key});
+      }
+    };
+    visit = [&](int p, int level, QStringList keys) {
+      if (partLevel.count(p) || level > 32) return;  // a broken "in" cycle shows flat
       partLevel[p] = level;
       partAncestors[p] = keys;
       partOrder.push_back(p);
-      keys << "part:" + QString::fromStdString(parts[size_t(p)].value("id", ""));
+      const QString pid = QString::fromStdString(parts[size_t(p)].value("id", ""));
+      keys << "part:" + pid;
+      std::vector<int> kids;
       for (size_t q = 0; q < parts.size(); ++q)
-        if (parts[q].value("in", "") == parts[size_t(p)].value("id", "") && !parts[q].value("in", "").empty()) visit(int(q), level + 1, keys);
+        if (parts[q].value("in", "") == parts[size_t(p)].value("id", "") && !parts[q].value("in", "").empty()) kids.push_back(int(q));
+      childCount[p] = int(kids.size());
+      visitLevel(kids, level + 1, keys, pid);
     };
+    std::vector<int> top;
     for (size_t p = 0; p < parts.size(); ++p) {
       const std::string in = parts[p].value("in", "");
-      if (in.empty() || !index.count(in)) visit(int(p), 0, {});
+      if (in.empty() || !index.count(in)) top.push_back(int(p));
     }
+    visitLevel(top, 0, {}, "");
     for (size_t p = 0; p < parts.size(); ++p)
       if (!partLevel.count(int(p))) visit(int(p), 0, {});
+    // Copies groups start closed the first time they are shown.
+    for (const auto& [p, g] : groupBefore)
+      if (!seenKeys_.contains(g.key)) { seenKeys_.insert(g.key); collapsed_.insert(g.key); }
   }
   if (!hasParts) {
     for (size_t i = 0; i < features.size(); ++i) rows.push_back({-1, int(i)});
@@ -428,6 +597,20 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
     if (fIndex < 0) {
       const json& p = doc["parts"][pIndex];
       QString pid = QString::fromStdString(p.value("id", ""));
+      if (groupBefore.count(pIndex)) {
+        const CopiesGroup& g = groupBefore[pIndex];
+        auto* gr = new QTreeWidgetItem(this);
+        gr->setText(0, QString("%1 ×%2").arg(g.label).arg(g.members.size()));
+        gr->setData(0, KindRole, "group");
+        gr->setData(0, DepthRole, g.level);
+        gr->setData(0, HeaderKeyRole, g.key);
+        gr->setData(0, AncestorsRole, g.ancestors);
+        gr->setData(0, CollapsedRole, collapsed_.contains(g.key));
+        gr->setData(0, MembersRole, g.members);
+        gr->setData(0, TypeRole, QString("%1 copies").arg(g.members.size()));
+        gr->setToolTip(0, QString("%1 copies of one part: editing it changes them all.\nClick to select them all · chevron opens or closes").arg(g.members.size()));
+        gr->setFlags(Qt::ItemIsEnabled);
+      }
       curPart = pid;
       curFolder.clear();
       const QString key = "part:" + pid;
@@ -448,6 +631,16 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
       it->setData(0, HeaderKeyRole, key);
       it->setData(0, CollapsedRole, collapsed_.contains(key));
       QString tip = QString("Part P%1 · %2").arg(partNo).arg(pid);
+      int ownFeatures = 0;
+      for (const auto& f : features) {
+        std::string fp = f.value("part", std::string());
+        if (fp.empty()) fp = doc["parts"][0].value("id", "");
+        ownFeatures += QString::fromStdString(fp) == pid;
+      }
+      if (childCount[pIndex] > 0 && ownFeatures == 0 && !hiddenParts_.contains(pid) && !transparentParts_.contains(pid)) {
+        it->setData(0, TypeRole, QString("assembly · %1").arg(childCount[pIndex]));
+        tip += QString("\nSub-assembly of %1 parts").arg(childCount[pIndex]);
+      }
       if (p.contains("in")) {
         QString parent = QString::fromStdString(p.value("in", ""));
         for (const auto& q : doc["parts"])
@@ -543,6 +736,7 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
     it->setToolTip(0, QString("#%1 · ").arg(number) + tip);
     if (past || status == "skipped") it->setForeground(0, palette().color(QPalette::Disabled, QPalette::Text));
     if (keep.contains(id)) it->setSelected(true);
+    if (type == "import") addSourceTree(it, f, baseDir_, ancestors, base + int(segs.size()), "import:" + curPart + "/" + id, 0);
     if (fIndex == rollbackAt) {
       auto* bar = new QTreeWidgetItem(this);
       bar->setData(0, KindRole, "rollback");
@@ -592,7 +786,7 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
 }
 
 void FeatureTree::collapseParts(const json& doc) {
-  collapsed_.clear();
+  collapsed_ = seenKeys_;  // copies groups and imported trees start closed again
   for (const auto& p : doc.value("parts", json::array())) collapsed_.insert("part:" + QString::fromStdString(p.value("id", "")));
   applyCollapse();
 }

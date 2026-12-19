@@ -28,6 +28,14 @@ public:
   explicit FeatureTree(QWidget* parent = nullptr);
   void refresh(const cad::json& doc, BuildPtr build, const QSet<QString>& aiChanged);
   void collapseParts(const cad::json& doc);
+  // The folder of the open file: reference imports (another .cad.json) open their part's own
+  // feature tree in place, read from there.
+  void setBaseDir(const QString& dir) { baseDir_ = dir; }
+  // The rows shown now, top to bottom (kind, name, depth, type): what UI tests check.
+  cad::json visibleRows() const;
+  // Opens / closes the first row (part, group, folder or imported tree) whose name starts with
+  // this text, as its chevron does. False when there is none. For UI tests.
+  bool toggleRow(const QString& name);
   void setPartCollapsed(const QString& id, bool collapsed);
   QStringList collapsedParts() const;
   QStringList datumIds() const;
@@ -86,8 +94,12 @@ private:
   QStringList selectedParts() const;  // part rows selected now
  private:
   void applyCollapse();
+  void addSourceTree(QTreeWidgetItem* importRow, const cad::json& f, const QString& dir, QStringList ancestors, int depth,
+                     const QString& key, int nesting);
   void toggleCollapsed(const QString& key);
   QSet<QString> collapsed_;  // part / folder rows that are closed (kept across refreshes)
+  QSet<QString> seenKeys_;   // copies groups and imported trees seen so far: they start closed
+  QString baseDir_;
   QString filter_;           // the search box: only rows whose name, type or id has it
   bool partHasBoard(const QString& id) const;
   cad::json lastDoc_;        // the document shown (folder menus need every feature's folder)

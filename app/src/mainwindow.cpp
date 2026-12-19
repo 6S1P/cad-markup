@@ -1077,6 +1077,7 @@ json MainWindow::interactionState() const {
   json selected = json::array();
   for (const QString& id : tree_->selectedIds()) selected.push_back(id.toStdString());
   s["selected"] = selected;
+  s["treeRows"] = tree_->visibleRows();
   json kinds = json::object();  // feature id -> type, each sketch's plane, each feature's sketch
   for (const auto& f : model_->doc().value("features", json::array())) {
     kinds[f.value("id", "")] = f.value("type", "");
@@ -3196,6 +3197,7 @@ QString MainWindow::edit(const std::vector<json>& opsIn, const QString& label, c
     return {};
   } catch (const cad::DocError& e) {
     status_->setText(QString("Not changed: ") + e.what());
+    tree_->setBaseDir(QFileInfo(model_->path()).absolutePath());
     tree_->refresh(model_->doc(), model_->last(), aiChanged_);  // undo a refused drag in the tree
     if (group.isEmpty()) QMessageBox::warning(this, "Can't make that change", e.what());
     return QString::fromUtf8(e.what());
@@ -3216,6 +3218,7 @@ void MainWindow::showAiChange(const cad::Change& change, BuildPtr before) {
   }
   flash_ = {added, modified, before, true};
   if (removed) flash_.before = before;
+  tree_->setBaseDir(QFileInfo(model_->path()).absolutePath());
   tree_->refresh(model_->doc(), model_->last(), aiChanged_);
 }
 
@@ -3314,6 +3317,7 @@ void MainWindow::onRebuilt(BuildPtr r) {
     }
     viewer_->setRefGeometry(planes, axes);
   }
+  tree_->setBaseDir(QFileInfo(model_->path()).absolutePath());
   tree_->refresh(model_->doc(), r, aiChanged_);
   params_->refresh(model_->doc(), r);
   {  // the What's Wrong button: shown while the rebuild has errors or warnings
@@ -4420,6 +4424,9 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
           QToolButton* b = commands_->button(id);
           if (b && b->isVisible() && b->isEnabled() && !b->menu()) humanClick(b, b->rect().center());
           else demoProblems_ << "click=" + id + ": no button to click";
+        }
+        else if (item.startsWith("treeopen=")) {  // treeopen=Boom Top: that row's chevron
+          if (!tree_->toggleRow(item.mid(9))) demoProblems_ << item + ": no such row";
         }
         else if (item.startsWith("treeclick=")) {  // treeclick=XZ: a click on that row's name
           const QRect r = tree_->rowRect(item.mid(10));
@@ -5772,9 +5779,19 @@ void MainWindow::partAction(const QString& id, const QString& action) {
     return;
   }
   if (action == "isolate") {  // SolidWorks Isolate: only this part shown (Show all parts / Exit Isolate brings the rest back)
+    // Several parts (a copies group: "a,b,c"), and everything inside a sub-assembly.
+    QSet<QString> keep;
+    for (const QString& one : id.split(',', Qt::SkipEmptyParts)) keep.insert(one);
+    for (bool grew = true; grew;) {
+      grew = false;
+      for (const auto& p : parts) {
+        const QString pid = QString::fromStdString(p.value("id", "")), in = QString::fromStdString(p.value("in", ""));
+        if (!in.isEmpty() && keep.contains(in) && !keep.contains(pid)) { keep.insert(pid); grew = true; }
+      }
+    }
     for (const auto& p : parts) {
       const QString other = QString::fromStdString(p.value("id", ""));
-      viewer_->setPartHidden(other, other != id);
+      viewer_->setPartHidden(other, !keep.contains(other));
     }
     tree_->setPartStates(viewer_->hiddenParts(), viewer_->transparentParts());
     isolated_ = true;
