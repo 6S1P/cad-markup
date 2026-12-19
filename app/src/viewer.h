@@ -5,6 +5,8 @@
 // arrow, measure, erase). Marks are drawn on top of the model with numbered badges.
 #pragma once
 
+#include <functional>
+
 #include <QWidget>
 #include <QImage>
 #include <QColor>
@@ -172,7 +174,8 @@ public:
   // A part moved / turned in the view only (a triad drag, a motion study), on top of its explode
   // offset. clearPartMotion(true) waits for the next model shown (so a part does not jump back
   // before its new placement is built).
-  void setPartMotion(const QString& id, const gp_Trsf& t);
+  void setPartMotions(const QHash<QString, gp_Trsf>& transforms);
+  void setPartMotion(const QString& id, const gp_Trsf& t) { setPartMotions({{id, t}}); }
   void clearPartMotion(bool onNextResult = false);
   // Triad (SolidWorks Move with Triad): three arrows (x red, y green, z blue) on a part. Dragging
   // an arrow tip moves the part along it; Ctrl + drag turns it about that axis. triadMoved says
@@ -185,7 +188,7 @@ public:
   // Test hook: presses on that arrow's tip, drags it frac of its on-screen length outward, releases.
   void simulateTriadDrag(int axis, double frac, bool rotate = false);
   // Test hook: presses on a visible point of the part, drags the mouse (dx, dy) px in steps, releases.
-  bool simulatePartDrag(const QString& part, double dx, double dy, int steps = 8);
+  bool simulatePartDrag(const QString& part, double dx, double dy, int steps = 8, std::function<void()> afterMove = {});
   // The part of an assembly whose face this is (by the build's face ranges, so copies count).
   QString partOfFace(int face) const;
   // The drag as if the tip of arrow `axis` (pressed at `from`) went to `to` (also for tests).

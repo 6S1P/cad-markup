@@ -1748,7 +1748,7 @@ void Viewer::emitPartDrag(const QPointF& at, bool finished) {
   emit partDragged(dragPart_, {dragGrab_.X(), dragGrab_.Y(), dragGrab_.Z()}, {o[0], o[1], o[2]}, {v[0], v[1], v[2]}, finished);
 }
 
-bool Viewer::simulatePartDrag(const QString& part, double dx, double dy, int steps) {
+bool Viewer::simulatePartDrag(const QString& part, double dx, double dy, int steps, std::function<void()> afterMove) {
   if (!result_ || view_.IsNull()) return false;
   // A visible point of the part: scan the screen around the middle of its box.
   QPointF from(-1, -1);
@@ -1769,7 +1769,10 @@ bool Viewer::simulatePartDrag(const QString& part, double dx, double dy, int ste
     else mouseReleaseEvent(&ev);
   };
   send(QEvent::MouseButtonPress, from, Qt::LeftButton);
-  for (int i = 1; i <= steps; ++i) send(QEvent::MouseMove, from + QPointF(dx, dy) * (double(i) / steps), Qt::LeftButton);
+  for (int i = 1; i <= steps; ++i) {
+    send(QEvent::MouseMove, from + QPointF(dx, dy) * (double(i) / steps), Qt::LeftButton);
+    if (afterMove) afterMove();
+  }
   send(QEvent::MouseButtonRelease, from + QPointF(dx, dy), Qt::NoButton);
   return true;
 }
@@ -1851,11 +1854,15 @@ void Viewer::applyExplode() {
   if (!triadPart_.isEmpty()) drawTriad();
 }
 
-void Viewer::setPartMotion(const QString& id, const gp_Trsf& t) {
-  motion_[id] = t;
+void Viewer::setPartMotions(const QHash<QString, gp_Trsf>& transforms) {
+  if (transforms.isEmpty()) return;
+  // Install the whole pose before scheduling a paint. UpdateCurrentViewer here
+  // would synchronously draw the assembly once for every individual part.
+  for (auto it = transforms.cbegin(); it != transforms.cend(); ++it) {
+    motion_[it.key()] = it.value();
+    if (!ctx_.IsNull()) locatePart(it.key());
+  }
   if (ctx_.IsNull()) return;
-  locatePart(id);
-  ctx_->UpdateCurrentViewer();
   view_->Invalidate();
   update();
 }
