@@ -18,6 +18,8 @@
 #include "markup.h"
 
 class Viewer;
+class Dimensions;
+struct ModelDimension;
 class CommandBar;
 class SketchEditor;
 class FeatureTree;
@@ -74,6 +76,7 @@ public:
   // The sub-assembly / part opened in the tree (breadcrumb text, "" = none) and the parts in it.
   QString treeScopePath() const { return crumbNames_.join(" › "); }
   QStringList treeScopeParts() const;
+  QStringList designDrivers() const;
   // "feature #3 "Upright wall" [wall]" or "mesh "bracket.stl" [mesh1]".
   QString ownerLabel(const QString& id) const;
   // Marks the features one AI turn changed (badges + a short color flash).
@@ -261,6 +264,11 @@ private:
   bool drawing3d_ = false;  // Instant3D: the extrude whose end face is selected (its arrow drags its depth)
   QSet<QString> fadedForContext_;
   void setEditDepth(double depth);
+  void setEditRadiusForTest(double value);
+  void showDimensions(const QString& id);
+  void modifyField(const QString& id, const QString& path, const QPoint& anchor);
+  void modify(ModelDimension d, QPoint anchor);
+  Dimensions* dimensions_ = nullptr;
   void closeEditForExternal(const QString& reason);
   void refreshEditSelection(BuildPtr build);
   void toggleEditPick(int index);

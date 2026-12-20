@@ -270,7 +270,7 @@ json Relay::toolList() {
      "type": "array",
      "items": {
       "type": "object",
-      "description": "One edit: {op: set|insert|delete|move|param|rollback, ...}"
+      "description": "One edit: {op: set|insert|delete|move|param|rollback|meta (key design), ...}"
      }
     },
     "summary": {
@@ -308,7 +308,7 @@ json Relay::toolList() {
  },
  {
   "name": "cad_flex",
-  "description": "Flex test: push parameters to their ends, rebuild each case, and report what breaks (features that fail, parts that start to overlap). Run it after building or changing an assembly. ranges: {\"name\": [low, high]}; without it, every plain-number parameter goes to -20 % and +20 %.",
+  "description": "Flex test: push parameters to their ends, rebuild each case, and report what breaks (features that fail, parts that start to overlap). Check meaningful changes using design ranges. ranges: {\"name\": [low, high]}; use part.name for local drivers. Defaults honor design ranges, integer counts and fixed exclusions.",
   "inputSchema": {"type": "object", "properties": {"ranges": {"type": "object", "description": "parameter -> [low, high]"}}}
  },
  {
@@ -535,8 +535,12 @@ QString Relay::summaryFor(const QString& focus, bool full) const {
     out << "Reference meshes (shown for markup; not editable, not part of the solid):";
     for (const auto& m : doc["meshes"]) out << QString("  %1 · \"%2\" · %3").arg(s(m.value("id", "")), s(m.value("name", "")), s(m.value("file", "")));
   }
+  const auto drivers=win_->designDrivers();
+  if (!drivers.isEmpty()) out<<"Editable under Design Parameters: "+drivers.join(", ");
+  if (doc.contains("design")) out<<"Design settings: "+s(doc["design"].dump());
+  if (auto b=win_->model()->last(); b && !b->designChecks.empty()) out<<"Measured design checks: "+s(b->designChecks.dump());
   const QStringList hints = lint();
-  if (!hints.isEmpty()) out << "Model lint (modeling-practice hints; fix them when you touch those features):\n" + hints.join("\n");
+  if (!hints.isEmpty()) out << "Model lint (review new findings, suggestions are optional):\n" + hints.join("\n");
   QString sel = win_->selectionContext();
   if (!sel.isEmpty()) out << "The user has selected: " + sel;
   return out.join("\n");
@@ -546,7 +550,7 @@ QStringList Relay::lint() const {
   QStringList out;
   try {
     for (const auto& i : cad::lintDocument(cad::parseDocument(win_->model()->doc().dump())))
-      out << "- " + s(i.rule) + ": " + s(i.message);
+      out << "- " + s(i.severity) + " " + s(i.feature) + " [" + s(i.rule) + "] " + s(i.message);
   } catch (const std::exception&) {
     // a document that does not parse is reported as a rebuild error instead
   }
@@ -783,8 +787,13 @@ QFuture<json> Relay::callTool(const QString& sid, const QString& name, const jso
             out << "- " + s(f.id) + " warning: " + s(f.warning);
           }
         }
+        for (const auto& part : r->parts) if (!part.error.empty()) { ++errors; out<<s(part.id)+" · "+s(part.error); }
+        for (const auto& check : r->designChecks) {
+          if (!check.value("ok",false)) ++errors;
+          out<<"Design check: "+s(check.dump());
+        }
         QString head = !r->error.isEmpty() ? "Rebuild failed: " + r->error
-                       : errors ? QString("Applied, but %1 feature(s) failed. Fix them before replying:").arg(errors)
+                       : errors ? QString("Applied, but %1 failure(s). Review the affected features and checks:").arg(errors)
                                 : QString("Applied and rebuilt OK. Volume %1 mm³, %2 faces").arg(fmt(r->volume)).arg(r->faceCount) +
                                       // The box shows at once whether a sketch plane or extrude went the intended way.
                                       (r->body ? QString(", bounding box (%1, %2, %3) to (%4, %5, %6) mm.")
@@ -862,9 +871,12 @@ QFuture<json> Relay::callTool(const QString& sid, const QString& name, const jso
         }
       emit step(sid, "Flex test", false);
       const std::string text = model->doc().dump();
-      return model->onKernel<json>([text, ranges](cad::Kernel& k, BuildPtr) -> json {
+      const auto folder=QFileInfo(model->path()).absolutePath().toStdString();
+      return model->onKernel<json>([text, ranges, folder](cad::Kernel& k, BuildPtr) -> json {
         try {
-          return cad::flexJson(cad::flexTest(k, cad::parseDocument(text), ranges));
+          auto doc=cad::parseDocument(text);
+          doc.baseDir=folder;
+          return cad::flexJson(cad::flexTest(k, doc, ranges));
         } catch (const std::exception& e) {
           return {{"error", e.what()}};
         }
@@ -872,11 +884,13 @@ QFuture<json> Relay::callTool(const QString& sid, const QString& name, const jso
         if (r.contains("error")) return done("Flex test failed: " + s(r["error"].get<std::string>()), true);
         QStringList out;
         int bad = 0;
+        if (!r["checks"].empty()) out<<"Nominal checks: "+s(r["checks"].dump());
         for (const auto& c : r["cases"]) {
           if (c["ok"].get<bool>()) continue;
           ++bad;
           QString line = QString("- %1 = %2:").arg(s(c["parameter"].get<std::string>()), fmt(c["value"].get<double>()));
-          if (c.contains("error")) line += " document error: " + s(c["error"].get<std::string>());
+          if (c.contains("checks")) line+=" "+s(c["checks"].dump());
+          if (c.contains("error")) line += " error: " + s(c["error"].get<std::string>());
           for (const auto& f : c.value("failed", json::array()))
             line += " " + s(f["id"].get<std::string>()) + " fails (" + s(f["message"].get<std::string>()) + ");";
           for (const auto& o : c.value("overlaps", json::array()))
@@ -885,9 +899,11 @@ QFuture<json> Relay::callTool(const QString& sid, const QString& name, const jso
         }
         QString head = bad ? QString("Flex test: %1 of %2 cases break:").arg(bad).arg(r["cases"].size())
                            : QString("Flex test: all %1 cases rebuild cleanly, no new overlaps.").arg(r["cases"].size());
+        if (!r.value("ok",false) && !bad) head="Nominal verification failed.";
+        else if (r["cases"].empty()) head="No independent drivers varied.";
         if (!r["nominal_failed"].empty()) out << "Already failing at the nominal values: " + s(r["nominal_failed"].dump());
         if (!r["nominal_overlaps"].empty()) out << "Parts overlapping at the nominal values (reported only when it grows): " + s(r["nominal_overlaps"].dump());
-        return done(head + (out.isEmpty() ? "" : "\n" + out.join("\n")), bad > 0);
+        return done(head + (out.isEmpty() ? "" : "\n" + out.join("\n")), !r.value("ok",false));
       });
     }
     if (name == "cad_view") {

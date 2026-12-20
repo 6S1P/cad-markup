@@ -12,6 +12,9 @@ tree.
 
 - **Markup-first.** The screen is the model with markup tools, a numbered feature tree and a
   chat. Every mark gets a number on the model and a row in the chat with its own note.
+- **Editable dimensions.** Double-click a feature to see dimensions on the finished part.
+  A linked value opens **Modify** with its equation and drivers. Use **Edit Feature** or
+  **Edit Sketch** for rollback. [Editing guide](app/README.md#editing-features)
 - **SolidWorks-style by hand.** A command bar (Features / Sketch / Evaluate / Markup), a
   PropertyManager with live yellow previews, drag handles in the view, a rollback bar,
   configurations, analyses (mass, draft, thickness, interference) and 2D drawings (PDF / DXF).

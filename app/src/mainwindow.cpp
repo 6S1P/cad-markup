@@ -2,6 +2,7 @@
 #include <windows.h>  // PrintWindow, for screenshot runs
 #endif
 #include "mainwindow.h"
+#include "dimensions.h"
 
 #include <QActionGroup>
 #include <QCheckBox>
@@ -210,6 +211,8 @@ void MainWindow::buildUi() {
   viewer_ = new Viewer(this);
   viewer_->setMarkup(markup_);
   sketchEditor_ = new SketchEditor(viewer_);
+  dimensions_=new Dimensions(viewer_);
+  dimensions_->modify=[this](ModelDimension d,QPoint p){ modify(d,p); };
   sketchEditor_->installEventFilter(this);
   sketchEditor_->setToolbarVisible(false);  // the sketch tools are on the command bar's Sketch tab
   tree_ = new FeatureTree(this);
@@ -253,9 +256,9 @@ void MainWindow::buildUi() {
   split_->addWidget(buildStage());
   split_->addWidget(right);
   split_->setStretchFactor(1, 1);
-  left->setMinimumWidth(220);
+  left->setMinimumWidth(260);
   right->setMinimumWidth(330);
-  split_->setSizes({270, 900, 400});
+  split_->setSizes({305, 865, 400});
   QByteArray saved = QSettings().value("split").toByteArray();
   if (!saved.isEmpty()) split_->restoreState(saved);
   v->addWidget(split_, 1);
@@ -301,7 +304,7 @@ void MainWindow::buildUi() {
     const QString t = QInputDialog::getText(this, "3D sketch point", "Point x, y, z in mm (start with @ for a step from the last point):", QLineEdit::Normal, draw3d_.empty() ? "0, 0, 0" : "@10, 0, 0", &ok).trimmed();
     if (!ok || t.isEmpty()) return;
     const bool rel = t.startsWith('@');
-    const QStringList c = t.mid(rel ? 1 : 0).split(QRegularExpression("[,\s]+"), Qt::SkipEmptyParts);
+    const QStringList c = t.mid(rel ? 1 : 0).split(QRegularExpression(R"([,\s]+)"), Qt::SkipEmptyParts);
     if (c.size() != 3) { noteStatus("3D sketch: type three numbers, x, y, z"); return; }
     P3 p{c[0].toDouble(), c[1].toDouble(), c[2].toDouble()};
     if (rel && !draw3d_.empty()) for (int i = 0; i < 3; ++i) p[size_t(i)] += draw3d_.back()[size_t(i)];
@@ -309,6 +312,10 @@ void MainWindow::buildUi() {
   });
   connect(viewer_, &Viewer::depthEditRequested, this, [this]() {
     bool ok = false;
+    if (!sectionAct_->isChecked() || !editId_.isEmpty()) {
+      modifyField(editId_.isEmpty()?instantId_:editId_,editId_.isEmpty()?handleKey_:"depth",QCursor::pos());
+      return;
+    }
     const QString label = viewer_->depthHandleLabel();
     const double depth = QInputDialog::getDouble(this, label, label + " (mm):", viewer_->depthHandleDepth(), 0.01, 1e6, 3, &ok);
     if (ok) setEditDepth(depth);
@@ -352,6 +359,13 @@ void MainWindow::buildUi() {
     }
   });
   connect(params_, &ParamsPanel::editOps, this, edits);
+  connect(editPanel_, &EditFeaturePanel::modifyRequested,this,&MainWindow::modifyField);
+  connect(props_, &PropertyPanel::modifyRequested,this,&MainWindow::modifyField);
+  connect(sketchEditor_, &SketchEditor::modifyRequested,this,&MainWindow::modifyField);
+  connect(tree_, &FeatureTree::dimensionsRequested,this,&MainWindow::showDimensions);
+  auto parameter=[this](QString key){ if (key.isEmpty()) runCommand("equations"); else modifyField({},key,QCursor::pos()); };
+  connect(tree_, &FeatureTree::parameterRequested,this,parameter);
+  connect(params_, &ParamsPanel::parameterRequested,this,parameter);
   connect(tree_, &FeatureTree::removeMesh, this, [this](const QString& id) {
     json meshes = json::array();
     for (const auto& m : model_->doc().value("meshes", json::array())) if (m.value("id", "") != id.toStdString()) meshes.push_back(m);
@@ -421,6 +435,13 @@ void MainWindow::buildUi() {
         return;
       }
     }
+    if (editId_.isEmpty()) {
+      if (!ids.contains(dimensions_->feature)) dimensions_->clear();
+      if (!ids.isEmpty() && !viewer_->picks().isEmpty()) {
+        viewer_->setPicks({});
+        updateDepthHandle();
+      }
+    }
     if (!ids.isEmpty() && stageStack_->currentWidget() == sheetArea_) updateStage(true);
     viewer_->highlightFeatures(ids);
     showProperties(ids.value(0));
@@ -429,12 +450,12 @@ void MainWindow::buildUi() {
   connect(viewer_, &Viewer::escapedIdle, this, &MainWindow::escapeStep);
   connect(viewer_, &Viewer::featureTipRequested, this, [this](const QString& id, const QPoint& at, bool pinned) {
     lastTip_ = featureTip(id);
-    if (lastTip_.isEmpty()) return;
+    if (lastTip_.isEmpty() || !dimensions_->feature.isEmpty()) return;
     // Double-click: the dimensions stay up a while (SolidWorks shows them in the view).
     QToolTip::showText(at, lastTip_, viewer_, {}, pinned ? 6000 : 4000);
   });
   connect(viewer_, &Viewer::picked, this, [this](const QList<Pick>&) {
-    if (editId_.isEmpty()) updateDepthHandle();  // Instant3D arrow on a picked extrude face
+    if (editId_.isEmpty() && dimensions_->feature.isEmpty()) updateDepthHandle();  // Instant3D arrow on a picked extrude face
   });
   connect(viewer_, &Viewer::basePlanePicked, this, [this](const QString& plane) {
     if (!planePick_.isEmpty()) planePicked(planePick_, plane.toStdString());
@@ -469,7 +490,7 @@ void MainWindow::buildUi() {
     chat_->selectionChanged();
   });
   connect(viewer_, &Viewer::bodyRequested, this, [this](const QString& featureId, bool wholeBody) {
-    if (!wholeBody) { openEditFeature(featureId); return; }
+    if (!wholeBody) { showDimensions(featureId); return; }
     const json& doc = model_->doc();
     const bool hasParts = doc.contains("parts") && doc["parts"].is_array() && !doc["parts"].empty();
     auto partOf = [&](const json& f) {
@@ -523,6 +544,14 @@ void MainWindow::buildUi() {
       contextBarShown_ = row->count() - 1;
     }
     if (!under.isEmpty()) {  // Select Other (SolidWorks): everything under the cursor, front to back
+      const auto owner=under.first().feature;
+      if (!owner.isEmpty()) {
+        m.addAction("Show Dimensions",this,[this,owner]{showDimensions(owner);});
+        m.addAction("Edit Feature",this,[this,owner]{openEditFeature(owner);});
+        const auto f=featureJson(owner);
+        if (f.contains("sketch") && f["sketch"].is_string())
+          m.addAction("Edit Sketch",this,[this,f]{openSketchEditor(QString::fromStdString(f["sketch"].get<std::string>()));});
+      }
       QMenu* other = m.addMenu("Select Other");
       for (int i = 0; i < under.size(); ++i) {
         QString owner = under[i].feature;
@@ -680,7 +709,7 @@ QWidget* MainWindow::buildCommandBar() {
   commands_->addCommand(E, C{"undercut-analysis", "draft", "Undercut\nAnalysis", "Color the faces a mold could not pull out along the selected flat face's normal (else Top) red"});
   commands_->addCommand(E, C{"whats-wrong", "error", "What's\nWrong", "Every rebuild error and warning, and how to fix it"});
   commands_->addCommand(E, C{"check", "lint", "Check\nModel", "Modeling-practice hints: unnamed features, fillets mid-tree, sizes that should match"});
-  commands_->addCommand(E, C{"flex", "flex", "Flex\nTest", "Push every parameter ±20 % and report what breaks or collides"});
+  commands_->addCommand(E, C{"flex", "flex", "Flex\nTest", "Test design ranges, fixed interfaces and new collisions"});
 
   commands_->addCommand(M, C{"pin", "pin", "Pin", "Pin a note on the model (P)"});
   commands_->addCommand(M, C{"pen", "pen", "Draw", "Draw on the model (D)"});
@@ -1108,6 +1137,11 @@ json MainWindow::interactionState() const {
   for (const QString& id : tree_->selectedIds()) selected.push_back(id.toStdString());
   s["selected"] = selected;
   s["treeRows"] = tree_->visibleRows();
+  s["dimensionFeature"]=dimensions_->feature.toStdString();
+  s["drivers"]=model_->doc().value("parameters",json::object());
+  s["dimensions"]=json::array();
+  for (const auto& d : dimensions_->items) s["dimensions"].push_back({
+    {"id",d.id.toStdString()},{"path",d.path.toStdString()},{"raw",d.value},{"value",d.evaluated}});
   json dragged = json::object();  // parts a drag moved: their origin and x axis now
   for (auto it = dragFrames_.cbegin(); it != dragFrames_.cend(); ++it)
     dragged[it.key().toStdString()] = {{"origin", {it->origin.x, it->origin.y, it->origin.z}}, {"x", {it->xdir.x, it->xdir.y, it->xdir.z}}};
@@ -1315,6 +1349,7 @@ QString MainWindow::featureTip(const QString& featureId) const {
 }
 
 void MainWindow::escapeStep() {
+  if (editId_.isEmpty() && !dimensions_->feature.isEmpty()) { dimensions_->clear(); return; }
   if (!planePick_.isEmpty()) {
     endPlanePick();
     pendingSketchTool_.clear();
@@ -1420,6 +1455,7 @@ void MainWindow::toggleExplode() {
       offsets[QString::fromStdString(pr.id)] = v;
     }
   }
+  if (editId_.isEmpty()) dimensions_->clear();
   viewer_->setExplode(offsets);
   if (exploded_) viewer_->fit();
   noteStatus(exploded_ ? "Exploded view: click Exploded View again to collapse" : "Collapsed");
@@ -1683,6 +1719,15 @@ void MainWindow::showConfigurations() {
     } else {
       const std::string p = table->horizontalHeaderItem(col)->text().toStdString();
       if (!c.contains("parameters") || !c["parameters"].is_object()) c["parameters"] = json::object();
+      const auto old=c["parameters"].value(p,model_->doc().value("parameters",json::object()).value(p,json()));
+      if (old.is_string() &&
+          (text.isEmpty() || parseTyped(text).is_number()) &&
+          QMessageBox::question(table,"Remove equation","Replace the configuration equation for "+QString::fromStdString(p)+"?",
+                                QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) {
+        QSignalBlocker guard(table);
+        table->item(row,col)->setText(c["parameters"].contains(p)?showValue(old):QString());
+        return;
+      }
       if (text.isEmpty()) c["parameters"].erase(p);
       else c["parameters"][p] = parseTyped(text);
       if (c["parameters"].empty()) c.erase("parameters");
@@ -2581,6 +2626,13 @@ json MainWindow::whatsWrongItems() const {
     items.push_back({{"kind", error ? "error" : "warning"}, {"feature", s.id}, {"name", names.count(s.id) && !names[s.id].empty() ? names[s.id] : s.id},
                      {"message", error ? s.message : s.warning}, {"fix", error ? s.suggestion : ""}});
   }
+  if (!model_->doc().contains("rollback")) for (const auto& check : r->designChecks) {
+    if (check.value("ok",false)) continue;
+    const auto id=check.value("feature","");
+    const auto message=check.value("name","Design check")+" · "+check.value("error","outside the specified limits");
+    items.push_back({{"kind","error"},{"feature",id},{"name",names.count(id)?names[id]:id},
+                     {"message",message},{"fix","Open Check Model to compare actual and required values."}});
+  }
   return items;
 }
 
@@ -2628,6 +2680,12 @@ void MainWindow::showLint() {
   std::vector<cad::LintIssue> issues;
   try {
     issues = cad::lintDocument(cad::parseDocument(model_->doc().dump()));
+    if (const auto build=model_->last()) {
+      for (const auto& f : build->features)
+        if (f.status=="error") issues.push_back({f.id,"rebuild",f.message+" "+f.suggestion,"error"});
+      for (const auto& check : build->designChecks)
+        if (!check.at("ok").get<bool>()) issues.push_back({check.value("feature",""),"design",check.dump(),"error"});
+    }
   } catch (const std::exception& e) {
     QMessageBox::warning(this, "Check model", e.what());
     return;
@@ -2636,18 +2694,18 @@ void MainWindow::showLint() {
   d.setWindowTitle("Check model");
   d.resize(620, 380);
   auto* lay = new QVBoxLayout(&d);
-  auto* head = new QLabel(issues.empty() ? "No issues: the model follows good modeling practice."
-                                         : QString("%1 hint(s). Double-click one to select its feature.").arg(issues.size()), &d);
+  auto* head = new QLabel(issues.empty() ? "No issues detected by the available checks."
+                                         : QString("%1 finding(s). Double-click one to select its feature.").arg(issues.size()), &d);
   lay->addWidget(head);
   auto* list = new QListWidget(&d);
   list->setWordWrap(true);
   for (const auto& i : issues) {
-    auto* it = new QListWidgetItem(QString::fromStdString("[" + i.rule + "] " + i.message), list);
+    auto* it = new QListWidgetItem(QString::fromStdString(i.severity+" · "+i.feature+" [" + i.rule + "] " + i.message), list);
     it->setData(Qt::UserRole, QString::fromStdString(i.feature));
   }
   connect(list, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* it) {
     const QString id = it->data(Qt::UserRole).toString();
-    if (!id.isEmpty()) tree_->selectIds({id});
+    if (!id.isEmpty()) { tree_->selectIds({id}); viewer_->highlightFeatures({id}); }
   });
   lay->addWidget(list, 1);
   auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, &d);
@@ -2656,20 +2714,25 @@ void MainWindow::showLint() {
   d.exec();
 }
 
-// Flex Test: every plain parameter to ±20 %, on the build thread; the report in a dialog.
+// Keep potentially expensive variations on the build thread.
 void MainWindow::runFlexTest() {
   noteStatus("Flex test: rebuilding at each parameter's ends…");
   const std::string text = model_->doc().dump();
-  model_->onKernel<QString>([text](cad::Kernel& k, BuildPtr) -> QString {
+  const auto folder=QFileInfo(model_->path()).absolutePath().toStdString();
+  model_->onKernel<QString>([text,folder](cad::Kernel& k, BuildPtr) -> QString {
     try {
       cad::Document doc = cad::parseDocument(text);
+      doc.baseDir=folder;
       const cad::json report = cad::flexJson(cad::flexTest(k, doc, {}));
       QStringList lines;
-      lines << (report.value("ok", false) ? "Every parameter can move ±20 % without breaking the model."
-                                          : "Some parameter ends break the model:");
+      lines<<QString("%1 variation(s) · %2").arg(report.at("cases").size()).arg(report.value("ok",false)?"No failures detected":"Review failures");
+      for (const auto& f : report.at("nominal_failed")) lines<<"Already failing · "+QString::fromStdString(f.dump());
+      for (const auto& check : report.at("checks")) lines<<"Nominal · "+QString::fromStdString(check.dump());
       for (const auto& c : report.value("cases", cad::json::array())) {
-        if (c.value("ok", true)) continue;
         QString line = QString::fromStdString(c.value("parameter", "")) + " = " + QString::number(c.value("value", 0.0));
+        if (c.value("ok",false)) line+=" · OK";
+        if (c.contains("error")) line+=" · "+QString::fromStdString(c.value("error",""));
+        for (const auto& check : c.value("checks",json::array())) if (!check.value("ok",false)) line+=" · "+QString::fromStdString(check.dump());
         if (c.contains("failed")) line += " · fails: " + QString::fromStdString(c["failed"].dump());
         if (c.contains("overlaps")) line += " · overlaps: " + QString::fromStdString(c["overlaps"].dump());
         lines << line;
@@ -3325,6 +3388,7 @@ QWidget* MainWindow::buildWelcome() {
 }
 
 void MainWindow::setTool(const QString& tool) {
+  if (tool!="select") dimensions_->clear();
   viewer_->setTool(tool);
   if (toolButtons_.contains(tool)) toolButtons_[tool]->setChecked(true);
   refreshIcons();
@@ -3359,16 +3423,9 @@ bool MainWindow::editStep(bool redo) {
   if (editId_.isEmpty() || from.empty()) return false;
   const json target = from.back();
   from.pop_back();
-  const json now = featureJson(editId_);
-  std::vector<json> ops;
-  std::set<std::string> keys;
-  for (auto it = target.begin(); it != target.end(); ++it) keys.insert(it.key());
-  for (auto it = now.begin(); it != now.end(); ++it) keys.insert(it.key());
-  for (const std::string& key : keys) {
-    if (key == "id") continue;
-    const json want = target.contains(key) ? target[key] : json();
-    if (now.value(key, json()) != want) ops.push_back({{"op", "set"}, {"id", editId_.toStdString()}, {"path", key}, {"value", want}});
-  }
+  const auto ops=target.get<std::vector<json>>();
+  json work=model_->doc();
+  const auto now=cad::applyOps(work,ops).inverse;
   editUndoing_ = true;
   const QString error = ops.empty() ? QString() : edit(ops, QString(redo ? "Redo in " : "Undo in ") + ownerLabel(editId_), editGroup_);
   editUndoing_ = false;
@@ -3385,7 +3442,8 @@ QString MainWindow::edit(const std::vector<json>& opsIn, const QString& label, c
     closeEditForExternal(QString("%1 was changed outside the editor; edit closed").arg(ownerLabel(editId_)));
   std::vector<json> ops = opsIn;
   // A change inside the open edit can be undone on its own (Ctrl+Z) without closing the edit.
-  const json before = !editId_.isEmpty() && !group.isEmpty() && group == editGroup_ && !editUndoing_ ? featureJson(editId_) : json();
+  const bool remember = !editId_.isEmpty() && !group.isEmpty() && group==editGroup_ && !editUndoing_ &&
+      !ops.empty() && ops.front().value("op","")!="rollback";
   for (json& op : ops) {  // the tree's "suppress / unsuppress" toggles the current value
     if (op.value("value", json()) == "__toggle__") {
       bool now = false;
@@ -3394,10 +3452,10 @@ QString MainWindow::edit(const std::vector<json>& opsIn, const QString& label, c
     }
   }
   try {
-    model_->apply(ops, label, group);
+    const auto& change=model_->apply(ops, label, group);
     if (group.isEmpty()) aiChanged_.clear();  // user edits clear the AI badges
-    if (!before.is_null() && before != featureJson(editId_)) {
-      editUndo_.push_back(before);
+    if (remember) {
+      editUndo_.push_back(std::vector<json>(change.inverse.begin(),change.inverse.begin()+ops.size()));
       editRedo_.clear();
       updateUndo();
     }
@@ -3528,6 +3586,13 @@ void MainWindow::onRebuilt(BuildPtr r) {
   tree_->setBaseDir(QFileInfo(model_->path()).absolutePath());
   tree_->refresh(model_->doc(), r, aiChanged_);
   params_->refresh(model_->doc(), r);
+  if (!dimensions_->feature.isEmpty()) {
+    dimensions_->refresh(model_->doc(),r);
+    if (editId_.isEmpty() && !dimensions_->feature.isEmpty()) {
+      tree_->selectIds({dimensions_->feature});
+      viewer_->highlightFeatures({dimensions_->feature});
+    }
+  }
   {  // the What's Wrong button: shown while the rebuild has errors or warnings
     int errors = 0, warnings = 0;
     for (const auto& i : whatsWrongItems()) (i.value("kind", "") == "error" ? errors : warnings)++;
@@ -3624,6 +3689,9 @@ void MainWindow::beginEditSession() {
 }
 
 void MainWindow::showEditTarget(const json& feature, bool sketch, int pick) {
+  dimensions_->clear();
+  if (!sketch) dimensions_->feature=editId_;
+  dimensions_->editing=!sketch;
   editMode_ = sketch ? "sketch" : "feature";
   pendingEditPick_ = pick;
   editFullAfterPick_ = pick >= 0;
@@ -3783,6 +3851,64 @@ void MainWindow::cancelEdit() {
 }
 
 // SolidWorks' drag arrow: from the middle of the profile along the extrude, as long as the depth.
+void MainWindow::showDimensions(const QString& id) {
+  if (!editId_.isEmpty() || !planePick_.isEmpty()) return;
+  setTool("select");
+  tree_->selectIds({id});
+  viewer_->setPicks({});
+  viewer_->highlightFeatures({id});
+  viewer_->setDepthHandle(false);
+  dimensions_->feature=id;
+  dimensions_->refresh(model_->doc(),model_->last());
+  noteStatus(dimensions_->items.empty()?"No displayed dimensions · Right-click for Edit Feature":
+             "Double-click a dimension to modify it · Drag to reposition · Esc to hide");
+  viewer_->setFocus();
+}
+
+void MainWindow::modifyField(const QString& id,const QString& path,const QPoint& anchor) {
+  ModelDimension d;
+  d.id=id; d.path=path; d.unit=dimensionUnit(path);
+  d.label=path;
+  try {
+    if (id.isEmpty()) {
+      const auto doc=cad::parseDocument(model_->doc().dump());
+      const auto dot=path.lastIndexOf('.');
+      const auto name=path.mid(dot+1).toStdString();
+      const auto settings=doc.design.value("parameters",json::object()).value(path.toStdString(),json::object());
+      d.unit=QString::fromStdString(settings.value("unit",""));
+      if (dot<0) {
+        d.value=doc.parameters.at(name);
+        d.evaluated=cad::resolveParameters(doc.parameters).at(name);
+      } else for (const auto& p : doc.parts) if (p.id==path.left(dot).toStdString()) {
+        d.value=p.parameters.at(name);
+        d.evaluated=cad::resolvePartParameters(doc.parameters,p.parameters,p.id).at(name);
+      }
+    } else {
+      if (!model_->last()) return;
+      const auto f=featureJson(id);
+      d.label=ownerLabel(id)+" · "+path;
+      d.value=dimensionField(f,path);
+      if (path.startsWith("entities.") && path.endsWith(".r") &&
+          f.at("entities").at(path.section('.',1,1).toInt()).value("type","")=="circle")
+        d.label=ownerLabel(id)+" · Radius";
+      if (path.startsWith("relations.") && f.at("relations").at(path.section('.',1,1).toInt()).value("type","")=="angle") d.unit="°";
+      d.evaluated=cad::evalValue(d.value,model_->last()->paramsOf(id.toStdString()),path.toStdString());
+    }
+  } catch (const std::exception& e) { noteStatus(e.what()); }
+  if (!d.value.is_null()) modify(d,anchor); // repairable equations also remain accessible
+}
+
+void MainWindow::modify(ModelDimension d,QPoint anchor) {
+  if (!editId_.isEmpty()) editPanel_->flush();
+  modifyDimension(editMode_=="sketch"?static_cast<QWidget*>(sketchEditor_):this,anchor,model_,viewer_,d,
+      [this,d](const json& op){
+        const auto error=edit({op},"Modify "+d.label,editGroup_);
+        if (!editId_.isEmpty() && editMode_!="sketch")
+          editPanel_->showFeature(featureJson(editId_),model_->doc(),model_->last());
+        return error;
+      });
+}
+
 void MainWindow::updateDepthHandle() {
   // Section View on and nothing being edited: the arrow drags the section plane (its offset).
   if (editId_.isEmpty() && sectionAct_ && sectionAct_->isChecked() && secOffset_) {
@@ -3892,8 +4018,19 @@ void MainWindow::setEditDepth(double depth) {
       if (p.kind == "face") instantFace_ = p.index;
   }
   const std::string key = (editId_.isEmpty() ? handleKey_ : QString("depth")).toStdString();
-  if (f.contains(key) && f[key].is_string() && r && r->paramsOf(id.toStdString()).count(f[key].get<std::string>()))
-    edit({{{"op", "param"}, {"name", f[key].get<std::string>()}, {"value", depth}}}, label, editGroup_);
+  if (f.contains(key) && r) try {
+    if (std::abs(cad::evalValue(f[key],r->paramsOf(id.toStdString()),key)-depth)<1e-9) return;
+  } catch (const std::exception&) {}
+  if (f.contains(key) && f[key].is_string()) {
+    const auto driver=qualifiedDriver(model_->doc(),id,showValue(f[key]));
+    const auto parsed=cad::parseDocument(model_->doc().dump());
+    bool independent=parsed.parameters.contains(f[key].get<std::string>()) && parsed.parameters.at(f[key].get<std::string>()).is_number();
+    for (const auto& part : parsed.parts)
+      if (driver==QString::fromStdString(part.id)+"."+showValue(f[key]))
+        independent=part.parameters.contains(f[key].get<std::string>()) && part.parameters.at(f[key].get<std::string>()).is_number();
+    if (!independent) { updateDepthHandle(); modifyField(id,QString::fromStdString(key),QCursor::pos()); return; }
+    edit({parameterEdit(model_->doc(),driver,depth)},label,editGroup_);
+  }
   else
     edit({{{"op", "set"}, {"id", id.toStdString()}, {"path", key}, {"value", depth}}}, label, editGroup_);
   if (editId_.isEmpty()) { updateDepthHandle(); return; }
@@ -3921,6 +4058,7 @@ std::string MainWindow::targetPart(const QStringList& hints) const {
 }
 
 void MainWindow::finishEditUi() {
+  dimensions_->clear();
   editUndo_.clear();
   editRedo_.clear();
   closingEdit_ = true;
@@ -4233,6 +4371,7 @@ QImage MainWindow::screenshot() {
   if (!view.isNull()) {
     QPainter p(&shot);
     p.drawImage(QRectF(r.topLeft(), QSizeF(r.size())), view);
+    if (dimensions_->isVisible()) { p.translate(r.topLeft()); dimensions_->draw(p); }
   }
   return shot;
 }
@@ -4242,6 +4381,11 @@ QImage MainWindow::viewShot() {
   // Big enough to read, small enough to send: at most 1400 px wide.
   double scale = std::min(1.0, 1400.0 / std::max(1, viewer_->width()));
   return viewer_->grabView(int(viewer_->width() * scale), int(viewer_->height() * scale));
+}
+
+void MainWindow::setEditRadiusForTest(double value) {
+  const auto driver=qualifiedDriver(model_->doc(),editId_,showValue(featureJson(editId_).at("r")));
+  edit({parameterEdit(model_->doc(),driver,value)},"Edit radius",editGroup_);
 }
 
 void MainWindow::runEditPerfCheck(const QString& path) {
@@ -4330,8 +4474,8 @@ void MainWindow::runEditPerfCheck(const QString& path) {
     elapsed.start();
     const quint64 rebuilds = model_->rebuildCount(), displays = viewer_->displayCount(), dropped = model_->droppedResultCount();
     for (double value : {0.25, 0.35, 0.45}) {
-      radius->setText(QString::number(value));
-      editPanel_->flush();
+      if (radius->isReadOnly()) setEditRadiusForTest(value);
+      else { radius->setText(QString::number(value)); editPanel_->flush(); }
     }
     (*whenIdle)([this, record, pickStep, elapsed, rebuilds, displays, dropped]() {
       record("burst", "three rapid radius edits", elapsed.elapsed(), rebuilds, displays, dropped);
@@ -4350,8 +4494,8 @@ void MainWindow::runEditPerfCheck(const QString& path) {
     elapsed.start();
     const quint64 rebuilds = model_->rebuildCount(), displays = viewer_->displayCount(), dropped = model_->droppedResultCount();
     const double value = 0.2 + step * 0.1;
-    radius->setText(QString::number(value));
-    editPanel_->flush();
+    if (radius->isReadOnly()) setEditRadiusForTest(value);
+    else { radius->setText(QString::number(value)); editPanel_->flush(); }
     (*whenIdle)([this, record, radiusStep, elapsed, rebuilds, displays, dropped, step, value]() {
       record("radii", QString("radius %1").arg(value), elapsed.elapsed(), rebuilds, displays, dropped);
       (*radiusStep)(step + 1);
@@ -4502,6 +4646,12 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
     }
     // CAD_MARKUP_DEMO_SEND: also send a message (with a test stand-in for Claude Code).
     int wait = 600;
+    // The debounce and repair scenarios specifically exercise a local radius.
+    if ((qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_DEBOUNCE") || qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_REPAIR")) &&
+        !editId_.isEmpty() && featureJson(editId_).value("r",json()).is_string()) {
+      edit({{{"op","set"},{"id",editId_.toStdString()},{"path","r"},{"value",2}}},"Make independent",editGroup_);
+      editPanel_->showFeature(featureJson(editId_),model_->doc(),model_->last());
+    }
     if (qEnvironmentVariableIsSet("CAD_MARKUP_DEMO_DEBOUNCE") && !editId_.isEmpty()) {
       auto* name = editPanel_->findChild<QLineEdit*>("edit:name");
       auto* radius = editPanel_->findChild<QLineEdit*>("edit:r");
@@ -4522,6 +4672,7 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
         editPanel_->setExpressionMode(false);
         radius = editPanel_->findChild<QLineEdit*>("edit:r");
         if (radius) {
+          editTestReport_["protected"]=radius->isReadOnly();
           radius->setText("2.5");
           editPanel_->flush();
         }
@@ -4643,6 +4794,68 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
         else if (item.startsWith("treeopen=")) {  // treeopen=Boom Top: that row's chevron
           if (!tree_->toggleRow(item.mid(9))) demoProblems_ << item + ": no such row";
         }
+        else if (item.startsWith("treedouble=")) {
+          const auto target=item.mid(11);
+          const auto r=tree_->rowRect(target.section('=',0,0));
+          if (r.isValid() && target.startsWith("param:")) {
+            QTimer::singleShot(100,this,[this,target] {
+              auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+              if (!dialog || dialog->objectName()!="modifyDimension") { demoProblems_<<"Missing parameter editor"; return; }
+              auto* input=dialog->findChild<QLineEdit*>("modifyValue");
+              input->setText(target.section('=',1));
+              auto* apply=dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);
+              if (apply->isEnabled()) apply->click();
+              else {demoProblems_<<"Invalid parameter edit"; dialog->reject();}
+            });
+          }
+          if (r.isValid()) {
+            const QPoint pos(r.left()+r.width()/3,r.center().y());
+            humanClick(tree_->viewport(),pos);
+            QMouseEvent e(QEvent::MouseButtonDblClick,pos,tree_->viewport()->mapToGlobal(pos),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+            QApplication::sendEvent(tree_->viewport(),&e);
+            QMouseEvent up(QEvent::MouseButtonRelease,pos,tree_->viewport()->mapToGlobal(pos),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+            QApplication::sendEvent(tree_->viewport(),&up);
+          } else demoProblems_<<item+": no such row";
+        }
+        else if (item.startsWith("modify=")) {
+          const auto parts=item.mid(7).split(':');
+          bool found=false;
+          const auto visible=dimensions_->items;
+          for (auto dim : visible) if (dim.path==parts.value(0)) {
+            found=true;
+            const QPoint pos=dim.hit.center().toPoint();
+            QTimer::singleShot(100,this,[this,parts,path]{
+              auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+              if (!dialog) {demoProblems_<<"Modify did not open";return;}
+              if (parts.value(1)=="capture") {
+                auto image=screenshot();
+                QPainter painter(&image);
+                painter.drawPixmap(mapFromGlobal(dialog->mapToGlobal(QPoint())),dialog->grab());
+                painter.end();
+                image.save(path+".modify.png");
+                dialog->reject();
+                return;
+              }
+              auto* mode=dialog->findChild<QComboBox*>("dimensionMode");
+              if (mode && parts.value(1)!="default" && parts.value(1)!="cancel") {
+                const int i=mode->findData(parts.value(1));
+                if (i<0) { demoProblems_<<"Missing Modify option"; dialog->reject(); return; }
+                mode->setCurrentIndex(i);
+              }
+              auto* input=dialog->findChild<QLineEdit*>("modifyValue");
+              if (input) input->setText(parts.mid(2).join(":"));
+              if (parts.value(1)=="cancel") { QTimer::singleShot(800,dialog,&QDialog::reject); return; }
+              auto* buttons=dialog->findChild<QDialogButtonBox*>();
+              if (!buttons || !buttons->button(QDialogButtonBox::Ok)->isEnabled()) {
+                demoProblems_<<"Invalid dimension input"; dialog->reject();
+              } else buttons->button(QDialogButtonBox::Ok)->click();
+            });
+            QMouseEvent e(QEvent::MouseButtonDblClick,pos,viewer_->mapToGlobal(pos),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+            QApplication::sendEvent(viewer_,&e);
+            break;
+          }
+          if (!found) demoProblems_<<item+": no dimension";
+        }
         else if (item.startsWith("treeclick=")) {  // treeclick=XZ: a click on that row's name
           const QRect r = tree_->rowRect(item.mid(10));
           if (r.isValid()) humanClick(tree_->viewport(), QPoint(r.left() + r.width() / 3, r.center().y()));
@@ -4665,6 +4878,11 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
           base.replace(QRegularExpression(R"(\.png$)", QRegularExpression::CaseInsensitiveOption), "");
           QFile cf(base + "-" + item.mid(11) + ".json");
           if (cf.open(QIODevice::WriteOnly)) cf.write(QByteArray::fromStdString(interactionState().dump(2)));
+        }
+        else if (item=="roundtrip") {
+          const auto copy=path+".roundtrip.cad.json";
+          if (!editId_.isEmpty() || QFile::exists(copy) || !saveTo(copy) || !openFile(copy))
+            demoProblems_<<"Save and reopen failed";
         }
         else if (item == "reload") {  // start the next scenario from the file as saved
           endPlanePick();
@@ -4971,7 +5189,17 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       HGDIOBJ old = SelectObject(dc, bmp);
       PrintWindow(hwnd, dc, 2 /* PW_RENDERFULLCONTENT */);
       SelectObject(dc, old);
-      if (sketchEditor_->isVisible()) {
+      if (dimensions_->isVisible()) {
+        // PrintWindow captures the main HWND only. Include the actual
+        // translucent tool window just as for the sketch editor below.
+        QImage image=QImage::fromHBITMAP(bmp);
+        const qreal dpr=devicePixelRatioF();
+        const QPointF topLeft=QPointF(dimensions_->mapToGlobal(QPoint()))*dpr-QPointF(rc.left,rc.top);
+        QPainter painter(&image);
+        painter.drawPixmap(QRectF(topLeft,QSizeF(dimensions_->size())*dpr),dimensions_->grab(),QRectF());
+        painter.end();
+        image.save(screenPath+"-screen.png");
+      } else if (sketchEditor_->isVisible()) {
         QScreen* screen = QGuiApplication::screenAt(QPoint(rc.left + (rc.right - rc.left) / 2, rc.top + (rc.bottom - rc.top) / 2));
         if (screen && windowOpacity() > 0.99) {
           const qreal dpr = screen->devicePixelRatio();
@@ -5246,6 +5474,7 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
 
 void MainWindow::resetModelState() {
   flash_ = {};  // a change flash of the old model must not compare against the new one
+  dimensions_->clear();
   viewer_->resetForNewModel();
   exploded_ = false;
   isolated_ = false;
@@ -5624,6 +5853,8 @@ bool MainWindow::saveTo(const QString& path) {
   status_->setText("Saved " + QFileInfo(path).fileName());
   return true;
 }
+
+QStringList MainWindow::designDrivers() const { return tree_->designDrivers(); }
 
 QStringList MainWindow::treeScopeParts() const { return tree_->scopeParts(); }
 

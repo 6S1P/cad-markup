@@ -44,6 +44,68 @@ int main(int argc, char** argv) {
   QString exe = QString::fromLocal8Bit(argv[1]);
   QDir examples(QString::fromLocal8Bit(argv[2]));
   QTemporaryDir tmp;
+  auto commandRun = [&](const QString& name, const QString& file, const QString& commands) {
+    QString base = tmp.filePath("command-" + name);
+    QProcess p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-command-" + name));
+    env.insert("CAD_MARKUP_DEMO_COMMANDS", commands);
+    env.remove("CAD_MARKUP_DEMO_SEND");
+    p.setProcessEnvironment(env);
+    p.start(exe, {file, "--shot", base + ".png", "--light"});
+    bool done = p.waitForFinished(120000);
+    if (!done) p.kill();
+    check(done && p.exitCode() == 0, "command " + name + ": app ran and quit");
+    QFile rf(base + "-report.json");
+    return rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+  };
+  if (app.arguments().contains("--dimensions")) {
+    const auto bracket=examples.filePath("bracket.cad.json");
+    const auto changed=commandRun("dimensions",bracket,
+        "treedouble=base;wait=450;modify=depth:default:8;checkpoint=shared;undo;checkpoint=undo;redo;"
+        "modify=depth:cancel:10;checkpoint=cancel;modify=depth:#:7;wait=700");
+    auto checkpoint=[&](QString name) {
+      QFile f(tmp.filePath("command-dimensions-"+name+".json"));
+      return f.open(QIODevice::ReadOnly)?QJsonDocument::fromJson(f.readAll()).object():QJsonObject();
+    };
+    const auto shared=checkpoint("shared");
+    check(shared["dimensionFeature"]=="base" && shared["editing"].toString().isEmpty() &&
+          shared["drivers"].toObject()["t"].toDouble()==8,"double-click edits the shared driver on the full model");
+    check(checkpoint("undo")["drivers"].toObject()["t"].toDouble()==5 &&
+          checkpoint("cancel")["drivers"].toObject()["t"].toDouble()==8,"undo, redo and preview cancellation preserve the driver");
+    bool detached=false;
+    for (const auto& value : changed["dimensions"].toArray()) {
+      const auto d=value.toObject();
+      if (d["path"]=="depth") detached=d["raw"].toDouble()==7;
+    }
+    check(detached && changed["drivers"].toObject()["t"].toDouble()==8,
+          "make independent only detaches the selected depth");
+    const auto equations=commandRun("modify-equation",bracket,
+        "treedouble=base_holes;wait=500;modify=points.0.0:default:=-w/2 + 9;wait=600;roundtrip;"
+        "treeclick=design;checkpoint=drivers;treedouble=base_holes;wait=500");
+    QFile copy(tmp.filePath("command-modify-equation.png.roundtrip.cad.json"));
+    check(copy.open(QIODevice::ReadOnly) && copy.readAll().contains("-w/2 + 9"),"saved the edited equation to a new file");
+    QFile rows(tmp.filePath("command-modify-equation-drivers.json"));
+    int exposed=0;
+    bool nested=false;
+    if (rows.open(QIODevice::ReadOnly)) {
+      const auto tree=QJsonDocument::fromJson(rows.readAll()).object()["treeRows"].toArray();
+      for (int i=0;i<tree.size();++i) {
+        const auto row=tree[i].toObject();
+        if (row["kind"]=="parameter") ++exposed;
+        if (i>0 && row["name"]=="base_sketch" && tree[i-1].toObject()["name"]=="Base plate")
+          nested=row["depth"].toInt()>tree[i-1].toObject()["depth"].toInt();
+      }
+    }
+    check(exposed==5 && nested,"design drivers and the nested profile are accessible after reopening");
+    bool linked=false;
+    for (const auto& value : equations["dimensions"].toArray())
+      linked |= value.toObject()["raw"].toString()=="-w/2 + 9";
+    check(linked && equations["drivers"].toObject()["w"].toDouble()==60,"editing a hole equation keeps its driver");
+    const auto byName=commandRun("parameter-row",bracket,"treeclick=design;treedouble=param:t=6;wait=600");
+    check(byName["drivers"].toObject()["t"].toDouble()==6,"double-click a Design Parameters row to edit its value");
+    return failures ? 1 : 0;
+  }
   struct Run { QString file, theme; };
   const QList<Run> runs = {{"bracket.cad.json", "--light"}, {"bracket.cad.json", "--dark"},
                            {"enclosure.cad.json", "--light"}, {"knob.cad.json", "--dark"},
@@ -317,7 +379,7 @@ int main(int argc, char** argv) {
           "feature debounce: the second pending field is previewed after the first field finishes");
   }
   // Numeric fields show evaluated values, expose raw expressions only in advanced mode,
-  // and write a local number instead of guessing which parameter to change.
+  // and prevent accidental replacement of linked values.
   {
     QString base = tmp.filePath("feature-numeric");
     QProcess p;
@@ -336,8 +398,8 @@ int main(int argc, char** argv) {
     QJsonObject edit = rep["numericEdit"].toObject();
     check(edit["normal"].toString() == "2" && edit["expression"].toString() == "fillet_radius",
           "feature numeric: normal mode shows 2 and advanced mode shows fillet_radius");
-    check(rep["numericSaved"].isDouble() && rep["numericSaved"].toDouble() == 2.5,
-          "feature numeric: a normal edit writes the local numeric value");
+    check(edit["protected"].toBool() && rep["numericSaved"].toString()=="fillet_radius",
+          "feature numeric: a linked field cannot overwrite its driver");
   }
   // Ask AI to fix sends the preserved feature value and repair policy through the real chat path.
   {
@@ -634,21 +696,6 @@ int main(int argc, char** argv) {
   // Command bar (SolidWorks style): Extruded Boss on a selected sketch opens the new feature's
   // options in place of the tree with OK / Cancel over the view; OK keeps it, Cancel removes it;
   // Fillet takes the edges selected before it.
-  auto commandRun = [&](const QString& name, const QString& file, const QString& commands) {
-    QString base = tmp.filePath("command-" + name);
-    QProcess p;
-    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-command-" + name));
-    env.insert("CAD_MARKUP_DEMO_COMMANDS", commands);
-    env.remove("CAD_MARKUP_DEMO_SEND");
-    p.setProcessEnvironment(env);
-    p.start(exe, {file, "--shot", base + ".png", "--light"});
-    bool done = p.waitForFinished(120000);
-    if (!done) p.kill();
-    check(done && p.exitCode() == 0, "command " + name + ": app ran and quit");
-    QFile rf(base + "-report.json");
-    return rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
-  };
   auto hasFeature = [](const QJsonObject& rep, const QString& name) {
     for (const QJsonValue& f : rep["docFeatures"].toArray())
       if (f.toObject()["name"].toString() == name) return true;

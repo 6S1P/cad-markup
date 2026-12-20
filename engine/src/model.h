@@ -54,6 +54,7 @@ struct Document {
   json parameters = json::object();  // name -> number or expression string
   std::vector<Part> parts;           // empty = a single part
   std::vector<Feature> features;
+  json design = json::object();  // optional presentation, flex ranges and functional checks
   std::string rollback;              // rebuild stops after this feature id ("" = all)
   // The folder the document is in ("" = unknown, e.g. not saved yet). Relative "file" paths
   // of imports are read from there, so a folder of models that reference each other can move.

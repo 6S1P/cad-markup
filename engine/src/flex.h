@@ -22,17 +22,22 @@ struct FlexCase {
   std::vector<FeatureStatus> failed;  // features that fail here (and not at the nominal values)
   std::vector<FlexOverlap> overlaps;  // overlaps that are new or bigger than at the nominal values
   std::string error;                  // the document itself fails (e.g. a parameter expression)
+  json checks = json::array();
   bool ok() const { return failed.empty() && overlaps.empty() && error.empty(); }
 };
 
 struct FlexReport {
+  json checks = json::array();
   std::vector<FeatureStatus> nominalFailed;  // already failing before any flexing
   std::vector<FlexOverlap> nominalOverlaps;  // parts that overlap at the nominal values
   std::vector<FlexCase> cases;               // two per parameter: its low end, then its high end
   bool ok() const;
 };
 
-// Ranges: parameter -> {low, high}. Empty: every parameter that is a plain number, ±20 %.
+// Measure declared constraints on the actual rebuilt body.
+json designChecks(Kernel& kernel, const Document& doc, const RebuildResult& result);
+
+// Ranges: driver or part.driver -> {low, high}. Empty uses design metadata.
 // Overlaps are checked between every two placed parts whose boxes meet (skeleton excluded).
 FlexReport flexTest(Kernel& kernel, const Document& doc, std::map<std::string, std::pair<double, double>> ranges = {});
 

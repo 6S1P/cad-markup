@@ -158,7 +158,7 @@ as a skill and in the MCP server later).
 - Mouse (like SolidWorks): the left button only selects, it never turns the view. Click
   picks an edge when close to one, else the face (its feature is selected and revealed in the tree,
   expanding collapsed parts/folders as needed);
-  Ctrl/Shift+click adds or removes; double-click a face to edit the feature that owns it;
+  Ctrl/Shift+click adds or removes; double-click a face for its owner's dimensions;
   Alt+double-click selects the whole part/body for moving, hiding or transparency.
   Middle-drag rotates about the point under the cursor, Ctrl+middle or right-drag pans,
   wheel zooms at the cursor. Choose Iso, Front, Top or Right beside the lower-left XYZ
@@ -169,10 +169,9 @@ as a skill and in the MCP server later).
   features → *Move to folder…* ("Bezel/Boss ears" nests); right-click a folder to rename, remove,
   suppress or unsuppress everything in it and its nested folders (one undo step). A folder is a
   feature's `"folder"` field: it never changes the build order. Claude uses folders too.
-- Tree: double-click to edit a feature, F2 to rename, drag to reorder (the engine refuses
-  impossible orders), right-click for edit / rename / suppress / roll back / delete. Numeric properties
-  show their evaluated number and edit the feature's local value. Turn on **Expressions** to see or edit
-  the underlying parameter formula. Errors show the engine's suggestion with an *Apply* button;
+- In the tree, F2 renames a feature and dragging reorders it when dependencies allow.
+  Right-click for editing, dependencies, suppression, rollback and deletion.
+  Errors show the engine's suggestion with an *Apply* button;
   **Ask AI to fix** requests a repair that preserves the values you entered.
 - File: New / Open / Save / Save As / recent files, Export STEP. Autosave every 30 s;
   after a crash the app offers to recover.
@@ -247,18 +246,50 @@ any other edit. The plan and the full item list are in `docs/MANUAL_MODELING_PLA
 
 ## Editing features
 
-Double-click a feature in the tree, double-click one of its faces, or right-click it → **Edit
-feature**. The Properties area becomes a typed editor for the sketch, extrude, revolve, fillet,
-chamfer, shell, hole, pattern or mirror; unknown fields remain editable as generic rows. Numeric fields
-show evaluated values by default. Editing one writes a local number without guessing which parameter
-to change; enable **Expressions** to work with the raw parameter or formula instead. For a sketch,
-**Edit feature** opens its dependent extrude/revolve and shows that rolled-back 3D result (or the sketch
-itself if no feature uses it).
+| Action | What happens |
+| --- | --- |
+| Click a feature | Highlight the faces it still owns on the completed model. |
+| Double-click a feature or face | Keep the current build and display dimensions. Drag labels to move them. Double-click a value to modify it. Esc hides them. |
+| Right-click → **Edit Feature** | Roll back to the operation, display dimensions and open the PropertyManager. OK accepts the group. Cancel restores the previous state. |
+| Right-click → **Edit Sketch** | Roll back to the profile in its normal, orthographic editing view. Exiting restores the 3D camera. |
 
-**Edit sketch** is a separate 2D mode: the view is orthographic and normal to the sketch, with its origin
-and X/Y axes drawn. Rotation is locked; middle/right-drag pans and the wheel zooms. Leaving sketch mode
-restores the previous 3D camera. Click a displayed width, height, diameter or line length to edit its
-number; **Use expression** in that dialog exposes the raw formula only when wanted. The toolbar draws
+The tree nests a profile used by one feature underneath its owner. Shared sketches stay
+in their own row. The numbers still show rebuild order. Expanding a folder or renaming a
+feature leaves IDs and dependencies intact. Look for free sketch geometry, external
+references and suppressed features. Inspect parents and children in the context menu.
+
+### Changing a dimension
+
+Try [the bracket](../engine/examples/bracket.cad.json). Double-click **Base plate**, then
+its 5 mm depth. The blue Σ label means the number comes from a formula. **Modify** shows
+the current value, unit and equation. Changing driver **t** updates the base and upright.
+For a compound expression the default is **Edit equation**. Choose a specific numeric
+driver to change it, or select **Make independent** and confirm **Unlink** for a local
+number. A plain number can be edited directly or replaced with an equation such as
+`=t+1`. Enter lengths in mm, cm or inches (in) and angles in degrees (deg).
+The 3D preview uses a copy. Dismissing the box discards it. If regeneration fails after
+accepting an edit, inspect **What's Wrong** or undo the change.
+
+The PropertyManager and Properties protect linked numeric fields. Use their Σ or
+equation control to modify them. **Expressions** reveals raw formulas and advanced
+fields. Standard hardware sizes are references on the model. Change them in **Edit
+Feature**. A sketch circle stored as a radius opens its linked radius for editing.
+
+Expand **Design Parameters** and double-click a driver, or use **Evaluate → Equations**
+for all parameters, including derived values and part-local drivers. Right-click there
+to rename parameters, choose which to show, set labels and flex limits or keep an
+interface fixed. Unit labels describe the stored value. They do not rescale it.
+An active configuration override is edited in that configuration.
+
+**Check Model** labels findings by severity. Double-click to find the affected feature.
+**Flex Test** rebuilds independent variations and checks declared
+[design requirements](../engine/README.md#flex-test). A successful rebuild alone cannot
+establish that the design fits its intended use.
+
+### Sketch editing
+
+The origin and axes are drawn. Rotation is locked, middle/right-drag pans and the wheel
+zooms. Double-click a displayed dimension to edit it. The toolbar draws
 rectangles, circles and construction/guide lines. Its relation tools add parallel, perpendicular,
 collinear, touch/tangent and equal relations: click the reference entity, then the entity to move.
 **Symmetry** takes a source, target, then guide line. Rectangle sides and straight path segments can be
@@ -274,12 +305,21 @@ reference or feature impossible to resolve; the app keeps the requested value an
 than silently choosing different geometry. **Ask AI to fix** sends the exact feature JSON and error with
 instructions to repair dependencies, preserve intent, and explain any impossible geometry.
 
-Opening the editor temporarily rolls the model back to that feature, so later features are skipped
-and the tree shows the rollback line. Changes rebuild immediately as one preview. **✓ / Enter**
-restores later features and keeps the whole session as one undo step; **✕ / Esc** restores the
-document and previous dirty state exactly, without leaving a redo entry. Opening another feature
-offers Apply / Discard / Cancel. Opening a file or closing the window cancels the preview. An outside
-edit or toolbar undo/redo closes the session first rather than leaving stale fields.
+Opening **Edit Feature** or **Edit Sketch** temporarily skips later features. The PropertyManager
+replaces the tree for this session. Undo and redo step through changes inside the edit, including
+driver changes. **✓** restores later features and keeps the whole session as one undo step.
+**✕** restores the previous document and dirty state. Enter or Esc first finishes or cancels a
+focused input. Opening another feature offers Apply / Discard / Cancel. Opening a file or closing
+the window cancels the preview. External document changes close the editor.
+
+The 3D labels cover rectangle and circle profiles, valued sketch relations, blind extrusions,
+hole locations and selected feature fields such as pattern spacing, counts, radii and thickness.
+Some features use a leader to an owned face or the body center. A label describes its original
+input, which may differ from an edge length after later cuts or fillets. Use **Edit Feature**
+or **Edit Sketch** for unsupported fields, complex profiles and detailed selectors. Label
+positions are temporary. Previewing a dimension needs a current 3D result and can be unavailable
+during sketch editing or a failed build. Raw structured fields in **Expressions** and direct
+document edits still require care when replacing entire arrays.
 
 Fillet and chamfer editing picks edges, and shell editing picks faces, on the body immediately
 before that feature. Click to add or remove; the list shows the resolved items and ×/Delete
@@ -352,6 +392,7 @@ taking over all JSON files; the app also opens a file passed on the command line
 | `src/appmodel.*` | document + undo history (`engine/src/docops.h`), rebuilds on a worker thread |
 | `src/viewer.*` | OpenCascade view in a Qt widget, picking, highlights, change flashes |
 | `src/panels.*` | feature tree, properties, parameters |
+| `src/dimensions.*` | on-model dimension placement, Modify and preview |
 | `src/editfeature.*` | typed Edit Feature forms (the PropertyManager), live preview controls, resolved pick list |
 | `src/commandbar.*` | the SolidWorks-style command bar (Features / Sketch / Evaluate / Markup tabs) |
 | `src/sketcheditor.*` | on-model sketch geometry, direct dimensions, drawing and relation tools |
@@ -388,3 +429,10 @@ checks numeric/advanced feature fields, `CAD_MARKUP_DEMO_MODE_SWITCH=roundtrip` 
 and its dependent feature, and `CAD_MARKUP_DEMO_REPAIR=1` sends an intent-preserving repair request.
 The screenshot report includes the active mode/camera, datum references, dimension/relation counts and
 edited feature JSON.
+
+For the bracket, set `CAD_MARKUP_DEMO_COMMANDS` to
+`treedouble=base;wait=500;modify=depth:default:8;checkpoint=changed;undo;redo;modify=depth:#:7;roundtrip`.
+The last step saves to a new file beside the screenshot and reopens it. Each run needs
+a fresh output name. The middle field of `modify` selects the default mode, an explicit
+driver name, `#` for independence, `cancel` for a cancelled preview or `capture` to
+record the open dialog. Inspect both the normal and Windows screen captures.
