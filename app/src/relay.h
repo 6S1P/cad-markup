@@ -41,6 +41,7 @@ public:
   explicit Relay(MainWindow* win);
   ~Relay() override;
   bool start();
+  static int runClient(const QStringList& args);
   int port() const { return port_; }
   QString token() const { return token_; }
   QString mcpUrl(const QString& chatId = {}) const;

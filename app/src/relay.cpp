@@ -8,6 +8,10 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QEventLoop>
+#include <QNetworkAccessManager>
+#include <QNetworkProxy>
+#include <QNetworkReply>
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QTcpServer>
@@ -84,6 +88,46 @@ QString Relay::playbook() {
 
 QString Relay::mcpUrl(const QString& chatId) const {
   return QString("http://127.0.0.1:%1/mcp%2").arg(port_).arg(chatId.isEmpty() ? "" : "?chat=" + chatId);
+}
+
+// A Desktop-owned Codex thread cannot inherit Markup's per-process MCP
+// configuration. This one-shot client uses the same authenticated MCP route.
+// Usage: echo '{}' | cadmarkup --cad-call PID CHAT_UUID cad_read
+int Relay::runClient(const QStringList& args) {
+  auto fail = [](const char* message) { fprintf(stderr,"%s\n",message); return 1; };
+  if (args.size()!=3 || QUuid(args[1]).isNull()) return fail("Expected PID, chat UUID and tool.");
+  const auto dir = qEnvironmentVariable("CAD_MARKUP_PROFILE",QDir::homePath()+"/.cad-markup");
+  QFile file(dir+"/desktop.json");
+  if (!file.open(QIODevice::ReadOnly)) return fail("Open CAD Markup first.");
+  const auto info = QJsonDocument::fromJson(file.readAll()).object();
+  const int port = info["port"].toInt();
+  const auto token = info["token"].toString();
+  if (port<4330 || port>=4340 || token.size()!=64 || args[0].toLongLong()<=0 ||
+      args[0].toLongLong()!=info["pid"].toInteger())
+    return fail("The original CAD Markup window is unavailable. Send a new message from Markup.");
+  QFile input;
+  if (!input.open(stdin,QIODevice::ReadOnly)) return fail("Provide JSON on stdin.");
+  const auto params = QJsonDocument::fromJson(input.readAll());
+  if (!params.isObject()) return fail("Expected a JSON object on stdin.");
+  const bool list = args[2]=="tools";
+  QJsonObject rpc{{"jsonrpc","2.0"},{"id",1},{"method",list?"tools/list":"tools/call"}};
+  if (!list) rpc["params"] = QJsonObject{{"name",args[2]},{"arguments",params.object()}};
+  QNetworkAccessManager client;
+  client.setProxy(QNetworkProxy::NoProxy);
+  QNetworkRequest request(QUrl(QString("http://127.0.0.1:%1/mcp?chat=%2").arg(port).arg(QUuid(args[1]).toString(QUuid::WithoutBraces))));
+  request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::ManualRedirectPolicy);
+  request.setHeader(QNetworkRequest::ContentTypeHeader,"application/json");
+  request.setRawHeader("Authorization","Bearer "+token.toUtf8());
+  request.setTransferTimeout(600000);
+  auto* reply = client.post(request,QJsonDocument(rpc).toJson(QJsonDocument::Compact));
+  QEventLoop loop;
+  connect(reply,&QNetworkReply::finished,&loop,&QEventLoop::quit);
+  loop.exec();
+  const auto result = QJsonDocument::fromJson(reply->readAll()).object()["result"].toObject();
+  if (reply->error() || result.isEmpty()) return fail("The CAD Markup window did not confirm the call.");
+  const auto output = QJsonDocument(result).toJson(QJsonDocument::Compact);
+  fwrite(output.constData(),1,output.size(),stdout);
+  return result["isError"].toBool() ? 1 : 0;
 }
 
 bool Relay::start() {
