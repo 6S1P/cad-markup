@@ -125,7 +125,7 @@ int main(int argc, char** argv) {
     report["features"] = feats;
     report["parameters"] = res.parameters;
     json lint = json::array();
-    for (const auto& i : lintDocument(doc)) lint.push_back({{"feature", i.feature}, {"rule", i.rule}, {"message", i.message}});
+    for (const auto& i : lintDocument(doc)) lint.push_back({{"feature", i.feature}, {"severity", i.severity}, {"rule", i.rule}, {"message", i.message}});
     if (!lint.empty()) report["lint"] = lint;
     if (!res.parts.empty()) {
       json parts = json::array();

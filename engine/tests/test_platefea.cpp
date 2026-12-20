@@ -33,6 +33,52 @@ TEST_CASE("plate: uniform axial stress, extension and energy in mm N and MPa") {
   CHECK_THROWS(plate.solve({{0, {1, 0}}}, {}));
 }
 
+TEST_CASE("plate: finite rotations retract a bending tip and release restores the free shape") {
+  Plate p(strip(40, 4), 50000, 0.3);
+  const int end = p.nearest({100, 5});
+  Field state;
+  for (int i = 1; i <= 10; ++i) {
+    state = p.bend({{end, {0, -2. * i}, 200.}}, {}, i == 1 ? nullptr : &state);
+    REQUIRE(state.converged);
+  }
+  CHECK(state.displacement[end].x < -1.);
+  CHECK(state.displacement[end].y < -15.);
+  CHECK(state.energy > 0);
+  auto free = p.bend({}, {}, &state);
+  REQUIRE(free.converged);
+  CHECK(free.maxMove < 1e-4);
+
+  CHECK(free.energy < 1e-6);
+}
+
+TEST_CASE("plate: finite rotation sliding follows the stop and releases at its edge") {
+  Plate p(strip(40, 4), 50000, 0.3);
+  auto box = [](double dx) {
+    Point v[] = {{97 + dx, 9}, {102 + dx, 9}, {102 + dx, 14}, {97 + dx, 14}};
+    Stop stop;
+    for (int i = 0; i < 4; ++i) stop.edges.push_back({v[i], v[(i + 1) % 4]});
+    return std::vector<Stop>{stop};
+  };
+  auto original = box(0);
+  auto preload = p.bend({}, original);
+  REQUIRE(preload.converged);
+  REQUIRE(preload.contactForce > 0);
+  for (double dx : {-0.1, 0.1}) {
+    auto slide = p.bend({}, box(dx), &preload, 0.15, &original);
+    REQUIRE(slide.converged);
+    REQUIRE(!slide.reactions.empty());
+    for (const auto& c : slide.reactions) {
+      CHECK(c.force > 0);
+      CHECK(c.friction * dx > 0);
+      CHECK(std::abs(c.friction) <= 0.15 * c.force + 1e-6);
+    }
+  }
+  auto clear = p.bend({}, box(4), &preload, 0.15, &original);
+  REQUIRE(clear.converged);
+  CHECK(clear.contacts == 0);
+  CHECK(clear.energy < 1e-6);
+}
+
 TEST_CASE("plate: in-plane cantilever approaches beam theory on refinement") {
   double previous = 100;
   for (int ny : {4, 12}) {
@@ -98,6 +144,8 @@ TEST_CASE("plate: a returning tip cannot spring through a thin stop or into its 
 TEST_CASE("plate: crossing a ramp releases stored energy when the stop clears") {
   Plate p(strip(), 50000, 0.3);
   auto field = p.load({});
+  auto bent = field;
+  double nonlinearPeak = 0;
   double peak = 0;
   // A sloping leading face followed by a vertical edge. Advance across the
   // free tip, then take the stop completely past it.
@@ -108,12 +156,18 @@ TEST_CASE("plate: crossing a ramp releases stored energy when the stop clears") 
     for (int j = 0; j < 4; ++j) stop.edges.push_back({v[j], v[(j + 1) % 4]});
     auto next = p.solve({}, {stop}, &field);
     REQUIRE(next.converged);
+    bent = p.bend({}, {stop}, &bent);
+    REQUIRE(bent.converged);
+    nonlinearPeak = std::max(nonlinearPeak, bent.energy);
     peak = std::max(peak, next.energy);
     field = std::move(next);
   }
   CHECK(peak > 0);
   CHECK(field.energy == 0);
   CHECK(field.maxMove == 0);
+  CHECK(nonlinearPeak > 0);
+  CHECK(bent.energy < 1e-6);
+  CHECK(bent.contacts == 0);
 }
 
 TEST_CASE("plate: contact on a tongue loads its entire supporting ring") {

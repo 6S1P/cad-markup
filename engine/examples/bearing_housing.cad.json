@@ -1,0 +1,116 @@
+{
+  "version": 1,
+  "units": "mm",
+  "parameters": {
+    "outer": 60,
+    "bearing": 32,
+    "depth": 15,
+    "bolt_circle": 47,
+    "count": 4,
+    "clearance": 4.5
+  },
+  "design": {
+    "parameters": {
+      "outer": {
+        "range": [
+          56,
+          80
+        ]
+      },
+      "bearing": {
+        "fixed": true
+      },
+      "bolt_circle": {
+        "fixed": true
+      },
+      "clearance": {
+        "fixed": true
+      },
+      "count": {
+        "integer": true,
+        "range": [
+          3,
+          6
+        ]
+      }
+    },
+    "checks": [
+      {
+        "feature": "seat",
+        "measure": "diameter",
+        "equals": "bearing"
+      },
+      {
+        "feature": "seat",
+        "measure": "center_y",
+        "equals": 0
+      },
+      {
+        "feature": "pattern",
+        "measure": "cylinders",
+        "equals": "count-1"
+      }
+    ]
+  },
+  "features": [
+    {
+      "id": "outline",
+      "type": "sketch",
+      "plane": "XY",
+      "name": "Housing profile",
+      "entities": [
+        {
+          "type": "circle",
+          "d": "outer"
+        }
+      ]
+    },
+    {
+      "id": "housing",
+      "type": "extrude",
+      "name": "Bearing housing",
+      "sketch": "outline",
+      "depth": "depth"
+    },
+    {
+      "id": "seat",
+      "type": "hole",
+      "name": "Bearing seat",
+      "plane": "XY",
+      "offset": "depth",
+      "d": "bearing",
+      "points": [
+        [
+          0,
+          0
+        ]
+      ],
+      "through": true
+    },
+    {
+      "id": "bolt",
+      "type": "hole",
+      "name": "Flange clearance",
+      "plane": "XY",
+      "offset": "depth",
+      "d": "clearance",
+      "points": [
+        [
+          "bolt_circle/2",
+          0
+        ]
+      ],
+      "through": true
+    },
+    {
+      "id": "pattern",
+      "type": "circular_pattern",
+      "name": "Flange bolt pattern",
+      "features": [
+        "bolt"
+      ],
+      "axis": "z",
+      "count": "count"
+    }
+  ]
+}

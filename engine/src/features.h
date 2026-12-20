@@ -34,6 +34,7 @@ struct SketchData {
 
 // Everything one step hands to the next. Geometry handles are shared; face metadata is copied.
 struct State {
+  Frame drillFrame;  // placement of the latest hole, for dimension annotations
   Shape body;                          // null until the first solid exists
   std::vector<std::string> faceOwner;  // feature id per face of `body`
   std::vector<FaceLookPtr> faceLook;   // per face of `body`: color / component from an import (or null)

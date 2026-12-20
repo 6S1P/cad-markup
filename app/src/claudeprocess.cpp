@@ -1,4 +1,6 @@
 #include "claudeprocess.h"
+#include "providerchats.h"
+#include <QtConcurrent/QtConcurrentRun>
 
 #include <QBuffer>
 #include <QDir>
@@ -29,12 +31,41 @@ ClaudeProcess::~ClaudeProcess() {
   }
 }
 
-QString ClaudeProcess::resumeCommand() const { return QString("cd \"%1\"; claude --resume %2").arg(QDir::toNativeSeparators(cwd_), id_); }
+QString ClaudeProcess::resumeCommand() const {
+  auto quote = [](QString s) { return "'" + s.replace("'","''") + "'"; };
+  QString command = "claude --resume";
+  if (model_=="gpt") {
+    const auto cli = ProviderChats::executable();
+    if (cli.isEmpty()) command = "codex resume";
+    else command = (cli.endsWith(".js") ? QString("node ") : QString("& ")) +
+                   quote(QDir::toNativeSeparators(cli)) + " resume";
+  }
+  return "Set-Location -LiteralPath " + quote(QDir::toNativeSeparators(cwd_)) + "; " + command + " " + nativeId();
+}
 
 void ClaudeProcess::setModel(const QString& model) {
-  if (model == model_) return;
+  setOptions(model, codexModel_, {});
+}
+
+void ClaudeProcess::restoreCodexId(const QString& id) {
+  if (ProviderChats::validId(id)) codexId_ = id;
+}
+
+void ClaudeProcess::setOptions(const QString& model, const QString& codexModel, const QString& effort) {
+  if (busy_ || (model == model_ && codexModel == codexModel_ && effort == effort_)) return;
   model_ = model;
-  if (running() && !busy_) close();  // the next message starts it again with the new model
+  codexModel_ = codexModel;
+  effort_ = effort;
+  job_.clear();
+  if (running()) close();
+}
+
+QStringList ClaudeProcess::claudeArguments() const {
+  QStringList args;
+  args << (started_ ? "--resume" : "--session-id") << id_;
+  if (!model_.isEmpty() && model_ != "auto") args << "--model" << model_;
+  if (!effort_.isEmpty() && model_ != "auto") args << "--effort" << effort_;
+  return args;
 }
 
 QString ClaudeProcess::modelLabel(const QString& m) {
@@ -101,7 +132,7 @@ bool ClaudeProcess::start() {
   QJsonObject server{{"type", "http"}, {"url", mcpUrl_}, {"headers", QJsonObject{{"Authorization", "Bearer " + token_}}}};
   QJsonObject mcp{{"mcpServers", QJsonObject{{"cad", server}}}};
   QStringList args = {"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-                      "--include-partial-messages", "--name", name_,
+                      "--include-partial-messages",
                       // All of Claude Code's own tools plus the app's CAD tools (always allowed).
                       // Only the CAD server: the user's other MCP servers (KiCad alone has 250+
                       // tools) would be re-sent with every step and slow each one down
@@ -109,8 +140,8 @@ bool ClaudeProcess::start() {
                       "--mcp-config", QString::fromUtf8(QJsonDocument(mcp).toJson(QJsonDocument::Compact)),
                       "--strict-mcp-config",
                       "--allowedTools", "mcp__cad__*", "--permission-prompt-tool", "stdio"};
-  args << (started_ ? "--resume" : "--session-id") << id_;
-  if (!model_.isEmpty() && model_ != "auto") args << "--model" << model_;
+  if (!started_) args << "--name" << name_;
+  args << claudeArguments();
   job_.clear();  // a new process starts on the default model; route() sets it per message
   if (!systemPrompt_.isEmpty()) args << "--append-system-prompt" << systemPrompt_;
 
@@ -134,7 +165,7 @@ bool ClaudeProcess::start() {
     proc_->deleteLater();
     proc_ = nullptr;
     if (!pending_.isEmpty()) { pending_.clear(); emit permissionsDropped(); }
-    if (!gpt_) setBusy(false);
+    if (!gpt_ && model_ != "gpt") setBusy(false);
     if (was && !closing_) emit error(QString("Claude Code stopped (exit %1). %2").arg(code).arg(stderr_.trimmed().right(300)));
     closing_ = false;
   });
@@ -165,7 +196,10 @@ void ClaudeProcess::route(bool plan) {
 }
 
 QString ClaudeProcess::activeLabel() const {
-  if (model_ != "auto") return modelLabel(model_);
+  if (model_ != "auto") {
+    const QString label = model_=="gpt" ? (codexModel_.isEmpty() ? "Codex default" : codexModel_) : modelLabel(model_);
+    return label + (effort_.isEmpty() ? QString() : " · " + effort_);
+  }
   if (job_ == "edit") return "Auto · Sonnet, quick";
   if (job_ == "plan") return "Auto · default model, planning";
   return "Auto";
@@ -180,32 +214,26 @@ bool ClaudeProcess::isPlanning(const QString& text, bool emptyModel) {
   return words.match(text).hasMatch();
 }
 
-// Claude resumes its own turns. Ephemeral providers get the recent visible
-// dialogue each time, excluding tool output, screenshots and old model state.
+// Each provider resumes its own saved thread. Carry only new dialogue from the other provider.
 QString ClaudeProcess::withHistory(const QString& message) {
-  QString prior = model_ == "gpt" ? history_ : pendingClaude_;
+  QString prior = model_ == "gpt" ? pendingCodex_ : pendingClaude_;
   QString entry = "\nUser: " + message;
-  history_ = (history_ + entry).right(48000);
   if (model_ == "gpt") pendingClaude_ = (pendingClaude_ + entry).right(48000);
+  else pendingCodex_ = (pendingCodex_ + entry).right(48000);
   if (prior.isEmpty()) return message;
   return "Earlier conversation (context only):" + prior + "\n\nCurrent user request:\n" + message;
 }
 
 void ClaudeProcess::remember(const QString& reply) {
   QString entry = "\n" + modelLabel(model_) + ": " + reply;
-  history_ = (history_ + entry).right(48000);
   if (model_ == "gpt") pendingClaude_ = (pendingClaude_ + entry).right(48000);
+  else pendingCodex_ = (pendingCodex_ + entry).right(48000);
+  if (model_ == "gpt") pendingCodex_.clear();
   else pendingClaude_.clear();
 }
 
-void ClaudeProcess::sendGpt(const QString& prompt, const QList<QImage>& images) {
-  QString exe = QStandardPaths::findExecutable("codex");
-  if (exe.isEmpty()) {
-    emit error("Install Codex CLI and run codex login with ChatGPT.");
-    return;
-  }
-  auto files = std::make_shared<QTemporaryDir>();
-  QStringList args{"exec", "--ignore-user-config", "--ephemeral", "--json",
+QStringList ClaudeProcess::codexArguments() const {
+  QStringList args{"exec", "--ignore-user-config", "--json",
                    "--skip-git-repo-check", "--sandbox", "read-only",
                    "-c", "mcp_servers.cad.url=\"" + mcpUrl_ + "\"",
                    "-c", "mcp_servers.cad.bearer_token_env_var=\"CAD_MARKUP_AUTH\"",
@@ -213,10 +241,45 @@ void ClaudeProcess::sendGpt(const QString& prompt, const QList<QImage>& images) 
                    // Trust only this app's CAD server, as for Claude's mcp__cad__*.
                    "-c", "mcp_servers.cad.default_tools_approval_mode=\"approve\"",
                    "-c", "mcp_servers.cad.required=true"};
+  if (!codexModel_.isEmpty()) args << "--model" << codexModel_;
+  if (!effort_.isEmpty()) args << "-c" << "model_reasoning_effort=\"" + effort_ + "\"";
+  args << "resume";
+  return args;
+}
+
+void ClaudeProcess::sendGpt(const QString& prompt, const QList<QImage>& images) {
+  QString exe = ProviderChats::executable();
+  if (exe.isEmpty() || !QDir(cwd_).exists()) {
+    emit error(exe.isEmpty() ? "Install Codex CLI and run codex login with ChatGPT." : "Chat folder unavailable: " + cwd_);
+    setBusy(false);
+    return;
+  }
+  if (codexId_.isEmpty()) {
+    // Create a regular interactive thread so Codex's own picker can find it.
+    const auto ticket = ++creating_;
+    setBusy(true);
+    QtConcurrent::run(ProviderChats::createCodex, cwd_, name_, codexModel_, effort_)
+      .then(this, [this,ticket,prompt,images](const ProviderChats::Chat& chat) {
+        if (ticket != creating_ || !busy_) return;
+        if (!chat.error.isEmpty()) { emit error(chat.error); setBusy(false); return; }
+        codexId_ = chat.id;
+        // exec ignores user config, so pass the defaults the provider resolved
+        // when it created the thread and show those exact choices in the UI.
+        if (codexModel_.isEmpty()) codexModel_ = chat.model;
+        if (effort_.isEmpty()) effort_ = chat.effort;
+        emit startedChanged();
+        sendGpt(prompt,images);
+      });
+    return;
+  }
+  auto files = std::make_shared<QTemporaryDir>();
+  QStringList args = codexArguments();
+  if (exe.endsWith(".mjs") || exe.endsWith(".js")) { args.prepend(exe); exe = "node"; }
   for (int i = 0; i < images.size(); ++i) {
     QString path = files->filePath(QString("markup%1.png").arg(i));
     if (!files->isValid() || !images[i].save(path)) {
       emit error("Could not prepare the markup screenshot.");
+      setBusy(false);
       return;
     }
     args << "--image" << path;
@@ -264,8 +327,8 @@ void ClaudeProcess::sendGpt(const QString& prompt, const QList<QImage>& images) 
     setBusy(false);
   });
   setBusy(true);
-  child->start(exe, args << "-");
-  child->write((systemPrompt_ + "\n\n" + prompt).toUtf8());
+  child->start(exe, args << codexId_ << "-");
+  child->write((prompt + "\n\n[CAD Markup instructions]\n" + systemPrompt_).toUtf8());
   child->closeWriteChannel();
 }
 
@@ -286,6 +349,7 @@ void ClaudeProcess::send(const QString& text, const QList<QImage>& images, bool 
 }
 
 void ClaudeProcess::interrupt() {
+  if (model_=="gpt" && !gpt_ && busy_) { ++creating_; setBusy(false); return; }
   if (gpt_) {
     gpt_->setProperty("cancelled", true);
     gpt_->kill();
@@ -314,7 +378,12 @@ void ClaudeProcess::onLine(const QByteArray& line) {
   // working again, so the progress bar and status follow it.
   if (!busy_ && (type == "stream_event" || type == "assistant")) setBusy(true);
   if (type == "system") {
-    if (ev["subtype"].toString() == "init" && !started_) { started_ = true; emit startedChanged(); }
+    if (ev["subtype"].toString() == "init" && !closing_) {
+      if (model_.isEmpty()) model_ = ev["model"].toString();
+      if (model_!="auto" && effort_.isEmpty()) effort_ = ev["effortLevel"].toString();
+      started_ = true;
+      emit startedChanged();
+    }
   } else if (type == "stream_event") {
     QJsonObject e = ev["event"].toObject();
     QString et = e["type"].toString();

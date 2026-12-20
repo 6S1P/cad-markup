@@ -1,0 +1,100 @@
+{
+  "version": 1,
+  "units": "mm",
+  "parameters": {
+    "width": 40,
+    "height": 40,
+    "thickness": 5,
+    "rib_wall": 4
+  },
+  "design": {
+    "checks": [
+      {
+        "feature": "base",
+        "measure": "solids",
+        "equals": 1
+      },
+      {
+        "feature": "base",
+        "measure": "height",
+        "equals": "height"
+      }
+    ]
+  },
+  "features": [
+    {
+      "id": "foot",
+      "type": "sketch",
+      "name": "Foot profile",
+      "plane": "XY",
+      "entities": [
+        {
+          "type": "rectangle",
+          "corner": [
+            0,
+            -10
+          ],
+          "width": "width",
+          "height": 20
+        }
+      ]
+    },
+    {
+      "id": "base",
+      "type": "extrude",
+      "name": "Foot",
+      "sketch": "foot",
+      "depth": "thickness"
+    },
+    {
+      "id": "post",
+      "type": "sketch",
+      "name": "Upright profile",
+      "plane": "XY",
+      "entities": [
+        {
+          "type": "rectangle",
+          "corner": [
+            0,
+            -10
+          ],
+          "width": "thickness",
+          "height": 20
+        }
+      ]
+    },
+    {
+      "id": "upright",
+      "type": "extrude",
+      "name": "Upright",
+      "sketch": "post",
+      "depth": "height"
+    },
+    {
+      "id": "guide",
+      "type": "sketch",
+      "name": "Gusset slope",
+      "plane": "XZ",
+      "entities": [
+        {
+          "type": "line",
+          "a": [
+            "thickness",
+            "height-10"
+          ],
+          "b": [
+            "width-5",
+            "thickness"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "gusset",
+      "type": "rib",
+      "name": "Center gusset",
+      "sketch": "guide",
+      "thickness": "rib_wall"
+    }
+  ]
+}

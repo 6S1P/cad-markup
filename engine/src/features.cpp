@@ -1502,6 +1502,7 @@ std::string hole(Kernel& k, const Feature& f, const Params& p, State& st) {
     if (cboreD <= d) throw FeatureError("the counterbore must be wider than the hole", "use cbore_d > " + fmt(d));
     if (cboreDepth <= 0 || cboreDepth >= depth) throw FeatureError("the counterbore depth must be > 0 and less than the hole depth");
   }
+  st.drillFrame = fr;
   std::vector<Shape> drills;
   for (const auto& pt : pts) {
     Vec3 base = fr.toWorld(vec2(pt, p, "hole point"));

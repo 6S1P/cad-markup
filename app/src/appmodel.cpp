@@ -1,4 +1,5 @@
 #include "appmodel.h"
+#include "flex.h"
 
 #include <algorithm>
 
@@ -168,6 +169,7 @@ void AppModel::scheduleRebuild() {
       cad::Document d = cad::parseDocument(doc.dump());
       d.baseDir = baseDir;
       cad::RebuildResult rr = engine->rebuild(d);
+      if (d.rollback.empty()) r->designChecks=cad::designChecks(*kernel,d,rr);
       r->body = rr.body;
       r->faceOwner = rr.faceOwner;
       r->faceLook = rr.faceLook;
@@ -193,7 +195,10 @@ void AppModel::scheduleRebuild() {
       r->ms = rr.ms;
       if (r->body) {
         // Fill the shape's face/edge caches here, so the UI thread only reads them.
-        r->faceCount = int(kernel->faces(r->body).size());
+        const auto& faces=kernel->faces(r->body);
+        r->faceCount = int(faces.size());
+        for (size_t i=0;i<faces.size() && i<r->faceOwner.size();++i)
+          r->anchors.emplace(r->faceOwner[i],faces[i].centroid);
         kernel->edges(r->body);
         if (rr.parts.empty()) {
           r->volume = kernel->volume(r->body);

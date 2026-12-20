@@ -41,6 +41,9 @@ struct Applied {
 // the parser rejects, e.g. a reference to a later feature) `root` is left unchanged.
 Applied applyOps(json& root, const std::vector<json>& ops);
 
+// Build an atomic, undoable rename. A local driver is scoped to its own part.
+std::vector<json> renameParameter(const json& root, const std::string& part, const std::string& from, const std::string& to);
+
 // An empty document.
 json newDocument();
 

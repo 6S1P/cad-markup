@@ -1,5 +1,4 @@
-// The Claude chat sidebar. The app is a relay: messages go to a Claude session (one the
-// app starts with your Claude login, or one you connected from Claude), and that session
+// The chat sidebar sends messages to a native Codex or Claude Code session, which
 // changes the model through the app's CAD tools. Each AI turn's edits show as a change
 // card whose lines can be clicked (select) or undone one by one.
 //
@@ -9,6 +8,7 @@
 #pragma once
 
 #include <QComboBox>
+#include "providerchats.h"
 #include <QHash>
 #include <nlohmann/json.hpp>
 #include <vector>
@@ -81,6 +81,19 @@ private:
   ClaudeProcess* newAppSession(const QString& name = {}, const QString& model = QString("default"), const QString& cwd = {});
   void warm(ClaudeProcess* p);         // start Claude Code for a chat that was opened
   QString defaultModel() const;
+  void setupChatOptions(QVBoxLayout* layout);
+  void updateChatOptions();
+  void chooseChat();
+  void openProviderChat(const ProviderChats::Chat& chat);
+  void loadMessages(ClaudeProcess* p);
+  void showMessages(const QString& sid, const ProviderChats::Chat& chat);
+  QString defaultEffort(const QString& model) const;
+  QString defaultCodex() const;
+  QList<ProviderChats::Model> catalog_;
+  QSet<QString> historyRequested_;
+  QHash<QString,QString> lastReply_;  // per native thread, for explicit refresh without losing edit cards
+  QComboBox *providers_, *efforts_;
+  QToolButton* browseBtn_;
   void showMoreMenu();
   // "Editing #4 "Upright wall"" for a tool call, from its input.
   QString describeTool(const QString& name, const QJsonObject& input) const;

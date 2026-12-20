@@ -91,25 +91,38 @@ void Viewer::showPlate(const QString& id, const Plane& plane, const Section& s, 
   v.plane = plane;
   const int n = int(s.nodes.size());
   auto& mesh = v.overlay->faces;
-  mesh = new Graphic3d_ArrayOfTriangles(2 * n, 6 * int(s.triangles.size() + v.sides.size()), false, true);
-  for (int side : {1, -1})
-    for (int i = 0; i < n; ++i) {
-      v.points[i] = s.nodes[i] + f.displacement[i];
-      const double value = quantity == 0 ? f.stress[i] : quantity == 1 ? 100 * f.strain[i] : std::sqrt(f.displacement[i].norm2());
-      mesh->AddVertex(point(plane.lift(v.points[i], side * s.thickness / 2)), ramp(value / scale));
+  // Retain topology and update only attributes on each display tick.
+  const bool fresh = mesh.IsNull();
+  if (fresh)
+    mesh = new Graphic3d_ArrayOfTriangles(2*n, 6*int(s.triangles.size()+v.sides.size()),
+        Graphic3d_ArrayFlags_VertexColor | Graphic3d_ArrayFlags_AttribsMutable | Graphic3d_ArrayFlags_IndexesMutable);
+  for (int i=0; i<n; ++i) {
+    v.points[i] = s.nodes[i] + f.displacement[i];
+    const double value = quantity == 0 ? f.stress[i] : quantity == 1 ? 100 * f.strain[i] : std::sqrt(f.displacement[i].norm2());
+    const double fraction = value / scale;
+    const auto color = ramp(quantity == 0 ? std::sqrt(fraction) : fraction);
+    for (int side : {1,-1}) {
+      int index = i + 1 + (side == 1 ? 0 : n);
+      mesh->SetVertice(index,point(plane.lift(v.points[i],side*s.thickness/2)));
+      mesh->SetVertexColor(index,color);
     }
-  auto triangle = [&](int a, int b, int c) {
-    mesh->AddEdge(a + 1);
-    mesh->AddEdge(b + 1);
-    mesh->AddEdge(c + 1);
-  };
-  for (auto [a, b, c] : s.triangles) {
-    triangle(a, b, c);
-    triangle(n + a, n + c, n + b);
   }
-  for (auto [a, b] : v.sides) {
-    triangle(a, n + a, n + b);
-    triangle(a, n + b, b);
+  if (fresh) {
+    auto triangle = [&](int a, int b, int c) {
+      mesh->AddEdge(a + 1);
+      mesh->AddEdge(b + 1);
+      mesh->AddEdge(c + 1);
+    };
+    for (auto [a, b, c] : s.triangles) {
+      triangle(a, b, c);
+      triangle(n + a, n + c, n + b);
+    }
+    for (auto [a, b] : v.sides) {
+      triangle(a, n + a, n + b);
+      triangle(a, n + b, b);
+    }
+  } else {
+    mesh->Attributes()->Invalidate();
   }
   // Trace both sides so the stops and grips can be read from either face.
   auto lines = [&](auto& array, int count, auto emitLines) {

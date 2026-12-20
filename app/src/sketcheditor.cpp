@@ -196,6 +196,8 @@ QString relationGlyph(const std::string& type) {
 
 }  // namespace
 
+void SketchEditor::constrainField(json& entity,const std::string& field) { fixValues(entity,{field}); }
+
 SketchEditor::SketchEditor(Viewer* viewer)
     : QWidget(viewer->window(), Qt::Tool | Qt::FramelessWindowHint), viewer_(viewer) {
   setMouseTracking(true);
@@ -2392,6 +2394,18 @@ void SketchEditor::editDimension(int index) {
   // The value box at the dimension (SolidWorks' Modify box): a number, or an expression such as
   // w/2 (anything that is not a plain number is kept as an expression).
   const QPointF at = dimension.shown ? dimension.hit.center() : lastPressPx_;
+  QString path=dimension.path;
+  if (dimension.kind==Dimension::Kind::Relation) path+=".value";
+  if (dimension.kind==Dimension::Kind::Circle && path.isEmpty()) path=QString("entities.%1.r").arg(dimension.entity);
+  if (!path.isEmpty() && dimension.kind!=Dimension::Kind::Line) {
+    const auto& original=dimension.kind==Dimension::Kind::Relation ?
+      feature_["relations"][dimension.path.section('.',1,1).toInt()]["value"] :
+      feature_["entities"][dimension.entity][path.section('.',-1).toStdString()];
+    if (original.is_string()) {
+      emit modifyRequested(QString::fromStdString(feature_.value("id","")),path,mapToGlobal(at.toPoint()));
+      return;
+    }
+  }
   askValue(at, expression, [this, index](const QString& text) {
     bool isNumber = false;
     text.trimmed().toDouble(&isNumber);
@@ -2751,6 +2765,9 @@ bool SketchEditor::setDimensionText(int index, const QString& text, bool express
                                                                     : e["segments"][dimension.segment - 1]["arc"]["to"]);
         b = point(e["segments"][dimension.segment]["line"]);
       }
+      const auto& end=e.value("type","")=="line"?e["b"]:e["segments"][dimension.segment]["line"];
+      if (end.at(0).is_string() || end.at(1).is_string() || entered.is_string())
+        throw std::runtime_error("Use a driving Smart Dimension to preserve endpoint equations");
       const QPointF direction = unit(b - a);
       if (direction == QPointF()) return false;
       const json endpoint = json::array({a.x() + direction.x() * evaluated, a.y() + direction.y() * evaluated});

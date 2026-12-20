@@ -24,6 +24,7 @@ class QTcpServer;
 
 struct RelaySession {
   QString id, name;
+  QString provider, model, effort;  // reported by a connected client, if available
   QString kind = "bridge";  // "bridge" (connected from Claude) or "app" (started by the app)
   qint64 lastSeen = 0;
   bool listening = false;   // waiting in cad_listen
