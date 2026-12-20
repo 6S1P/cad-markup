@@ -1,0 +1,140 @@
+{
+  "version": 1,
+  "units": "mm",
+  "parameters": {
+    "width": 90,
+    "height": 65,
+    "thickness": 6,
+    "bolt_pitch": 47,
+    "shaft": 24,
+    "edge_radius": 4
+  },
+  "design": {
+    "parameters": {
+      "width": {
+        "label": "Plate width",
+        "unit": "mm",
+        "range": [
+          76,
+          110
+        ]
+      },
+      "height": {
+        "label": "Plate height",
+        "unit": "mm",
+        "range": [
+          60,
+          80
+        ]
+      },
+      "thickness": {
+        "label": "Plate thickness",
+        "unit": "mm"
+      },
+      "bolt_pitch": {
+        "label": "Motor bolt spacing",
+        "unit": "mm",
+        "fixed": true
+      },
+      "shaft": {
+        "label": "Shaft opening",
+        "unit": "mm",
+        "fixed": true
+      },
+      "edge_radius": {
+        "label": "Corner radius",
+        "unit": "mm"
+      }
+    },
+    "checks": [
+      {
+        "feature": "bolts",
+        "measure": "pitch",
+        "equals": "bolt_pitch"
+      },
+      {
+        "feature": "bolts",
+        "measure": "center_x",
+        "equals": 0
+      },
+      {
+        "feature": "bore",
+        "measure": "diameter",
+        "equals": "shaft"
+      },
+      {
+        "feature": "plate",
+        "measure": "width",
+        "equals": "width"
+      }
+    ]
+  },
+  "features": [
+    {
+      "id": "outline",
+      "type": "sketch",
+      "name": "Mount profile",
+      "plane": "XY",
+      "entities": [
+        {
+          "type": "rectangle",
+          "width": "width",
+          "height": "height"
+        }
+      ]
+    },
+    {
+      "id": "plate",
+      "type": "extrude",
+      "name": "Mounting plate",
+      "sketch": "outline",
+      "depth": "thickness"
+    },
+    {
+      "id": "bore",
+      "type": "hole",
+      "name": "Shaft clearance",
+      "plane": "XY",
+      "offset": "thickness",
+      "d": "shaft",
+      "through": true,
+      "points": [
+        [
+          0,
+          0
+        ]
+      ],
+      "folder": "Motor interface"
+    },
+    {
+      "id": "bolts",
+      "type": "hole",
+      "name": "Motor bolt pair",
+      "plane": "XY",
+      "offset": "thickness",
+      "size": "M4",
+      "through": true,
+      "points": [
+        [
+          "-bolt_pitch/2",
+          0
+        ],
+        [
+          "bolt_pitch/2",
+          0
+        ]
+      ],
+      "folder": "Motor interface"
+    },
+    {
+      "id": "edge",
+      "type": "fillet",
+      "name": "Corner rounds",
+      "r": "edge_radius",
+      "edges": {
+        "feature": "plate",
+        "parallel": "z"
+      }
+    }
+  ]
+}
