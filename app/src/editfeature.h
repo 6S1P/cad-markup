@@ -35,6 +35,7 @@ public:
   QString pickKind() const;
 
 signals:
+  void modifyRequested(QString id, QString path, QPoint at);
   void editOps(const OpList& ops, const QString& label);
   void accepted();
   void cancelled();

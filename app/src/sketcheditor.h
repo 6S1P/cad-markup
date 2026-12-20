@@ -79,6 +79,7 @@ public:
   int polygonSides() const { return polygonSides_; }
 
 signals:
+  void modifyRequested(QString id, QString path, QPoint at);
   void toolChanged(const QString& tool);
   void editOps(const OpList& ops, const QString& label);
 

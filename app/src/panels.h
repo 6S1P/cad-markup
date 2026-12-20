@@ -67,6 +67,8 @@ public:
 
 signals:
   void selectionIds(const QStringList& ids);
+  void dimensionsRequested(const QString& id);
+  void parameterRequested(const QString& key);
   void editFeatureRequested(const QString& id);
   void editSketchRequested(const QString& id);
   void editOps(const OpList& ops, const QString& label);
@@ -112,7 +114,7 @@ private:
   void addSourceTree(QTreeWidgetItem* importRow, const cad::json& f, const QString& dir, QStringList ancestors, int depth,
                      const QString& key, int nesting);
   void toggleCollapsed(const QString& key);
-  QSet<QString> collapsed_;  // part / folder rows that are closed (kept across refreshes)
+  QSet<QString> collapsed_{"design"};  // part / folder rows that are closed (kept across refreshes)
   QSet<QString> seenKeys_;   // copies groups and imported trees seen so far: they start closed
   QString baseDir_;
   QSet<QString> isolated_;  // isolated parts (with what is inside them)
@@ -138,6 +140,7 @@ public:
 
 signals:
   void editOps(const OpList& ops, const QString& label);
+  void modifyRequested(QString id, QString path, QPoint at);
   void repairRequested(const QString& id);
 
 private:
@@ -165,8 +168,10 @@ public:
 
 signals:
   void editOps(const OpList& ops, const QString& label);
+  void parameterRequested(const QString& key);
 
 private:
+  cad::json doc_;
   static cad::json paramOp(const QString& label, const cad::json& value);
   QTableWidget* table_;
   bool refreshing_ = false;

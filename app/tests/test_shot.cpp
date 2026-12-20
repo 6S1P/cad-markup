@@ -317,7 +317,7 @@ int main(int argc, char** argv) {
           "feature debounce: the second pending field is previewed after the first field finishes");
   }
   // Numeric fields show evaluated values, expose raw expressions only in advanced mode,
-  // and write a local number instead of guessing which parameter to change.
+  // and prevent accidental replacement of linked values.
   {
     QString base = tmp.filePath("feature-numeric");
     QProcess p;
@@ -336,8 +336,8 @@ int main(int argc, char** argv) {
     QJsonObject edit = rep["numericEdit"].toObject();
     check(edit["normal"].toString() == "2" && edit["expression"].toString() == "fillet_radius",
           "feature numeric: normal mode shows 2 and advanced mode shows fillet_radius");
-    check(rep["numericSaved"].isDouble() && rep["numericSaved"].toDouble() == 2.5,
-          "feature numeric: a normal edit writes the local numeric value");
+    check(edit["protected"].toBool() && rep["numericSaved"].toString()=="fillet_radius",
+          "feature numeric: a linked field cannot overwrite its driver");
   }
   // Ask AI to fix sends the preserved feature value and repair policy through the real chat path.
   {
@@ -649,6 +649,34 @@ int main(int argc, char** argv) {
     QFile rf(base + "-report.json");
     return rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
   };
+  {
+    const auto bracket=examples.filePath("bracket.cad.json");
+    const auto changed=commandRun("dimensions",bracket,
+        "treedouble=base;wait=450;modify=depth:default:8;checkpoint=shared;undo;checkpoint=undo;redo;"
+        "modify=depth:cancel:10;checkpoint=cancel;modify=depth:#:7;wait=700");
+    auto checkpoint=[&](QString name) {
+      QFile f(tmp.filePath("command-dimensions-"+name+".json"));
+      return f.open(QIODevice::ReadOnly)?QJsonDocument::fromJson(f.readAll()).object():QJsonObject();
+    };
+    const auto shared=checkpoint("shared");
+    check(shared["dimensionFeature"]=="base" && shared["editing"].toString().isEmpty() &&
+          shared["drivers"].toObject()["t"].toDouble()==8,"double-click edits the shared driver on the full model");
+    check(checkpoint("undo")["drivers"].toObject()["t"].toDouble()==5 &&
+          checkpoint("cancel")["drivers"].toObject()["t"].toDouble()==8,"undo, redo and preview cancellation preserve the driver");
+    bool detached=false;
+    for (const auto& value : changed["dimensions"].toArray()) {
+      const auto d=value.toObject();
+      if (d["path"]=="depth") detached=d["raw"].toDouble()==7;
+    }
+    check(detached && changed["drivers"].toObject()["t"].toDouble()==8,
+          "make independent only detaches the selected depth");
+    const auto equations=commandRun("modify-equation",bracket,
+        "treedouble=base_holes;wait=500;modify=points.0.0:default:=-w/2 + 9;wait=600");
+    bool linked=false;
+    for (const auto& value : equations["dimensions"].toArray())
+      linked |= value.toObject()["raw"].toString()=="-w/2 + 9";
+    check(linked && equations["drivers"].toObject()["w"].toDouble()==60,"editing a hole equation keeps its driver");
+  }
   auto hasFeature = [](const QJsonObject& rep, const QString& name) {
     for (const QJsonValue& f : rep["docFeatures"].toArray())
       if (f.toObject()["name"].toString() == name) return true;

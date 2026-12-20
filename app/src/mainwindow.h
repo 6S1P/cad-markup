@@ -18,6 +18,8 @@
 #include "markup.h"
 
 class Viewer;
+class Dimensions;
+struct ModelDimension;
 class CommandBar;
 class SketchEditor;
 class FeatureTree;
@@ -261,6 +263,11 @@ private:
   bool drawing3d_ = false;  // Instant3D: the extrude whose end face is selected (its arrow drags its depth)
   QSet<QString> fadedForContext_;
   void setEditDepth(double depth);
+  void setEditRadiusForTest(double value);
+  void showDimensions(const QString& id);
+  void modifyField(const QString& id, const QString& path, const QPoint& anchor);
+  void modify(ModelDimension d, QPoint anchor);
+  Dimensions* dimensions_ = nullptr;
   void closeEditForExternal(const QString& reason);
   void refreshEditSelection(BuildPtr build);
   void toggleEditPick(int index);
