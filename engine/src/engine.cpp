@@ -243,6 +243,7 @@ RebuildResult Engine::rebuild(const Document& in) {
         auto sketch = st.sketches.find(f.id);
         if (sketch != st.sketches.end()) out.frames[f.id] = sketch->second->profile.frame;
       }
+      if (f.type == "hole" && fs.status == "ok") out.frames[f.id] = st.drillFrame;
       if (f.type == "plane" && st.planes.count(f.id)) out.frames[f.id] = st.planes.at(f.id);
       if ((f.type == "axis" || f.type == "point") && st.axes.count(f.id)) out.axes[f.id] = {st.axes.at(f.id).point, st.axes.at(f.id).dir};
       if (f.type == "coordinate_system")
