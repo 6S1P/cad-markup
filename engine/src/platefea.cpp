@@ -177,6 +177,9 @@ struct Plate::Impl {
   SimplicialLDLT<SparseMatrix<double>> tangent;
   SparseMatrix<double> stiffness;
   std::vector<std::array<int, 36>> slots;
+  // Lower bound to try after a failed unshifted factorization. A successful
+  // unshifted factorization always wins, even when the last step buckled.
+  double lastShift = 0;
   std::map<int, VectorXd> columns;
 
   Impl(Section section, double E, double nu) : mesh(std::move(section)), fixed(mesh.nodes.size()) {
@@ -297,12 +300,52 @@ struct Plate::Impl {
     }
     // Stabilize compressive buckling directions only in the search matrix.
     // Residuals and reported stress always use the unmodified energy.
-    for (double shift = 0; shift < 1e4; shift = shift ? 10 * shift : 1e-5) {
+    for (double shift = 0; shift < 1e4; shift = shift ? 10 * shift : std::max(1e-5, lastShift / 10)) {
       if (shift) stiffness.diagonal().array() += shift;
       tangent.factorize(stiffness);
-      if (tangent.info() == Success && tangent.vectorD().minCoeff() > 0) return true;
+      if (tangent.info() == Success && tangent.vectorD().minCoeff() > 0) {
+        lastShift = shift;
+        return true;
+      }
     }
     return false;
+  }
+
+  // A point reaction has a single nonzero entry. In the forward solve only
+  // its ancestors in the elimination tree can change. The first row below
+  // each diagonal is its parent (the LDLT factor is column-major).
+  using Column = std::vector<std::pair<int,double>>;
+  Column forward(int dof) const {
+    Column column;
+    const auto& L = tangent.matrixL().nestedExpression();
+    VectorXd v = VectorXd::Zero(L.rows());
+    int j = tangent.permutationP().indices()[dof];
+    v[j] = 1;
+    while (true) {
+      column.emplace_back(j, v[j]);
+      const int first = L.outerIndexPtr()[j], end = L.outerIndexPtr()[j + 1];
+      if (first == end) break;
+      for (int k = first; k < end; ++k) v[L.innerIndexPtr()[k]] -= L.valuePtr()[k] * v[j];
+      j = L.innerIndexPtr()[first];
+    }
+    return column;
+  }
+
+  // e_i^T K^-1 e_j is a weighted dot product of two sparse L^-1 P columns.
+  // Do one back substitution for the combined load, not two per rim node.
+  double coupling(const Column& x,const Column& y,const VectorXd& diagonal) const {
+    auto a=x.begin(),b=y.begin();
+    double sum = 0;
+    while(a!=x.end() && b!=y.end()){
+      if (a->first < b->first) ++a;
+      else if (b->first < a->first) ++b;
+      else {
+        sum += a->second * b->second / diagonal[a->first];
+        ++a;
+        ++b;
+      }
+    }
+    return sum;
   }
 
   Field recover(const VectorXd& u, bool large = false) const {
@@ -494,6 +537,11 @@ Field Plate::bend(const std::vector<Grip>& grips, const std::vector<Stop>& stops
   Field failed;
   failed.converged = false;
   const double tol = std::max(0.0002, section().pitch * 0.001);
+  std::vector<std::pair<int,int>> candidates;
+  if (previous)
+    for (const auto& c : previous->reactions)
+      if (c.stop >= 0 && c.stop < int(stops.size()) && c.node >= 0 && c.node < n)
+        candidates.emplace_back(c.node, c.stop);
   for (int iteration = 0; iteration < 40; ++iteration) {
     if (!m.linearize(u, residual)) return failed;
     VectorXd free = m.tangent.solve(residual), step = free;
@@ -513,10 +561,37 @@ Field Plate::bend(const std::vector<Grip>& grips, const std::vector<Stop>& stops
     }
     const int prescribed = int(rows.size());
     const bool frictional = friction > 0 && previous && priorStops;
-    std::map<int, VectorXd> columns;
-    auto column = [&](int dof) -> const VectorXd& {
+    // Reuse the contact patch, never a stale normal or reaction. The
+    // active-set loop still releases tension and sweeps the entire rim.
+    auto contact = [&](int i, int j, Point p, Point d, double gap, Point trial) {
+      Point normal = d * (1 / gap);
+      Row row{i, normal, normal.dot(trial) + gap - stops[j].clearance, m.compliance[i], j};
+      if (frictional) {
+        Point anchor = carry(points[i] + previous->displacement[i], priorStops->at(j), stops[j]);
+        row.slip = Point{-normal.y, normal.x}.dot(anchor-p);
+      }
+      return row;
+    };
+    for (auto [i,j] : candidates) {
+      if (stops[j].edges.empty()) continue;
+      Point p = points[i] + at(u,i), d = surfaces[j].correction(p,p);
+      double gap = std::sqrt(d.norm2());
+      if (gap > stops[j].clearance + tol) rows.push_back(contact(i,j,p,d,gap,{}));
+    }
+    const VectorXd diagonal = m.tangent.vectorD();
+    std::map<int,Impl::Column> columns;
+    auto column = [&](int dof) -> const Impl::Column& {
       auto [it, added] = columns.try_emplace(dof);
-      if (added) it->second = m.tangent.solve(VectorXd::Unit(2 * n, dof));
+      if (added) it->second = m.forward(dof);
+      return it->second;
+    };
+    std::map<std::pair<int,int>,Matrix2d> blocks;
+    auto response = [&](int i,int j) -> const Matrix2d& {
+      auto [it,add] = blocks.try_emplace(std::make_pair(i,j));
+      if (add)
+        for(int x=0;x<2;++x)
+          for(int y=0;y<2;++y)
+            it->second(x,y) = m.coupling(column(2*i+x),column(2*j+y),diagonal);
       return it->second;
     };
     auto perp = [](Point d) { return Point{-d.y, d.x}; };
@@ -539,12 +614,11 @@ Field Plate::bend(const std::vector<Grip>& grips, const std::vector<Stop>& stops
       for (int i = 0; i < size; ++i) {
         auto& a = eq[i];
         Point d = a.dir + perp(a.dir) * (a.sliding * friction);
-        const auto& x = column(2 * a.node);
-        const auto& y = column(2 * a.node + 1);
         b[i] = a.target - a.dir.dot(at(free, a.node));
         for (int j = 0; j < size; ++j) {
           int k = eq[j].node;
-          A(j, i) = eq[j].dir.dot(at(x, k) * d.x + at(y, k) * d.y);
+          Vector2d v = response(k,a.node) * Vector2d(d.x,d.y);
+          A(j, i) = eq[j].dir.dot({v.x(),v.y()});
         }
         A(i, i) += a.softness;
       }
@@ -567,11 +641,16 @@ Field Plate::bend(const std::vector<Grip>& grips, const std::vector<Stop>& stops
           rows.erase(rows.begin() + release);
           continue;
         }
+        VectorXd load = VectorXd::Zero(2*n);
         for (int i = 0; i < size; ++i) {
           auto& a = eq[i];
           Point d = (a.dir + perp(a.dir) * (a.sliding * friction)) * forces[i];
-          step += column(2 * a.node) * d.x + column(2 * a.node + 1) * d.y;
+          for (auto [j,v] : column(2*a.node)) load[j]+=v*d.x;
+          for (auto [j,v] : column(2*a.node+1)) load[j]+=v*d.y;
         }
+        load.array() /= diagonal.array();
+        m.tangent.matrixU().solveInPlace(load);
+        step += m.tangent.permutationPinv()*load;
       }
       if (frictional) {
         bool stick = false;
@@ -597,13 +676,8 @@ Field Plate::bend(const std::vector<Grip>& grips, const std::vector<Stop>& stops
           if (gap <= depth + stops[j].clearance) continue;
           if (std::any_of(rows.begin() + prescribed, rows.end(), [&](const Row& a) { return a.node == i && a.stop == j; }))
             continue;
-          Point normal = correction * (1 / gap);
           depth = gap - stops[j].clearance;
-          worst = {i, normal, normal.dot(at(step, i)) + depth, m.compliance[i], j};
-          if (frictional) {
-            Point anchor = carry(points[i] + previous->displacement[i], priorStops->at(j), stops[j]);
-            worst.slip = perp(normal).dot(anchor - p);
-          }
+          worst = contact(i,j,p,correction,gap,at(step,i));
         }
       }
       if (worst.node < 0) {
@@ -627,6 +701,8 @@ Field Plate::bend(const std::vector<Grip>& grips, const std::vector<Stop>& stops
       rows.push_back(worst);
     }
     if (!settled) return failed;
+    candidates.clear();
+    for (int i = prescribed; i < int(rows.size()); ++i) candidates.emplace_back(rows[i].node, rows[i].stop);
     // Limit rotation per update. Dampen oscillations between nearby facets.
     u += step * std::min(iteration < 7 ? 1. : 0.5, 2. / step.cwiseAbs().maxCoeff());
   }
