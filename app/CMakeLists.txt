@@ -28,6 +28,7 @@ add_executable(cadmarkup WIN32
   src/mainwindow.cpp
   src/relay.cpp
   src/chatpanel.cpp
+  src/chatsettings.cpp
   src/claudeprocess.cpp
   src/providerchats.cpp
   src/sheet.cpp
