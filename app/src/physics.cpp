@@ -31,6 +31,36 @@ bool usable(const Field& field) {
   return field.converged && !field.strain.empty() && *std::max_element(field.strain.begin(), field.strain.end()) <= 0.05;
 }
 
+using Poses = std::map<std::string, cad::Frame>;
+
+Poses between(const Poses& start, const Poses& end, double t) {
+  if (t >= 1) return end;
+  Poses poses = start;
+  for (const auto& [id, b] : end) {
+    const auto& a = start.at(id);
+    auto& f = poses.at(id);
+    f.origin = a.origin * (1-t) + b.origin * t;
+    f.xdir = cad::normalized(a.xdir * (1-t) + b.xdir * t);
+    f.normal = cad::normalized(cad::cross(f.xdir, a.ydir * (1-t) + b.ydir * t));
+    f.ydir = cad::cross(f.normal, f.xdir);
+  }
+  return poses;
+}
+
+struct Sample {
+  Poses poses;
+  Field field;
+};
+
+struct Solve {
+  Poses frames;
+  std::vector<Grip> grips;
+  std::shared_ptr<Sample> last;
+  double fraction = 0, increment = 1, maxIncrement = 1, peak = 0;
+  double friction = 0, limit = 0;
+  bool reset = false;
+};
+
 struct InitialPlate {
   Study study;
   Field field;
@@ -109,6 +139,16 @@ struct MainWindow::PhysicsSession {
   std::map<std::string, cad::Frame> poses;
   Field field;
   std::vector<Grip> grips;
+  // Only converged final positions enter poses and field. Render samples
+  // can lag them by one interval and never feed the next contact solve.
+  std::shared_ptr<Solve> work;
+  std::optional<std::vector<Grip>> pendingGrip;
+  std::shared_ptr<Sample> from, target, shown;
+  std::set<std::string> moving;
+  QTimer* timer = nullptr;
+  QElapsedTimer interval, blend;
+  int duration = 48;
+  json metrics;
   int active = -1;
   Point start;
   QFrame* panel = nullptr;
@@ -233,6 +273,12 @@ void MainWindow::beginPhysics(const QString& part) {
                                    .arg(number(s->study.plate->section().pitch))
                                    .arg(number(0.3 * s->study.plate->section().pitch)));
               layout->addWidget(info);
+              s->timer = new QTimer(panel);
+              s->timer->setTimerType(Qt::PreciseTimer);
+              s->timer->setInterval(16);
+              connect(s->timer, &QTimer::timeout, panel, [this, s] {
+                if (physics_ == s) paintPhysics();
+              });
               s->mode = new QComboBox;
               s->mode->addItems({"Position", "Spring drag"});
               s->mode->setToolTip("Position prescribes the grab point. Spring uses 20 N/mm and limits the drive at contact.");
@@ -271,6 +317,11 @@ void MainWindow::beginPhysics(const QString& part) {
                 a->setChecked(stop.enabled);
                 connect(a, &QAction::toggled, panel, [this, &stop, a, s](bool enabled) {
                   if (physics_ != s) return;
+                  if (s->work || dragBusy_) {
+                    QSignalBlocker block(a);
+                    a->setChecked(!enabled);
+                    return;
+                  }
                   stop.enabled = enabled;
                   if (!s->solve(s->grips)) {
                     QSignalBlocker block(a);
@@ -315,20 +366,17 @@ void MainWindow::beginPhysics(const QString& part) {
               });
               connect(s->reset, &QPushButton::clicked, panel, [this, s] {
                 if (physics_ != s) return;
-                auto previous = s->poses;
-                s->poses = s->study.rest;
-                if (s->solve({}, true)) {
-                  s->active = -1;
-                  s->peak = 0;
-                  s->latch->setChecked(false);
-                  dragPending_.reset();
-                  dragDoc_.reset();
-                  dragFrames_.clear();
-                  dragActive_ = false;
-                  viewer_->clearPartMotion(false);
-                } else
-                  s->poses = std::move(previous);
-                displayPhysics();
+                // Invalidate any in-flight result before queuing a fresh preload.
+                // onKernel serializes access to the plate's sparse factorization.
+                dragPending_.reset();
+                dragDoc_.reset();
+                dragActive_ = false;
+                s->active = -1;
+                s->pendingGrip.reset();
+                s->timer->stop();
+                s->work = std::make_shared<Solve>();
+                s->work->reset = true;
+                solvePhysicsStep();
               });
               if (!s->study.linkedHinges.empty()) {
                 s->sync = new QCheckBox(QString("Match %1 hinge turns").arg(s->study.linkedHinges.size()));
@@ -339,8 +387,9 @@ void MainWindow::beginPhysics(const QString& part) {
               connect(s->release, &QPushButton::clicked, panel, [this, s] {
                 if (physics_ != s) return;
                 s->active = -1;
-                s->solve({});
-                displayPhysics();
+                if (s->work && s->work->reset) return;
+                s->pendingGrip.emplace();
+                if (!dragBusy_) solvePhysicsStep();
               });
               s->message = new QLabel;
               s->message->setStyleSheet("color:#ffcf85");
@@ -381,6 +430,13 @@ void MainWindow::beginPhysics(const QString& part) {
 
 void MainWindow::endPhysics() {
   if (!physics_) return;
+  if (physics_->timer) physics_->timer->stop();
+  if (physics_->work) dragBusy_ = false;
+  if (!physics_->moving.empty()) {
+    Poses final;
+    for (auto& id : physics_->moving) final[id] = physics_->poses.at(id);
+    showDragFrames(final, false);
+  }
   if (auto* panel = physics_->panel) {
     panel->hide();
     panel->deleteLater();
@@ -397,7 +453,7 @@ void MainWindow::setPhysicsDrag(cad::DragRequest& request) const {
   if (physics_->sync && physics_->sync->isChecked()) request.synchronizedTurns = physics_->study.linkedHinges;
 }
 
-void MainWindow::displayPhysics() {
+void MainWindow::displayPhysics(bool immediate) {
   if (!physics_ || !physics_->ready()) return;
   auto& s = *physics_;
   const auto& f = s.field;
@@ -431,6 +487,16 @@ void MainWindow::displayPhysics() {
                                             : "Drag the plate or an arm");
   s.release->setEnabled(!s.grips.empty());
   s.panel->adjustSize();
+  if (!immediate) return;
+  s.timer->stop();
+  if (s.target && !s.moving.empty()) {
+    Poses frames;
+    for (const auto& id : s.moving) frames[id] = s.poses.at(id);
+    showDragFrames(frames,false);
+  }
+  s.shown = std::make_shared<Sample>(Sample{s.poses,s.field});
+  s.from.reset();
+  s.target.reset();
   std::vector<int> markers;
   for (auto g : s.grips) markers.push_back(g.node);
   viewer_->showPlate(s.id, s.plane(), s.study.plate->section(), f, s.study.stops(s.poses), markers, q, scale);
@@ -439,7 +505,9 @@ void MainWindow::displayPhysics() {
 bool MainWindow::dragPlate(const QString& id, const P3& grab, const P3& point, const P3& dir, bool finished) {
   auto& s = *physics_;
   if (!s.ready()) return true;
+  if (s.work && s.work->reset) return true;
   if (id != s.id) return false;
+  if (dragBusy_ && (!s.work || !s.work->frames.empty())) return true;
   auto plane = s.plane();
   cad::Vec3 o{point[0], point[1], point[2]}, d{dir[0], dir[1], dir[2]}, g{grab[0], grab[1], grab[2]};
   const double angle = cad::dot(d, plane.frame.normal);
@@ -462,67 +530,193 @@ bool MainWindow::dragPlate(const QString& id, const P3& grab, const P3& point, c
   if (!finished || s.hold->isChecked()) {
     targets.push_back({s.active, s.start + delta, s.mode->currentIndex() ? springRate : 0});
   }
-  s.solve(targets);
+  s.pendingGrip = std::move(targets);
   if (finished) s.active = -1;
-  displayPhysics();
+  if (!dragBusy_) solvePhysicsStep();
   return true;
 }
 
-// Move the plate and the selected rigid sections in short steps. Commit the
-// solved assembly pose as a whole, never a partially interpolated mate state.
-bool MainWindow::advancePhysics(const std::map<std::string, cad::Frame>& frames) {
+bool MainWindow::physicsMoving() const {
+  return physics_ && physics_->ready() && (physics_->work || physics_->timer->isActive());
+}
+
+void MainWindow::animatePhysics() {
   auto& s = *physics_;
-  if (!s.ready()) return false;
-  if (s.latch->isChecked()) {
-    noteStatus("Assumed latch · drag both hooks clear or turn off the catch.");
-    return false;
+  // Retarget from what was actually drawn. If input outruns the display,
+  // skip the old target instead of accumulating a playback queue.
+  s.from = s.shown;
+  s.target = s.work->last;
+  const auto elapsed = s.interval.isValid() ? s.interval.elapsed() : 0;
+  if (elapsed > 0 && elapsed < 400)
+    s.duration = std::clamp(int((s.duration + 2 * elapsed) / 3), 32, 120);
+  // A changing contact patch often needs more solver iterations.
+  if (s.target->field.contacts > 4) s.duration = std::max(s.duration,80);
+  s.interval.start();
+  s.blend.start();
+  if (!s.timer->isActive()) s.timer->start();
+}
+
+void MainWindow::paintPhysics() {
+  auto& s = *physics_;
+  if (!s.target) return;
+  // Keep some of the solved interval in reserve while the next contact
+  // increment is pending. Slow down approaching the target, never extrapolate
+  // past a stop. Finish exactly at the solved state on release.
+  const double phase = double(s.blend.elapsed()) / s.duration;
+  const double t = (s.work || dragBusy_) && phase > 0.5 ? 1. - 0.25 / phase : std::min(1.,phase);
+  if (t >= 1) {
+    s.timer->stop();
+    s.shown = std::move(s.target);
+    s.from.reset();
+  } else {
+    const auto& a = *s.from;
+    const auto& b = *s.target;
+    s.shown = std::make_shared<Sample>(a);
+    s.shown->poses = between(a.poses, b.poses, t);
+    auto& f = s.shown->field;
+    f.maxMove += (b.field.maxMove - f.maxMove) * t;
+    for (size_t i = 0; i < f.displacement.size(); ++i) {
+      f.displacement[i] = a.field.displacement[i] * (1-t) + b.field.displacement[i] * t;
+      f.stress[i] += (b.field.stress[i] - f.stress[i]) * t;
+      f.strain[i] += (b.field.strain[i] - f.strain[i]) * t;
+    }
   }
+  const auto& poses = s.shown->poses;
+  Poses moving;
+  for (const auto& id : s.moving) moving[id] = poses.at(id);
+  if (!moving.empty()) showDragFrames(moving,false);
+  const int q = s.quantity->currentIndex();
+  const auto& field = s.shown->field;
+  const double scale = q == 0 ? std::max(10., s.peak) : std::max(0.01, q == 1 ?
+      100 * *std::max_element(field.strain.begin(), field.strain.end()) : field.maxMove);
+  std::vector<int> markers;
+  for (auto g : s.grips) markers.push_back(g.node);
+  viewer_->showPlate(s.id, placed(s.study.local,poses.at(s.study.part)), s.study.plate->section(), field,
+                     s.study.stops(poses), markers, q, scale);
+}
+
+void MainWindow::advancePhysics(const Poses& frames) {
+  auto& s = *physics_;
+  if (!s.ready() || s.latch->isChecked()) {
+    noteStatus("Assumed latch · drag both hooks clear or turn off the catch.");
+    if (dragPending_) runPartDrag();
+    return;
+  }
+  auto w = std::make_shared<Solve>();
+  w->frames = frames;
+  w->grips = s.grips;
+  w->limit = s.mode->currentIndex() ? s.limit->value() : 0;
   try {
-    const auto& study = s.study;
     auto end = s.poses;
-    for (const auto& [id, f] : frames) end[id] = f;
-    auto first = study.stops(s.poses), last = study.stops(end);
+    for (auto& [id, f] : frames) end.at(id) = f;
+    auto first = s.study.stops(s.poses), last = s.study.stops(end);
     double travel = 0;
     for (size_t i = 0; i < first.size(); ++i)
       for (size_t j = 0; j < first[i].edges.size(); ++j)
         travel = std::max(travel, (first[i].edges[j][0] - last[i].edges[j][0]).norm2());
-    travel = std::sqrt(travel);
-    const int steps = std::max(1, int(std::ceil(travel / study.plate->section().pitch)));
+    const double pitch = s.study.plate->section().pitch;
+    const int steps = std::max(1, int(std::ceil(std::sqrt(travel) / pitch)));
     if (steps > 180) throw std::invalid_argument("Move more slowly near stops.");
-    Field next = s.field;
-    double peak = 0;
-    for (int step = 1; step <= steps; ++step) {
-      auto pose = end;
-      if (step < steps)
-        for (const auto& [id, b] : frames) {
-          auto& a = s.poses.at(id);
-          auto& f = pose.at(id);
-          const double t = double(step) / steps;
-          f.origin = a.origin * (1 - t) + b.origin * t;
-          f.xdir = cad::normalized(a.xdir * (1 - t) + b.xdir * t);
-          f.normal = cad::normalized(cad::cross(f.xdir, a.ydir * (1 - t) + b.ydir * t));
-          f.ydir = cad::cross(f.normal, f.xdir);
-        }
-      auto stops = step == steps ? std::move(last) : study.stops(pose);
-      auto field = study.plate->bend(s.grips, stops, &next, s.friction->value(), &first);
-      if (!field.converged) throw std::invalid_argument("Contact unresolved · last valid pose");
-      if (!usable(field)) throw std::invalid_argument("Beyond small strain · last valid pose");
-      if (s.mode->currentIndex() && field.contacts && field.contactForce > s.limit->value() && field.energy > next.energy + 1e-5)
-        throw std::invalid_argument("Stop limit · squeeze to clear");
-      first = std::move(stops);
-      next = std::move(field);
-      peak = std::max(peak, next.peakStress);
-    }
-    s.poses = std::move(end);
-    s.field = std::move(next);
-    s.peak = std::max(s.peak, peak);
-    s.issue.clear();
-    displayPhysics();
-    return true;
+    w->maxIncrement = w->increment = 1. / steps;
   } catch (const std::exception& e) {
     s.issue = QString::fromUtf8(e.what());
     displayPhysics();
-    return false;
+    if (dragPending_) runPartDrag();
+    return;
+  }
+  for (const auto& [id,f] : frames) s.moving.insert(id);
+  s.work = w;
+  solvePhysicsStep();
+}
+
+// The GUI owns the study controls. A worker sees immutable inputs for one
+// increment and exclusive access to the plate solver on the kernel queue.
+// Reset, Exit and rebuild invalidate the job identity before any late return.
+void MainWindow::solvePhysicsStep() {
+  const auto s = physics_;
+  if (!s->work) {
+    s->work = std::make_shared<Solve>();
+    s->work->grips = std::move(*s->pendingGrip);
+    s->pendingGrip.reset();
+  }
+  dragBusy_ = true;
+  auto w = s->work;
+  if (!w->last) {
+    w->last = std::make_shared<Sample>(Sample{s->poses, s->field});
+    w->friction = s->friction->value();
+  }
+  const double fraction = w->fraction + w->increment >= 1.-1e-9 ? 1. : w->fraction + w->increment;
+  auto sample = std::make_shared<Sample>();
+  auto finish = [this,s,w,sample,fraction](QString error) {
+    if (physics_ != s || s->work != w) return;
+    // Retry a difficult contact with smaller increments. Never bypass a
+    // strain rejection or spring limit by silently accepting a partial step.
+    if (!sample->field.converged && !w->frames.empty() && w->increment > w->maxIncrement/8) {
+      w->increment *= 0.5;
+      solvePhysicsStep();
+      return;
+    }
+    if (error.isEmpty()) {
+      w->increment = std::min(w->maxIncrement, w->increment * 1.5);
+      w->fraction = fraction;
+      w->peak = std::max(w->peak, sample->field.peakStress);
+      w->last = sample;
+      if (!w->reset) animatePhysics();
+      if (fraction < 1.-1e-9) {
+        solvePhysicsStep();
+        return;
+      }
+      s->poses = sample->poses;
+      s->field = sample->field;
+      s->grips = w->grips;
+      if (w->reset) {
+        s->peak = 0;
+        s->moving.clear();
+        s->latch->setChecked(false);
+        dragFrames_.clear();
+        viewer_->clearPartMotion(false);
+      }
+      for (const auto& [id,f] : w->frames) dragFrames_[QString::fromStdString(id)] = f;
+      if (!w->frames.empty()) viewer_->clearPartMotion(true);
+      s->peak = std::max(s->peak, w->peak);
+    } else {
+      // A rejected trial must leave the whole assembly at the last valid pose.
+      Poses restore;
+      for (auto& id : s->moving) restore[id] = s->poses.at(id);
+      if (!restore.empty()) showDragFrames(restore,false);
+    }
+    s->issue = error;
+    s->work.reset();
+    dragBusy_ = false;
+    displayPhysics(w->reset || !error.isEmpty());
+    if (s->pendingGrip) solvePhysicsStep();
+    else if (dragPending_) runPartDrag();
+  };
+  try {
+    if (w->frames.empty()) sample->poses = w->reset ? s->study.rest : s->poses;
+    else {
+      auto end = s->poses;
+      for (const auto& [id,f] : w->frames) end[id] = f;
+      sample->poses = between(s->poses, end, fraction);
+    }
+    auto first = s->study.stops(w->last->poses);
+    auto stops = s->study.stops(sample->poses);
+    model_->onKernel<QString>([s,w,sample,first = std::move(first),stops = std::move(stops)](cad::Kernel&, BuildPtr) {
+      try {
+        auto& field = sample->field;
+        field = w->reset ? s->study.plate->bend({}, stops)
+                         : s->study.plate->bend(w->grips, stops, &w->last->field, w->friction, &first);
+        if (!field.converged) return QString("Contact unresolved · last valid pose");
+        if (!usable(field)) return QString("Beyond small strain · last valid pose");
+        if (w->limit && field.contactForce > w->limit && field.energy > w->last->field.energy + 1e-5)
+          return QString("Stop limit · squeeze to clear");
+        return QString{};
+      } catch (const std::exception& e) {
+        return QString::fromUtf8(e.what());
+      }
+    }).then(this,finish);
+  } catch (const std::exception& e) {
+    finish(QString::fromUtf8(e.what()));
   }
 }
 
@@ -537,7 +731,7 @@ json MainWindow::physicsState() const {
     auto id = stops.at(c.stop).get<std::string>();
     reactions[id] = reactions.value(id, 0.) + c.force;
   }
-  return {{"friction", s.friction->value()}, {"reactionsN", reactions}, {"energyNmm", s.field.energy},
+  return {{"timing",s.metrics}, {"friction", s.friction->value()}, {"reactionsN", reactions}, {"energyNmm", s.field.energy},
           {"part", s.id.toStdString()},      {"peakMPa", s.peak},
           {"stressMPa", s.field.peakStress}, {"assumedLatch", s.latch->isChecked()},
           {"moveMM", s.field.maxMove},       {"contactN", s.field.contactForce},
@@ -564,6 +758,63 @@ void MainWindow::physicsDemo(const QString& command) {
     endPhysics();
     return;
   }
+  if (command.startsWith("turn:")) {
+    // Replay a circular cursor path in the plate plane via the ordinary
+    // mate and FEA queues. Count rendered pose changes, not timer callbacks.
+    const auto args = command.mid(5).split(',');
+    if (args.size() != 4) return;
+    const auto part = args[0].toStdString(), pivot = args[1].toStdString();
+    if (!s.poses.count(part) || !s.poses.count(pivot)) return;
+    const auto axis = s.plane().frame.normal, center = s.poses.at(pivot).origin;
+    auto origin = s.poses.at(part).origin;
+    for (const auto& pr : model_->last()->parts)
+      if (pr.id == part) {
+        const auto p = (pr.bounds[0]+pr.bounds[1])*0.5;
+        origin = s.poses.at(part).toWorld(pr.frame.toLocal(p)) +
+                 s.poses.at(part).normal * cad::dot(p - pr.frame.origin,pr.frame.normal);
+      }
+    const auto d = origin - center;
+    const int steps = std::clamp(args[3].toInt(),1,720);
+    struct Monitor : QObject {
+      QElapsedTimer clock;
+      std::vector<double> times;
+      std::shared_ptr<PhysicsSession> study;
+      std::shared_ptr<Sample> last;
+      bool eventFilter(QObject*, QEvent* e) override {
+        if (e->type() == QEvent::Paint && last != study->shown) {
+          times.push_back(clock.nsecsElapsed()/1e6);
+          last = study->shown;
+        }
+        return false;
+      }
+    } monitor;
+    monitor.study = physics_;
+    monitor.last = s.shown;
+    monitor.clock.start();
+    viewer_->installEventFilter(&monitor);
+    QTimer heartbeat;
+    heartbeat.setTimerType(Qt::PreciseTimer);
+    double previous=0, worst=0;
+    connect(&heartbeat,&QTimer::timeout,&monitor,[&] {
+      const double now = monitor.clock.nsecsElapsed()/1e6;
+      worst = std::max(worst, now-previous);
+      previous = now;
+    });
+    heartbeat.start(16);
+    for (int i=1; i<=steps && physics_ == monitor.study; ++i) {
+      const double angle = args[2].toDouble()*M_PI/180*i/steps;
+      auto p = center + d*std::cos(angle) + cad::cross(axis,d)*std::sin(angle)
+               + axis*(cad::dot(axis,d)*(1-std::cos(angle)));
+      partDragged(args[0], {origin.x,origin.y,origin.z}, {p.x,p.y,p.z}, {axis.x,axis.y,axis.z}, i==steps);
+      while ((dragBusy_ || dragPending_) && monitor.clock.elapsed() < 120000)
+        QApplication::processEvents(QEventLoop::AllEvents, 10);
+      if (dragBusy_ || !s.issue.isEmpty()) break;
+    }
+    while (physicsMoving() && monitor.clock.elapsed() < 120000) QApplication::processEvents(QEventLoop::AllEvents,10);
+    QApplication::processEvents();
+    viewer_->removeEventFilter(&monitor);
+    s.metrics = {{"paintMs",monitor.times},{"elapsedMs",monitor.clock.elapsed()},{"longestTickMs",worst}};
+  }
   if (command.startsWith("grip:")) {
     auto coords = command.mid(5).split(',');
     if (coords.size() != 4) return;
@@ -580,4 +831,5 @@ void MainWindow::physicsDemo(const QString& command) {
     send(QEvent::MouseMove, b);
     send(QEvent::MouseButtonRelease, b);
   }
+  while ((physicsMoving() || dragBusy_) && wait.elapsed() < 30000) QApplication::processEvents(QEventLoop::AllEvents, 20);
 }

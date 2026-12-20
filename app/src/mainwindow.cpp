@@ -2144,33 +2144,18 @@ void MainWindow::runPartDrag() {
       return bad;
     }
   }).then(this, [this, part = q.part, doc](const cad::DragResult& got) {
+    if (doc != dragDoc_ && physicsMoving()) return;
     dragBusy_ = false;
     const BuildPtr b = model_->last();
     if (!b || doc != dragDoc_ || dragDocVersion_ != model_->version()) {
       if (dragPending_ && dragDocVersion_ == model_->version()) runPartDrag();
       return;
     }
-    if (!got.frames.empty() && physics_ && !advancePhysics(got.frames)) {
-      if (dragPending_) runPartDrag();
+    if (!got.frames.empty() && physics_) {
+      advancePhysics(got.frames);
       return;
     }
-    if (!got.frames.empty()) {
-      QHash<QString, gp_Trsf> transforms;
-      for (const auto& pr : b->parts) {
-        auto it = got.frames.find(pr.id);
-        if (it == got.frames.end()) continue;
-        const QString pid = QString::fromStdString(pr.id);
-        try {
-          gp_Trsf t;
-          t.SetDisplacement(dragAxes(pr.frame), dragAxes(it->second));
-          transforms[pid] = t;
-          dragFrames_[pid] = it->second;
-        } catch (const Standard_Failure&) {
-        }
-      }
-      viewer_->setPartMotions(transforms);
-      viewer_->clearPartMotion(true);  // a rebuild can also interrupt an unfinished drag
-    }
+    if (!got.frames.empty()) showDragFrames(got.frames, true);
     // Why it does not move, said once.
     QString name = QString::fromStdString(part);
     QString motion;
@@ -2183,6 +2168,26 @@ void MainWindow::runPartDrag() {
     if (note != dragNote_) { dragNote_ = note; noteStatus(note); }
     if (dragPending_) runPartDrag();
   });
+}
+
+void MainWindow::showDragFrames(const std::map<std::string, cad::Frame>& frames, bool remember) {
+  auto b = model_->last();
+  if (!b) return;
+  QHash<QString, gp_Trsf> transforms;
+  for (const auto& pr : b->parts) {
+    auto it = frames.find(pr.id);
+    if (it == frames.end()) continue;
+    const QString pid = QString::fromStdString(pr.id);
+    try {
+      gp_Trsf t;
+      t.SetDisplacement(dragAxes(pr.frame), dragAxes(it->second));
+      transforms[pid] = t;
+      if (remember) dragFrames_[pid] = it->second;
+    } catch (const Standard_Failure&) {
+    }
+  }
+  viewer_->setPartMotions(transforms);
+  viewer_->clearPartMotion(true);  // a rebuild can also interrupt an unfinished drag
 }
 
 void MainWindow::toggleTriad(const QString& part) {
@@ -4746,7 +4751,7 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
           auto waitForDrag = [this] {
             QElapsedTimer w;
             w.start();
-            while ((dragBusy_ || dragPending_) && w.elapsed() < 30000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+            while ((dragBusy_ || dragPending_ || physicsMoving()) && w.elapsed() < 30000) QApplication::processEvents(QEventLoop::AllEvents, 20);
             QApplication::processEvents();
             return w.nsecsElapsed() / 1e6;
           };

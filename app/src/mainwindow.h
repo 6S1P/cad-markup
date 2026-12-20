@@ -376,8 +376,13 @@ private:
   void beginPhysics(const QString& part);
   void endPhysics();
   bool dragPlate(const QString& id, const P3& grab, const P3& point, const P3& dir, bool finished);
-  bool advancePhysics(const std::map<std::string, cad::Frame>& frames);
-  void displayPhysics();
+  void advancePhysics(const std::map<std::string, cad::Frame>& frames);
+  void showDragFrames(const std::map<std::string, cad::Frame>& frames, bool remember);
+  void solvePhysicsStep();
+  void animatePhysics();
+  void paintPhysics();
+  bool physicsMoving() const;
+  void displayPhysics(bool immediate = true);
   void setPhysicsDrag(cad::DragRequest& request) const;
   void physicsDemo(const QString& command);
   cad::json physicsState() const;

@@ -296,6 +296,19 @@ On return, hold the beam tip down to clear the flat side of the post.
 7. **Exit** or a rebuild closes the study. Grips and fields are temporary.
    Ordinary dragged poses last until reset or rebuild.
 
+The worker solves one load increment at a time. The viewport interpolates
+between solved samples while waiting for the next result. Only the solver
+updates contact, peak stress and the accepted assembly pose. The cursor can
+move ahead of the solution at a difficult contact. A failed increment retries
+at smaller steps before the preview returns to the last valid assembly pose.
+
+For a repeatable viewport timing run, use the screenshot commands
+`fea=turn:part_id,pivot_id,degrees,steps;checkpoint=sweep` after starting
+the study. This turns the drag target around the pivot origin in the plate
+plane. In the checkpoint, `fea.timing.paintMs` records paint events with
+new samples. Run with a visible viewport. These timings include interpolated
+frames and do not measure display scanout or solver iterations.
+
 ### Scope and limits
 
 The study projects a part aligned to its local XY, YZ or XZ plane into a
