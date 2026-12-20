@@ -370,6 +370,17 @@ private:
   // Dragging a part with the mouse (shown, not saved).
   void partDragged(const QString& part, const P3& grab, const P3& rayPoint, const P3& rayDir, bool finished);
   void runPartDrag();
+  struct PhysicsSession;
+  std::shared_ptr<PhysicsSession> physics_;
+  void partMaterial(const QString& part);
+  void beginPhysics(const QString& part);
+  void endPhysics();
+  bool dragPlate(const QString& id, const P3& grab, const P3& point, const P3& dir, bool finished);
+  bool advancePhysics(const std::map<std::string, cad::Frame>& frames);
+  void displayPhysics();
+  void setPhysicsDrag(cad::DragRequest& request) const;
+  void physicsDemo(const QString& command);
+  cad::json physicsState() const;
   std::shared_ptr<cad::Document> dragDoc_;
   quint64 dragDocVersion_ = ~0ull;
   bool dragBusy_ = false, dragActive_ = false;

@@ -442,6 +442,21 @@ addition reports the nearest current midpoint and asks before using that differe
 exclusion is only a warning and is never moved automatically. This keeps manual additions and
 exclusions visible instead of silently changing which edges are rounded.
 
+### Elastic properties of assembly parts
+
+A part can store a material and its in-plane elastic properties independently of
+the geometry. For example, the following part uses illustrative carbon values.
+
+```json
+{"id":"strip", "material":"Carbon fiber (quasi-isotropic)",
+ "elastic":{"youngMPa":50000, "poisson":0.30}}
+```
+
+Density comes from the shared materials table. The desktop plate preview uses
+the per-part modulus and Poisson ratio. It keeps the mesh, current deformation,
+contact choices and grip state outside the document. See
+[Live plate FEA](../app/README.md#live-plate-fea) for assumptions and limitations.
+
 ## How rebuilds work
 
 1. Parameters are evaluated.

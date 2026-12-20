@@ -28,6 +28,7 @@
 
 #include "appmodel.h"
 #include "markup.h"
+namespace cad::fea { struct Section; struct Plane; struct Field; struct Stop; }
 
 struct Pick {
   QString kind;     // "face" | "edge" | "mesh" | "body" (feature = the part id)
@@ -47,6 +48,11 @@ public:
   ~Viewer() override;
 
   void showResult(BuildPtr result);
+  void showPlate(const QString& id, const cad::fea::Plane& plane, const cad::fea::Section& section,
+                 const cad::fea::Field& field, const std::vector<cad::fea::Stop>& stops,
+                 const std::vector<int>& grips, int quantity, double scale);
+  void focusPlate();
+  void clearPlate();
   // Shows these meshes (loaded once per file). Returns the files that could not be read.
   QStringList showMeshes(const QList<MeshRef>& meshes);
   void setView(const QString& name);  // front back left right top bottom iso normal
@@ -421,6 +427,9 @@ private:
   QPointF leftFrom_;      // where the left button went down (select tool: a click selects)
   bool leftDown_ = false;
   QString dragPart_;          // left button down on this part: a drag may follow
+  struct PlateView;
+  std::shared_ptr<PlateView> plateView_;
+  bool grabPlate(const QPointF& p);
   bool partDragging_ = false;
   gp_Pnt dragGrab_;
   void emitPartDrag(const QPointF& at, bool finished);

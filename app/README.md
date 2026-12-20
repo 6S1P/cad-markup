@@ -245,6 +245,72 @@ any other edit. The plan and the full item list are in `docs/MANUAL_MODELING_PLA
 - **Configurations:** named sets of parameter values and suppressed features, edited as a
   design table; Equations shows every parameter, its expression, value and where it is used.
 
+## Live plate FEA
+
+Use this preview to study the in-plane motion of one flat assembly part. The other
+parts keep their ordinary assembly mates. To try the controls on a small model,
+open [the test cantilever](tests/plate.cad.json) and use the strip.
+For a snap demonstration, open [the ramp latch](../engine/examples/ramp_latch.cad.json).
+Make the leaf flexible, use Top view and Spring drag, and drag the slider right.
+The ramp should deflect under the rounded post and return past the shoulder.
+On return, hold the beam tip down to clear the flat side of the post.
+
+1. Right-click the part in the tree and choose **Material…**. Set Young’s modulus
+   in MPa and Poisson’s ratio. The carbon preset supplies illustrative values.
+   Material is a document edit and is also used for mass. A part with an explicit
+   appearance keeps its color.
+2. Right-click **Make Flexible**, or select the part and use **Assembly → Live FEA**.
+   **Face on** brings the plate into view. The colored shape is drawn through
+   occluding parts. Orange contours show rigid stops. **Stops** lets you change
+   the set of active midplane sections. Fixed parts and parts locked directly to a
+   fixed base start enabled. Check this list for interference or missing stops.
+   To start directly in a study, use a part ID from the assembly, for example
+   `cadmarkup ramp_latch.cad.json --view top --flexible leaf`. This uses the
+   part's saved material. The view and study do not modify the file.
+3. Drag the plate to deflect it, or drag a rigid arm to move the assembly.
+   **Position** prescribes the grabbed node’s in-plane displacement. **Spring drag**
+   connects the point to the cursor with a 20 N/mm spring. It also rejects an
+   assembly step if stored energy rises above the previous step while total
+   contact force exceeds the displayed limit. This adjustable preview limit
+   starts at 100 N. It is independent of the part's strength.
+4. Use **Hold on release** to keep one point displaced while grabbing a second.
+   White crosses show the grips. **Release all** removes grips. **Reset** restores
+   the original assembly pose and clears the stress history. With repeated
+   two-pin links, **Match hinge turns** favors a common incremental turn during
+   dragging. The final projection still uses the document's mates.
+5. Select stress, absolute maximum principal strain, or displacement. The stress
+   scale retains the highest nodal value reached in this preview, with a 10 MPa
+   minimum range. Other scales follow the current maximum. Red is the top of
+   the scale, never a pass/fail indicator. The forces shown are sums of magnitudes.
+6. **Assume latched** is an optional ideal catch. While contact exists, it holds
+   the current assembly pose until you deflect the plate clear of every active
+   stop or turn the catch off. Leave it off to investigate contact and unloading.
+   A held pose with this control on provides no evidence of physical retention.
+7. **Exit** or a rebuild closes the study. Grips and fields are temporary.
+   Ordinary dragged poses last until reset or rebuild.
+
+### Scope and limits
+
+The study projects a part aligned to its local XY, YZ or XZ plane into a
+constant-thickness mesh and uses linear plane-stress triangles. Local patches
+at picked mate mounts are fixed in the moving part frame. Without those picks
+the minimum end of the longer axis is clamped. Check the reported mount count.
+Hover over the material to see mesh pitch, contact allowance and elastic values.
+
+The solver uses quasi-static, frictionless boundary-node contact against rigid
+midplane sections and a numerical clearance of 0.3 mesh pitches. It checks
+each rim node's return path from the previous deflection for a crossing of
+a stop, including thin walls around holes. A fresh study and Reset infer
+preload from the starting geometry. If a hook already overlaps a stop, the
+side of contact can be ambiguous. Start from a known pose and drag through
+the engagement to preserve the approach direction. Narrow
+features, close fits, concentrated point loads and support stresses are
+mesh-sensitive. A projected stepped plate can overestimate local thickness.
+There is no self-contact, impact, inertia, hinge friction, large-rotation
+elasticity, out-of-plane bending or ply failure model. The preview warns at
+1% nodal strain and rejects a step above 5% or on failed convergence.
+These are numerical guardrails. Validate critical results independently.
+
 ## Editing features
 
 Double-click a feature in the tree, double-click one of its faces, or right-click it → **Edit

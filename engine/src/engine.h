@@ -85,6 +85,8 @@ struct DragRequest {
   std::string part;
   std::map<std::string, Frame> start;
   Vec3 grab, rayPoint, rayDir;
+  // Optional branch preference for parallel, repeated linkages near a toggle.
+  std::vector<std::string> synchronizedTurns;
 };
 struct DragResult {
   std::map<std::string, Frame> frames;  // every part the drag moves (its datum, where it now is)

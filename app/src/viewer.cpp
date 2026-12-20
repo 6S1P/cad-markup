@@ -276,6 +276,7 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
     dragPart_.clear();
     partDragging_ = false;
     // On a part of an assembly: a drag moves it (as its mates allow); a click still selects.
+    if (plateView_ && pickMode_.isEmpty() && !pointMode_ && !sketchMode_ && grabPlate(e->position())) return;
     Hit h;
     if (partShapes_.size() > 1 && pickMode_.isEmpty() && !pointMode_ && !sketchMode_ && surfaceAt(e->position(), h)) {
       dragPart_ = partOfFace(h.face);

@@ -1019,6 +1019,21 @@ int main(int argc, char** argv) {
       const QJsonObject flat = commandRun("flat-not-sheet", bracket, "flat-pattern");
       check(flat["docFeatures"].toArray().size() == 8, "Flat Pattern on a part that is not sheet metal adds nothing (it says why)");
       const QString lid = examples.filePath("box_and_lid.cad.json");
+      const QString strip = QDir(examples.filePath("../../app/tests")).absoluteFilePath("plate.cad.json");
+      const auto plate = commandRun("plate", strip,
+          "partaction=flexible:strip;fea=focus;fea=hold;fea=spring;fea=grip:44,0,0,-4;checkpoint=pull;"
+          "fea=release;checkpoint=free;fea=exit");
+      auto fea = [&](const QString& tag) {
+        QFile file(tmp.filePath("command-plate-" + tag + ".json"));
+        check(file.open(QIODevice::ReadOnly), "plate checkpoint " + tag);
+        return QJsonDocument::fromJson(file.readAll()).object()["fea"].toObject();
+      };
+      const auto pulled = fea("pull"), free = fea("free");
+      check(pulled["spring"].toBool() && pulled["held"].toInt() == 1 && pulled["moveMM"].toDouble() > 0 &&
+            pulled["stressMPa"].toDouble() > 0 && pulled["gripN"].toDouble() > 0, "plate: hold a spring drag");
+      check(free["moveMM"].toDouble(-1) == 0 && free["peakMPa"].toDouble() > 0 && free["held"].toInt() == 0,
+            "plate: release restores the unloaded shape and retains the peak");
+      check(plate["fea"].isNull() && plate["historySize"].toInt(-1) == 0, "plate: exit without a document edit");
       // Burst moves are coalesced. Grab the moved part again and retrace the
       // same distance in four separate solves. No drag edits the document.
       const QJsonObject drag = commandRun("drag-return", lid,
