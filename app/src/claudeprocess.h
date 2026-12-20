@@ -18,6 +18,7 @@
 #include <QProcess>
 #include <QProcessEnvironment>
 
+class CodexTurn;
 class ClaudeProcess : public QObject {
   Q_OBJECT
 public:
@@ -62,6 +63,8 @@ public:
   // text plus optional images (PNG screenshots of the markup). plan: route an "auto" chat to
   // the planning model for this message (ignored for a chat with a fixed model).
   void send(const QString& text, const QList<QImage>& images = {}, bool plan = false);
+  bool desktopOwned() const { return shared_.isRunning(); }
+  bool steer(const QString& key, const QString& prompt, const QList<QImage>& images);
   void interrupt();
   void close();
 
@@ -87,6 +90,8 @@ signals:
   void error(const QString& message);
   void startedChanged();
   void sharedProgress(const QString& status);
+  void steerReady();
+  void steerResult(const QString& key, bool accepted);
   // Claude wants to use a tool that needs the user's OK; answer with answerPermission().
   void permissionRequest(const QString& requestId, const QString& tool, const QJsonObject& input);
   void permissionsDropped();  // the turn ended: open requests are moot
@@ -103,7 +108,7 @@ private:
   void sendShared(const QString& prompt, const QList<QImage>& images);
   QFuture<void> shared_;
   QString codexItem_;
-  QProcess* gpt_ = nullptr;
+  CodexTurn* gpt_ = nullptr;
   QString pendingCodex_, pendingClaude_;
   QString codexModel_, effort_, codexId_;
   int creating_ = 0;

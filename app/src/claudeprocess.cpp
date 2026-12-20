@@ -14,8 +14,30 @@
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QUuid>
-#include <QTemporaryDir>
-#include <memory>
+#include <QTimer>
+
+// A private stdio server owns one Markup turn. Keeping its input channel
+// open lets us address follow-ups to that turn without starting another writer.
+class CodexTurn : public QProcess {
+public:
+  using QProcess::QProcess;
+  QString turn, failure;
+  bool conflict = false, done = false, answered = false, cancelled = false;
+  QSet<QString> steering;
+
+  void rpc(const QString& id, const QString& method, const QJsonObject& params = {}) {
+    QJsonObject msg{{"method",method},{"params",params}};
+    if (!id.isEmpty()) msg["id"] = id;
+    write(QJsonDocument(msg).toJson(QJsonDocument::Compact)+"\n");
+  }
+  void finish(const QString& reason = {}) {
+    if (done) return;
+    done = true;
+    failure = reason;
+    closeWriteChannel();
+    QTimer::singleShot(2500,this,[this] { if (state()!=NotRunning) kill(); });
+  }
+};
 
 ClaudeProcess::ClaudeProcess(QString id, QString name, QString cwd, bool started, QObject* parent)
     : QObject(parent), id_(std::move(id)), name_(std::move(name)), cwd_(std::move(cwd)), started_(started) {}
@@ -236,18 +258,21 @@ void ClaudeProcess::remember(const QString& reply) {
 }
 
 QStringList ClaudeProcess::codexArguments() const {
-  QStringList args{"exec", "--ignore-user-config", "--json",
-                   "--skip-git-repo-check", "--sandbox", "read-only",
-                   "-c", "mcp_servers.cad.url=\"" + mcpUrl_ + "\"",
-                   "-c", "mcp_servers.cad.bearer_token_env_var=\"CAD_MARKUP_AUTH\"",
-                   // Noninteractive exec cannot show tool approval prompts.
-                   // Trust only this app's CAD server, as for Claude's mcp__cad__*.
-                   "-c", "mcp_servers.cad.default_tools_approval_mode=\"approve\"",
-                   "-c", "mcp_servers.cad.required=true"};
-  if (!codexModel_.isEmpty()) args << "--model" << codexModel_;
-  if (!effort_.isEmpty()) args << "-c" << "model_reasoning_effort=\"" + effort_ + "\"";
-  args << "resume";
-  return args;
+  // Keep the secret out of the command, transcript and model's shell.
+  return {"app-server","--disable","hooks","--disable","plugins",
+          "-c","shell_environment_policy.exclude=[\"CAD_MARKUP_AUTH\"]",
+          "-c","mcp_servers={cad={url=\"" + mcpUrl_ + "\",bearer_token_env_var=\"CAD_MARKUP_AUTH\","
+               "default_tools_approval_mode=\"approve\",required=true}}"};
+}
+
+bool ClaudeProcess::steer(const QString& key, const QString& prompt, const QList<QImage>& images) {
+  if (!gpt_ || gpt_->done || gpt_->cancelled || gpt_->turn.isEmpty()) return false;
+  const auto input = ProviderChats::codexInput(prompt,images);
+  if (input.isEmpty()) return false;
+  gpt_->steering.insert(key);
+  gpt_->rpc(key,"turn/steer",{{"threadId",codexId_},{"expectedTurnId",gpt_->turn},
+                              {"clientUserMessageId",key},{"input",input}});
+  return true;
 }
 
 void ClaudeProcess::sendGpt(const QString& prompt, const QList<QImage>& images) {
@@ -267,8 +292,7 @@ void ClaudeProcess::sendGpt(const QString& prompt, const QList<QImage>& images) 
         if (ticket != creating_ || !busy_) return;
         if (!chat.error.isEmpty()) { emit error(chat.error); setBusy(false); return; }
         codexId_ = chat.id;
-        // exec ignores user config, so pass the defaults the provider resolved
-        // when it created the thread and show those exact choices in the UI.
+        // Keep the provider's resolved defaults visible in the sidebar.
         if (codexModel_.isEmpty()) codexModel_ = chat.model;
         if (effort_.isEmpty()) effort_ = chat.effort;
         emit startedChanged();
@@ -276,74 +300,105 @@ void ClaudeProcess::sendGpt(const QString& prompt, const QList<QImage>& images) 
       });
     return;
   }
-  auto files = std::make_shared<QTemporaryDir>();
-  QStringList args = codexArguments();
+  const auto input = ProviderChats::codexInput(prompt+"\n\n[CAD Markup instructions]\n"+systemPrompt_,images);
+  if (input.isEmpty()) { emit error("Could not prepare the markup screenshot."); setBusy(false); return; }
+  auto args = codexArguments();
   if (exe.endsWith(".mjs") || exe.endsWith(".js")) { args.prepend(exe); exe = "node"; }
-  for (int i = 0; i < images.size(); ++i) {
-    QString path = files->filePath(QString("markup%1.png").arg(i));
-    if (!files->isValid() || !images[i].save(path)) {
-      emit error("Could not prepare the markup screenshot.");
-      setBusy(false);
-      return;
-    }
-    args << "--image" << path;
-  }
   auto env = cleanEnvironment();
   env.remove("OPENAI_API_KEY");
   env.remove("CODEX_API_KEY");
   env.insert("CAD_MARKUP_AUTH", token_);
-  auto* child = gpt_ = new QProcess(this);
+  auto* child = gpt_ = new CodexTurn(this);
   child->setProcessEnvironment(env);
   child->setWorkingDirectory(cwd_);
-  auto consume = [this, child]() {
+  child->setStandardErrorFile(QProcess::nullDevice());
+  auto consume = [this,child,input] {
     while (child->canReadLine()) {
-      auto event = QJsonDocument::fromJson(child->readLine()).object();
-      auto item = event["item"].toObject();
-      QString type = event["type"].toString();
-      if (type=="thread.started" || type=="turn.started" || type.startsWith("item."))
-        child->setProperty("started",true);
-      if (type=="error") child->setProperty("failure",event["message"].toString());
-      if (type == "item.completed" && item["type"] == "agent_message") {
-        child->setProperty("answered", true);
-        emit text(item["text"].toString());
-      } else if (type == "item.started" && item["type"] == "mcp_tool_call") {
-        emit toolStarting(item["tool"].toString());
-      } else if (type == "item.completed" && item["type"] == "mcp_tool_call" && item["status"] == "failed") {
-        emit toolError(item["tool"].toString() + ": " + item["error"].toObject()["message"].toString());
-      } else if (type == "turn.failed") {
-        child->setProperty("failure", event["error"].toObject()["message"].toString());
+      const auto event = QJsonDocument::fromJson(child->readLine()).object();
+      if (child->done || child->cancelled) continue;
+      const auto method = event["method"].toString();
+      const auto id = event["id"].toString();
+      const auto result = event["result"].toObject();
+      const auto params = event["params"].toObject();
+      if (event.contains("id") && !method.isEmpty()) {
+        // Never grant an interactive permission on the user's behalf.
+        QJsonObject reject{{"id",event["id"]},{"error",QJsonObject{{"code",-32601},{"message","Unsupported request"}}}};
+        child->write(QJsonDocument(reject).toJson(QJsonDocument::Compact)+"\n");
+      } else if (child->steering.remove(id)) {
+        if (event.contains("error")) emit steerResult(id,false);
+        else if (result["turnId"]==child->turn) emit steerResult(id,true);
+        else child->finish("Could not confirm the follow-up. Check the chat before resending.");
+      } else if (event.contains("error")) {
+        const auto reason = event["error"].toObject()["message"].toString("Codex request failed.");
+        // Only a refused resume is safe to hand off. Never replay turn/start.
+        child->conflict = id=="resume" && reason.contains("thread "+codexId_+" already has an active writer");
+        child->finish(reason);
+      } else if (id=="init") {
+        child->rpc({},"initialized");
+        QJsonObject resume{{"threadId",codexId_},{"cwd",cwd_},{"sandbox","read-only"},
+                           {"approvalPolicy","never"},{"excludeTurns",true}};
+        if (!codexModel_.isEmpty()) resume["model"] = codexModel_;
+        child->rpc("resume","thread/resume",resume);
+      } else if (id=="resume") {
+        if (result["thread"].toObject()["id"]!=codexId_) {
+          child->finish("Codex did not resume the selected chat.");
+          continue;
+        }
+        QJsonObject turn{{"threadId",codexId_},{"input",input}};
+        if (!effort_.isEmpty()) turn["effort"] = effort_;
+        if (!codexModel_.isEmpty()) turn["model"] = codexModel_;
+        child->rpc("start","turn/start",turn);
+      } else if (id=="start") {
+        child->turn = result["turn"].toObject()["id"].toString();
+        if (child->turn.isEmpty()) child->finish("Codex did not return a turn ID.");
+        else emit steerReady();
+      } else if (params["threadId"]==codexId_ && !child->turn.isEmpty()) {
+        const auto turn = params["turn"].toObject();
+        if (method=="turn/completed" && turn["id"]==child->turn) {
+          child->finish(turn["status"]=="completed" ? QString() :
+                        turn["error"].toObject()["message"].toString("The Codex turn stopped."));
+          continue;
+        }
+        if (params["turnId"]!=child->turn) continue;
+        const auto item = params["item"].toObject();
+        if (method=="item/completed" && item["type"]=="agentMessage") {
+          child->answered = true;
+          codexItem_ = item["id"].toString();
+          emit text(item["text"].toString());
+        } else if (item["type"]=="mcpToolCall") {
+          if (method=="item/started") emit toolStarting(item["tool"].toString());
+          if (method=="item/completed" && item["status"]=="failed")
+            emit toolError(item["tool"].toString()+": "+item["error"].toObject()["message"].toString());
+        }
       }
     }
   };
-  connect(child, &QProcess::readyReadStandardOutput, this, consume);
-  connect(child, &QProcess::finished, this, [this, child, files, consume, prompt, images](int code) {
+  connect(child,&QProcess::readyReadStandardOutput,this,consume);
+  connect(child,&QProcess::finished,this,[this,child,consume,prompt,images] {
     consume();
-    QString reason = child->property("failure").toString();
-    const auto diagnostics = QString::fromUtf8(child->readAllStandardError()).trimmed();
     gpt_ = nullptr;
     child->deleteLater();
-    if ((code || !child->property("answered").toBool()) && !child->property("cancelled").toBool()) {
-      // Retry only an explicit refusal to resume this exact thread. Never
-      // submit twice after the CLI may already have acted on the request.
-      const auto conflict = "thread " + codexId_ + " already has an active writer";
-      if (!child->property("started").toBool() && (reason.contains(conflict) || diagnostics.contains(conflict)))
-        return sendShared(prompt,images);
-      if (reason.isEmpty()) reason = diagnostics;
-      emit error("Codex failed. " + reason.replace(token_, "[hidden]").right(400));
+    if (!child->cancelled) {
+      if (child->conflict) return sendShared(prompt,images);
+      if (!child->failure.isEmpty()) emit error("Codex failed. "+child->failure.replace(token_,"[hidden]").right(400));
+      else if (!child->done || !child->answered) emit error("Codex ended without confirming a reply.");
     }
     setBusy(false);
   });
-  connect(child, &QProcess::errorOccurred, this, [this, child](QProcess::ProcessError e) {
-    if (e != QProcess::FailedToStart) return;
-    emit error("Cannot launch Codex: " + child->errorString());
+  connect(child,&QProcess::errorOccurred,this,[this,child](QProcess::ProcessError e) {
+    if (e!=QProcess::FailedToStart) return;
+    emit error("Cannot launch Codex: "+child->errorString());
     gpt_ = nullptr;
     child->deleteLater();
     setBusy(false);
   });
   setBusy(true);
-  child->start(exe, args << codexId_ << "-");
-  child->write((prompt + "\n\n[CAD Markup instructions]\n" + systemPrompt_).toUtf8());
-  child->closeWriteChannel();
+  child->start(exe,args);
+  child->rpc("init","initialize",{{"clientInfo",QJsonObject{{"name","cad_markup"},{"version","1.0"}}},
+                                  {"capabilities",QJsonObject{{"experimentalApi",true}}}});
+  QTimer::singleShot(60000,child,[child] {
+    if (child->turn.isEmpty()) child->finish("Codex did not confirm startup. Check the chat before resending.");
+  });
 }
 
 void ClaudeProcess::sendShared(const QString& prompt, const QList<QImage>& images) {
@@ -372,10 +427,10 @@ void ClaudeProcess::sendShared(const QString& prompt, const QList<QImage>& image
     watcher->deleteLater();
     setBusy(false);
   });
-  emit sharedProgress("Sending to open Codex chat…");
   auto future = QtConcurrent::run(ProviderChats::queueCodex,codexId_,QUuid::createUuid().toString(QUuid::WithoutBraces),
                                   prompt+context,images);
   shared_ = future;
+  emit sharedProgress("Sending to open Codex chat…");
   watcher->setFuture(future);
 }
 
@@ -399,8 +454,9 @@ void ClaudeProcess::interrupt() {
   if (shared_.isRunning()) { shared_.cancel(); return; }
   if (model_=="gpt" && !gpt_ && busy_) { ++creating_; setBusy(false); return; }
   if (gpt_) {
-    gpt_->setProperty("cancelled", true);
-    gpt_->kill();
+    gpt_->cancelled = true;
+    if (!gpt_->turn.isEmpty()) gpt_->rpc("stop","turn/interrupt",{{"threadId",codexId_},{"turnId",gpt_->turn}});
+    gpt_->finish();
     return;
   }
   if (!busy_) return;

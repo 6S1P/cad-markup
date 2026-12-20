@@ -191,6 +191,16 @@ public:
   }
 };
 
+QJsonArray codexInput(const QString& prompt, const QList<QImage>& images) {
+  QJsonArray input{QJsonObject{{"type","text"},{"text",prompt},{"text_elements",QJsonArray{}}}};
+  for (const auto& image : images) {
+    QBuffer png;
+    if (!png.open(QIODevice::WriteOnly) || !image.save(&png,"PNG")) return {};
+    input.append(QJsonObject{{"type","image"},{"url","data:image/png;base64," + QString::fromLatin1(png.data().toBase64())}});
+  }
+  return input;
+}
+
 void queueCodex(QPromise<Chat>& updates, QString id, QString clientId, QString prompt, QList<QImage> images) {
   Chat result;
   result.id = id;
@@ -200,14 +210,8 @@ void queueCodex(QPromise<Chat>& updates, QString id, QString clientId, QString p
     updates.addResult(result);
   };
   if (!validId(id) || !validId(clientId)) return fail("Invalid Codex chat or message ID.");
-  // The owner can consume the queue after our temporary image files are gone.
-  QJsonArray input{QJsonObject{{"type","text"},{"text",prompt},{"text_elements",QJsonArray{}}}};
-  for (const auto& image : images) {
-    QBuffer png;
-    if (!png.open(QIODevice::WriteOnly) || !image.save(&png,"PNG"))
-      return fail("Could not prepare the markup screenshot.");
-    input.append(QJsonObject{{"type","image"},{"url","data:image/png;base64," + QString::fromLatin1(png.data().toBase64())}});
-  }
+  const auto input = codexInput(prompt,images);
+  if (input.isEmpty()) return fail("Could not prepare the markup screenshot.");
   Codex server;
   if (updates.isCanceled()) return;
   const auto receipt = server.request("thread/queue/add",{{"threadId",id},{"input",input},{"clientUserMessageId",clientId}})

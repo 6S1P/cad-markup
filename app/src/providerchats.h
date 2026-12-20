@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QJsonObject>
+#include <QJsonArray>
 #include <QImage>
 #include <QPromise>
 #include <QStringList>
@@ -35,6 +36,7 @@ QList<Model> models();
 QStringList claudeEfforts(const QString& model);
 bool validId(const QString& id);
 QString visiblePrompt(QString text);
+QJsonArray codexInput(const QString& prompt, const QList<QImage>& images);
 Chat codexThread(const QJsonObject& thread);
 Chat claudeLog(const QString& file, bool includeMessages);
 
