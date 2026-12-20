@@ -264,6 +264,9 @@ On return, hold the beam tip down to clear the flat side of the post.
    occluding parts. Orange contours show rigid stops. **Stops** lets you change
    the set of active midplane sections. Fixed parts and parts locked directly to a
    fixed base start enabled. Check this list for interference or missing stops.
+   To start directly in a study, use a part ID from the assembly, for example
+   `cadmarkup ramp_latch.cad.json --view top --flexible leaf`. This uses the
+   part's saved material. The view and study do not modify the file.
 3. Drag the plate to deflect it, or drag a rigid arm to move the assembly.
    **Position** prescribes the grabbed node’s in-plane displacement. **Spring drag**
    connects the point to the cursor with a 20 N/mm spring. It also rejects an
@@ -295,7 +298,12 @@ the minimum end of the longer axis is clamped. Check the reported mount count.
 Hover over the material to see mesh pitch, contact allowance and elastic values.
 
 The solver uses quasi-static, frictionless boundary-node contact against rigid
-midplane sections and a numerical clearance of 0.3 mesh pitches. Narrow
+midplane sections and a numerical clearance of 0.3 mesh pitches. It checks
+each rim node's return path from the previous deflection for a crossing of
+a stop, including thin walls around holes. A fresh study and Reset infer
+preload from the starting geometry. If a hook already overlaps a stop, the
+side of contact can be ambiguous. Start from a known pose and drag through
+the engagement to preserve the approach direction. Narrow
 features, close fits, concentrated point loads and support stresses are
 mesh-sensitive. A projected stepped plate can overestimate local thickness.
 There is no self-contact, impact, inertia, hinge friction, large-rotation

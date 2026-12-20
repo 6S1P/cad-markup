@@ -111,9 +111,22 @@ struct MainWindow::PhysicsSession {
   bool ready() const { return panel != nullptr; }
   Plane plane() const { return placed(study.local, poses.at(study.part)); }
 
-  bool solve(const std::vector<Grip>& targets) {
+  bool solve(const std::vector<Grip>& targets, bool initialize = false) {
     try {
-      auto next = study.plate->solve(targets, study.stops(poses), &field);
+      auto stops = study.stops(poses);
+      // Reset is a new preload, not a sweep back through all the stops.
+      // At startup there is no approach side. Re-evaluate the normals on
+      // the deflected rim before accepting or rejecting the initial field.
+      auto next = study.plate->solve(targets, stops, initialize ? nullptr : &field);
+      if (initialize) {
+        for (int pass = 0; pass < 5 && next.converged && next.contacts; ++pass) {
+          auto updated = study.plate->solve(targets, stops, &next);
+          bool steady = std::abs(updated.contactForce - next.contactForce) < 1e-4 && std::abs(updated.maxMove - next.maxMove) < 1e-6;
+          next = std::move(updated);
+          if (steady) break;
+          if (pass == 4) next.converged = false;
+        }
+      }
       if (!next.converged || *std::max_element(next.strain.begin(), next.strain.end()) > 0.05) {
         issue = next.converged ? "Beyond small strain · last valid pose" : "Contact unresolved · last valid pose";
         return false;
@@ -275,7 +288,7 @@ void MainWindow::beginPhysics(const QString& part) {
                 if (physics_ != s) return;
                 auto previous = s->poses;
                 s->poses = s->study.rest;
-                if (s->solve({})) {
+                if (s->solve({}, true)) {
                   s->active = -1;
                   s->peak = 0;
                   s->latch->setChecked(false);
@@ -306,7 +319,7 @@ void MainWindow::beginPhysics(const QString& part) {
               s->message->setFixedWidth(211);
               layout->addWidget(s->message);
               panel->move(12, 12);
-              if (!s->solve({})) {
+              if (!s->solve({}, true)) {
                 // Let the user remove interfering geometry even when the initial set fails.
                 for (auto& stop : s->study.obstacles) stop.enabled = false;
                 for (auto* action : menu->actions()) {
