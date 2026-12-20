@@ -86,6 +86,8 @@ if(CADMARKUP_TESTS)
   set_tests_properties(shot_examples PROPERTIES TIMEOUT 1200)
   add_test(NAME edit_dimensions COMMAND test_shot $<TARGET_FILE:cadmarkup> ${CMAKE_CURRENT_SOURCE_DIR}/../engine/examples --dimensions)
   set_tests_properties(edit_dimensions PROPERTIES TIMEOUT 300)
+  add_test(NAME provider_chats COMMAND test_shot $<TARGET_FILE:cadmarkup> ${CMAKE_CURRENT_SOURCE_DIR}/../engine/examples --chats)
+  set_tests_properties(provider_chats PROPERTIES TIMEOUT 300)
 
   add_executable(test_edit_perf tests/test_edit_perf.cpp)
   target_link_libraries(test_edit_perf PRIVATE Qt6::Gui)
