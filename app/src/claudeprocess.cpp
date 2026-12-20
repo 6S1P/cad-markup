@@ -3,6 +3,8 @@
 #include <QtConcurrent/QtConcurrentRun>
 
 #include <QBuffer>
+#include <QCoreApplication>
+#include <QFutureWatcher>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -19,6 +21,7 @@ ClaudeProcess::ClaudeProcess(QString id, QString name, QString cwd, bool started
     : QObject(parent), id_(std::move(id)), name_(std::move(name)), cwd_(std::move(cwd)), started_(started) {}
 
 ClaudeProcess::~ClaudeProcess() {
+  shared_.cancel();
   if (gpt_) {
     gpt_->disconnect(this);
     gpt_->kill();
@@ -248,6 +251,7 @@ QStringList ClaudeProcess::codexArguments() const {
 }
 
 void ClaudeProcess::sendGpt(const QString& prompt, const QList<QImage>& images) {
+  codexItem_.clear();
   QString exe = ProviderChats::executable();
   if (exe.isEmpty() || !QDir(cwd_).exists()) {
     emit error(exe.isEmpty() ? "Install Codex CLI and run codex login with ChatGPT." : "Chat folder unavailable: " + cwd_);
@@ -296,6 +300,9 @@ void ClaudeProcess::sendGpt(const QString& prompt, const QList<QImage>& images) 
       auto event = QJsonDocument::fromJson(child->readLine()).object();
       auto item = event["item"].toObject();
       QString type = event["type"].toString();
+      if (type=="thread.started" || type=="turn.started" || type.startsWith("item."))
+        child->setProperty("started",true);
+      if (type=="error") child->setProperty("failure",event["message"].toString());
       if (type == "item.completed" && item["type"] == "agent_message") {
         child->setProperty("answered", true);
         emit text(item["text"].toString());
@@ -309,14 +316,21 @@ void ClaudeProcess::sendGpt(const QString& prompt, const QList<QImage>& images) 
     }
   };
   connect(child, &QProcess::readyReadStandardOutput, this, consume);
-  connect(child, &QProcess::finished, this, [this, child, files, consume](int code) {
+  connect(child, &QProcess::finished, this, [this, child, files, consume, prompt, images](int code) {
     consume();
     QString reason = child->property("failure").toString();
-    if (reason.isEmpty()) reason = QString::fromUtf8(child->readAllStandardError()).trimmed().right(400);
-    if ((code || !child->property("answered").toBool()) && !child->property("cancelled").toBool())
-      emit error("Codex failed. Check codex login status. " + reason.replace(token_, "[hidden]"));
+    const auto diagnostics = QString::fromUtf8(child->readAllStandardError()).trimmed();
     gpt_ = nullptr;
     child->deleteLater();
+    if ((code || !child->property("answered").toBool()) && !child->property("cancelled").toBool()) {
+      // Retry only an explicit refusal to resume this exact thread. Never
+      // submit twice after the CLI may already have acted on the request.
+      const auto conflict = "thread " + codexId_ + " already has an active writer";
+      if (!child->property("started").toBool() && (reason.contains(conflict) || diagnostics.contains(conflict)))
+        return sendShared(prompt,images);
+      if (reason.isEmpty()) reason = diagnostics;
+      emit error("Codex failed. " + reason.replace(token_, "[hidden]").right(400));
+    }
     setBusy(false);
   });
   connect(child, &QProcess::errorOccurred, this, [this, child](QProcess::ProcessError e) {
@@ -330,6 +344,39 @@ void ClaudeProcess::sendGpt(const QString& prompt, const QList<QImage>& images) 
   child->start(exe, args << codexId_ << "-");
   child->write((prompt + "\n\n[CAD Markup instructions]\n" + systemPrompt_).toUtf8());
   child->closeWriteChannel();
+}
+
+void ClaudeProcess::sendShared(const QString& prompt, const QList<QImage>& images) {
+  // The Desktop process owns its own permissions, model and MCP connections.
+  // Give it a local CAD client without putting the relay secret in history.
+  const auto exe = QDir::toNativeSeparators(QCoreApplication::applicationFilePath()).replace("'","''");
+  const auto context = QString("\n\n[CAD Markup instructions]\nReply here. Use only CAD tools for model changes. "
+    "For the open part, pipe a JSON argument object to this PowerShell command, replacing cad_read with the tool name as needed. "
+    "For tool schemas use tools. Read the playbook before editing.\n"
+    "'{\"what\":\"playbook\"}' | & '%1' --cad-call %2 %3 cad_read | Out-String")
+    .arg(exe,QString::number(QCoreApplication::applicationPid()),id_);
+  auto* watcher = new QFutureWatcher<ProviderChats::Chat>(this);
+  connect(watcher,&QFutureWatcherBase::progressTextChanged,this,&ClaudeProcess::sharedProgress);
+  connect(watcher,&QFutureWatcherBase::resultReadyAt,this,[this,watcher](int index) {
+    if (watcher->isCanceled()) return;
+    const auto chat = watcher->resultAt(index);
+    if (!chat.error.isEmpty()) { emit error(chat.error); return; }
+    for (const auto& msg : chat.messages) {
+      if (msg.mine) continue;
+      codexItem_ = msg.id;
+      emit text(msg.text);
+    }
+  });
+  connect(watcher,&QFutureWatcherBase::finished,this,[this,watcher] {
+    if (watcher->isCanceled()) emit error("Stopped waiting. Check Codex to stop a turn that already started.");
+    watcher->deleteLater();
+    setBusy(false);
+  });
+  emit sharedProgress("Sending to open Codex chat…");
+  auto future = QtConcurrent::run(ProviderChats::queueCodex,codexId_,QUuid::createUuid().toString(QUuid::WithoutBraces),
+                                  prompt+context,images);
+  shared_ = future;
+  watcher->setFuture(future);
 }
 
 void ClaudeProcess::send(const QString& text, const QList<QImage>& images, bool plan) {
@@ -349,6 +396,7 @@ void ClaudeProcess::send(const QString& text, const QList<QImage>& images, bool 
 }
 
 void ClaudeProcess::interrupt() {
+  if (shared_.isRunning()) { shared_.cancel(); return; }
   if (model_=="gpt" && !gpt_ && busy_) { ++creating_; setBusy(false); return; }
   if (gpt_) {
     gpt_->setProperty("cancelled", true);

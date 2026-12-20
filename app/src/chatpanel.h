@@ -85,12 +85,14 @@ private:
   void updateChatOptions();
   void chooseChat();
   void openProviderChat(const ProviderChats::Chat& chat);
-  void loadMessages(ClaudeProcess* p);
+  void loadMessages(ClaudeProcess* p, bool refresh = false);
   void showMessages(const QString& sid, const ProviderChats::Chat& chat);
   QString defaultEffort(const QString& model) const;
   QString defaultCodex() const;
   QList<ProviderChats::Model> catalog_;
   QSet<QString> historyRequested_;
+  QSet<QString> loading_;
+  QHash<QString,QString> lastItem_;
   QHash<QString,QString> lastReply_;  // per native thread, for explicit refresh without losing edit cards
   QComboBox *providers_, *efforts_;
   QToolButton* browseBtn_;

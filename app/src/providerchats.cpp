@@ -2,6 +2,8 @@
 #include "claudeprocess.h"
 
 #include <QDateTime>
+#include <QBuffer>
+#include <QThread>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -96,11 +98,17 @@ QString visiblePrompt(QString text) {
   return text.trimmed();
 }
 
-static void append(Chat& c, bool mine, QString text) {
+static void append(Chat& c, bool mine, QString text, const QJsonObject& item = {}) {
   if (mine) text = visiblePrompt(text);
   if (text.isEmpty()) return;
-  c.messages.append(Message{mine, text.left(16000)});
+  c.messages.append(Message{mine, text.left(16000),item["id"].toString()});
   if (c.messages.size() > 40) c.messages.removeFirst();
+}
+
+// A reader in a separate process sees an unfinished turn as interrupted
+// until the owner persists its completion time.
+static bool unfinished(const QJsonObject& row) {
+  return row["status"]=="inProgress" || (row["status"]=="interrupted" && row["completedAt"].isNull());
 }
 
 Chat codexThread(const QJsonObject& t) {
@@ -115,24 +123,24 @@ Chat codexThread(const QJsonObject& t) {
   c.effort = t["reasoningEffort"].toString();
   c.updated = t["updatedAt"].toInteger();
   if (!validId(c.id)) c.error = "Codex returned an invalid thread ID.";
-  if (t["status"].toObject()["type"] == "active") c.error = "This chat is busy in Codex. Wait until it finishes.";
   for (const auto& turn : t["turns"].toArray()) {
-    for (const auto& item : turn.toObject()["items"].toArray()) {
+    const auto row = turn.toObject();
+    c.awaitingReply = unfinished(row);
+    for (const auto& item : row["items"].toArray()) {
       auto o = item.toObject();
-      if (o["type"] == "agentMessage") append(c, false, o["text"].toString());
+      if (o["type"] == "agentMessage") append(c, false, o["text"].toString(),o);
       if (o["type"] != "userMessage") continue;
       QStringList texts;
       for (const auto& part : o["content"].toArray())
         if (part.toObject()["type"] == "text") texts << part.toObject()["text"].toString();
-      append(c, true, texts.join("\n"));
+      append(c, true, texts.join("\n"),o);
     }
   }
   return c;
 }
 
-// Short-lived official app-server stdio connection for the provider's
-// user-visible thread list, history and initial thread creation. No turn runs
-// here. The existing isolated exec path handles every actual CAD request.
+// A local app-server connection can also enqueue input for a thread owned
+// by Desktop. Never resume or interrupt that owner's turn here.
 class Codex {
   QProcess process;
   int sequence = 0;
@@ -145,6 +153,7 @@ public:
     auto env = ClaudeProcess::cleanEnvironment();
     env.remove("OPENAI_API_KEY");
     env.remove("CODEX_API_KEY");
+    env.remove("CAD_MARKUP_AUTH");
     process.setProcessEnvironment(env);
     process.setStandardErrorFile(QProcess::nullDevice());
     QString exe = executable();
@@ -177,10 +186,82 @@ public:
       if (process.state() == QProcess::NotRunning) break;
       process.waitForReadyRead(400);
     }
-    error = "Codex did not answer " + method + ". Check the CLI version and login.";
+    error = "Codex did not answer " + method + ".";
     return {};
   }
 };
+
+void queueCodex(QPromise<Chat>& updates, QString id, QString clientId, QString prompt, QList<QImage> images) {
+  Chat result;
+  result.id = id;
+  result.codex = true;
+  auto fail = [&](QString message) {
+    result.error = message;
+    updates.addResult(result);
+  };
+  if (!validId(id) || !validId(clientId)) return fail("Invalid Codex chat or message ID.");
+  // The owner can consume the queue after our temporary image files are gone.
+  QJsonArray input{QJsonObject{{"type","text"},{"text",prompt},{"text_elements",QJsonArray{}}}};
+  for (const auto& image : images) {
+    QBuffer png;
+    if (!png.open(QIODevice::WriteOnly) || !image.save(&png,"PNG"))
+      return fail("Could not prepare the markup screenshot.");
+    input.append(QJsonObject{{"type","image"},{"url","data:image/png;base64," + QString::fromLatin1(png.data().toBase64())}});
+  }
+  Codex server;
+  if (updates.isCanceled()) return;
+  const auto receipt = server.request("thread/queue/add",{{"threadId",id},{"input",input},{"clientUserMessageId",clientId}})
+                           ["queuedSubmission"].toObject();
+  const auto queueId = receipt["id"].toString();
+  if (queueId.isEmpty() || receipt["clientUserMessageId"]!=clientId)
+    return fail("Codex has this chat open. Delivery could not be confirmed. Check its queue before resending. " + server.error);
+
+  QElapsedTimer clock;
+  clock.start();
+  bool pickedUp = false;
+  QSet<QString> delivered;
+  updates.setProgressRange(0,2);
+  updates.setProgressValueAndText(1,"Queued in Codex…");
+  while (!updates.isCanceled()) {
+    const auto page = server.request("thread/turns/list",{{"threadId",id},{"limit",12},{"itemsView","summary"},{"deferImages",true}});
+    if (!server.error.isEmpty() || !page["data"].isArray())
+      return fail("Message queued. Check Codex for the reply. " + server.error);
+    for (const auto& turn : page["data"].toArray()) {
+      const auto row = turn.toObject();
+      // Match the persisted input, even if another turn finishes while
+      // this message waits. Only deliver new items after that input.
+      const auto items = row["items"].toArray();
+      qsizetype first = 0;
+      while (first<items.size()) {
+        const auto item = items[first].toObject();
+        if (item["type"]=="userMessage" && item["clientId"]==clientId) break;
+        ++first;
+      }
+      if (first==items.size()) continue;
+      if (!pickedUp) updates.setProgressValueAndText(2,"Working in Codex…");
+      pickedUp = true;
+      result.messages.clear();
+      for (auto i=first+1; i<items.size(); ++i) {
+        const auto item = items[i].toObject();
+        const auto key = item["id"].toString();
+        if (item["type"]!="agentMessage" || delivered.contains(key) || item["text"].toString().isEmpty()) continue;
+        delivered.insert(key);
+        result.messages.append({false,item["text"].toString(),key});
+      }
+      if (!result.messages.isEmpty()) updates.addResult(result);
+      if (!unfinished(row)) {
+        if (row["status"]=="failed") fail("Codex failed. " + row["error"].toObject()["message"].toString());
+        else if (row["status"]=="interrupted") fail("Stopped in Codex.");
+        return;
+      }
+      break;
+    }
+    if (clock.elapsed() > (pickedUp ? 1800000 : 90000))
+      return fail(pickedUp ? "Check Codex for progress on this turn." : "Still queued. Check the message in Codex before resending.");
+    for (int i=0; i<20 && !updates.isCanceled(); ++i) QThread::msleep(100);
+  }
+  if (!pickedUp) server.request("thread/queue/delete",{{"threadId",id},{"queuedSubmissionId",queueId}});
+}
 
 Chat createCodex(const QString& cwd, const QString& title, const QString& model, const QString& effort) {
   Codex server;

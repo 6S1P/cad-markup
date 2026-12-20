@@ -1,6 +1,8 @@
 #pragma once
 
 #include <QJsonObject>
+#include <QImage>
+#include <QPromise>
 #include <QStringList>
 #include <QList>
 
@@ -12,12 +14,14 @@ struct Model {
 struct Message {
   bool mine;
   QString text;
+  QString id;
 };
 struct Chat {
   QString id, title, cwd, model, effort;
   bool codex = false;
   qint64 updated = 0;
   QList<Message> messages;
+  bool awaitingReply = false;
   QString error;
 };
 struct Results {
@@ -38,4 +42,5 @@ Chat claudeLog(const QString& file, bool includeMessages);
 Results recent(bool codex, const QString& cursor = {});
 Chat read(bool codex, const QString& id);
 Chat createCodex(const QString& cwd, const QString& title, const QString& model, const QString& effort);
+void queueCodex(QPromise<Chat>& updates, QString id, QString clientId, QString prompt, QList<QImage> images);
 } // namespace ProviderChats

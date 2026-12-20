@@ -269,10 +269,13 @@ ChatPanel::ChatPanel(MainWindow* win, Relay* relay, Markup* markup)
     }
   });
   connect(stopBtn_, &QToolButton::clicked, this, [this]() { if (auto* a = app(current())) a->interrupt(); });
+  connect(qApp,&QGuiApplication::applicationStateChanged,this,[this](Qt::ApplicationState state) {
+    if (state==Qt::ApplicationActive) loadMessages(app(current()),true);
+  });
   connect(sessions_, &QComboBox::currentIndexChanged, this, [this]() {
     QString id = current();
     if (!id.isEmpty()) pages_->setCurrentWidget(page(id).scroll);
-    if (ClaudeProcess* p = app(id)) loadMessages(p);
+    if (ClaudeProcess* p = app(id)) loadMessages(p,true);
     refreshSessions();
   });
   connect(relay_, &Relay::sessionsChanged, this, &ChatPanel::refreshSessions);
@@ -852,6 +855,7 @@ void ChatPanel::wire(ClaudeProcess* p) {
       return;
     }
     p->remember(t);
+    if (p->model()=="gpt") lastItem_[p->nativeId()] = p->codexItem();
     if (!p->nativeId().isEmpty()) lastReply_[p->nativeId()] = t.left(16000);
     if (pg.live) pg.live->setText(linkFeatureRefs(t));
     else bubble(p->id(), t, false);
@@ -896,6 +900,10 @@ void ChatPanel::wire(ClaudeProcess* p) {
   connect(p, &ClaudeProcess::error, this, [this, p](const QString& t) {
     if (p->model() != "gpt" && isAuthError(t)) needSignIn(p->id());
     else if (!retry_.contains(p->id())) addNote(p->id(), t);
+  });
+  connect(p,&ClaudeProcess::sharedProgress,this,[this,p](const QString& state) {
+    activity_[p->id()] = state;
+    updateProgress();
   });
   connect(p, &ClaudeProcess::busyChanged, this, [this, p](bool busy) {
     if (busy) {

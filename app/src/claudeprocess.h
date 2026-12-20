@@ -10,6 +10,7 @@
 #pragma once
 
 #include <QJsonObject>
+#include <QFuture>
 #include <QMap>
 #include <QSet>
 #include <QObject>
@@ -40,6 +41,7 @@ public:
   QString codexModel() const { return codexModel_; }
   QString effort() const { return effort_; }
   QString codexId() const { return codexId_; }
+  QString codexItem() const { return codexItem_; }
   QString nativeId() const { return model_ == "gpt" ? codexId_ : started_ ? id_ : QString(); }
   void restoreCodexId(const QString& id);
   QStringList codexArguments() const;
@@ -84,6 +86,7 @@ signals:
   void busyChanged(bool busy);
   void error(const QString& message);
   void startedChanged();
+  void sharedProgress(const QString& status);
   // Claude wants to use a tool that needs the user's OK; answer with answerPermission().
   void permissionRequest(const QString& requestId, const QString& tool, const QJsonObject& input);
   void permissionsDropped();  // the turn ended: open requests are moot
@@ -97,6 +100,9 @@ private:
   void route(bool plan);
 
   void sendGpt(const QString& prompt, const QList<QImage>& images);
+  void sendShared(const QString& prompt, const QList<QImage>& images);
+  QFuture<void> shared_;
+  QString codexItem_;
   QProcess* gpt_ = nullptr;
   QString pendingCodex_, pendingClaude_;
   QString codexModel_, effort_, codexId_;
