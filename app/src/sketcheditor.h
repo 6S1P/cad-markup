@@ -17,6 +17,8 @@ class SketchEditor : public QWidget {
   Q_OBJECT
 public:
   explicit SketchEditor(Viewer* viewer);
+  // Dimensioning a free sketch field turns just that field into a constraint.
+  static void constrainField(cad::json& entity,const std::string& field);
   void setSketch(const cad::json& feature, BuildPtr build);
   void clear();
   // "select"; drawing: "line" (a chain of lines: closed it is a profile), "centerline", "rectangle",

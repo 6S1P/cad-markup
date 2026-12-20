@@ -5,7 +5,7 @@
 #include "sketchrelations.h"
 #include <QScreen>
 #include <QStringListModel>
-#include <QScrollBar>
+#include "sketcheditor.h"
 #include "theme.h"
 #include <QPainter>
 #include <QMouseEvent>
@@ -232,7 +232,15 @@ void Dimensions::draw(QPainter& p) {
     const QString text=d.reference?d.label:(link?"Σ ":"")+(leader || d.label=="R" || d.label=="Ø"?d.label+" ":"")+value+(d.unit=="°"?"°":"");
     QRectF box(0,0,p.fontMetrics().horizontalAdvance(text)+18,24);
     const QPointF offset=offsets_.value(fieldKey(d));
-    const QPointF ideal=mid+(leader?QPointF(80,-46):normal*36)+offset;
+    // Keep witness lines on screen when the part already fills the viewport.
+    double gap=36;
+    for (const auto pt : {a,b}) {
+      if (normal.x()>0) gap=std::min(gap,(width()-6-pt.x())/normal.x());
+      if (normal.x()<0) gap=std::min(gap,(6-pt.x())/normal.x());
+      if (normal.y()>0) gap=std::min(gap,(height()-6-pt.y())/normal.y());
+      if (normal.y()<0) gap=std::min(gap,(6-pt.y())/normal.y());
+    }
+    const QPointF ideal=mid+(leader?QPointF(80,-46):normal*std::max(8.,gap))+offset;
     for (int step=0;step<30;++step) {
       QPointF center=ideal+QPointF(0,((step+1)/2)*(step%2?-28:28));
       center.setX(qBound(box.width()/2+3,center.x(),qMax(box.width()/2+3,width()-box.width()/2-3)));
@@ -326,7 +334,9 @@ void modifyDimension(QWidget* parent, QPoint anchor, AppModel* model, Viewer* vi
   if (d.reference || !model->last()) return;
   const json doc=model->doc();
   const auto version=model->version();
-  const auto parsed=cad::parseDocument(doc.dump());
+  cad::Document parsed;
+  try { parsed=cad::parseDocument(doc.dump()); }
+  catch (const std::exception& e) { QToolTip::showText(anchor,QString::fromUtf8(e.what()),parent); return; }
   const bool parameter=d.id.isEmpty();
   const QString part=parameter ? d.path.left(qMax(0,d.path.lastIndexOf('.'))) :
     QString::fromStdString(model->last()->status(d.id.toStdString())?model->last()->status(d.id.toStdString())->part:"");
@@ -342,10 +352,17 @@ void modifyDimension(QWidget* parent, QPoint anchor, AppModel* model, Viewer* vi
   QDialog dialog(parent,Qt::Dialog|Qt::FramelessWindowHint);
   dialog.setObjectName("modifyDimension");
   if (viewer->window()->windowOpacity()==0) { dialog.setAttribute(Qt::WA_ShowWithoutActivating); dialog.setWindowOpacity(0); }
+  dialog.setStyleSheet(theme::css("QDialog#modifyDimension { background: {panel}; border: 1px solid {line}; }"
+      "QLineEdit#modifyValue { border: 1px solid {accent}; font-weight: 600; }"
+      "QPushButton#applyDimension { color: {accentInk}; background: {accent}; }"));
   auto* lay=new QVBoxLayout(&dialog);
   lay->setContentsMargins(14,12,14,12);
   lay->setSpacing(7);
   auto* title=new QLabel("Modify  ·  "+d.label);
+  auto titleFont=title->font();
+  titleFont.setWeight(QFont::DemiBold);
+  title->setFont(titleFont);
+  title->setWordWrap(true);
   title->setTextFormat(Qt::PlainText);
   lay->addWidget(title);
   auto* context=new QLabel;
@@ -364,6 +381,12 @@ void modifyDimension(QWidget* parent, QPoint anchor, AppModel* model, Viewer* vi
     mode->addItem("Make independent",QString("#"));
     if (!direct) mode->setCurrentIndex(mode->count()-2);
   }
+  auto* cue=new QLabel("▾",mode);
+  cue->setAttribute(Qt::WA_TransparentForMouseEvents);
+  auto* modeLayout=new QHBoxLayout(mode);
+  modeLayout->setContentsMargins(0,0,9,0);
+  modeLayout->addStretch();
+  modeLayout->addWidget(cue);
   mode->setVisible(linked);
   lay->addWidget(mode);
   auto* input=new DimensionInput;
@@ -381,6 +404,7 @@ void modifyDimension(QWidget* parent, QPoint anchor, AppModel* model, Viewer* vi
   lay->addWidget(hint);
   auto* buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
   auto* ok=buttons->button(QDialogButtonBox::Ok);
+  ok->setObjectName("applyDimension");
   ok->setDefault(true);
   lay->addWidget(buttons);
   dialog.setFixedWidth(316);
@@ -404,7 +428,16 @@ void modifyDimension(QWidget* parent, QPoint anchor, AppModel* model, Viewer* vi
         if (references(f.data)) uses<<QString::fromStdString(f.name);
       }
     }
+    QStringList refs;
+    const auto build=model->last();
+    const auto& params=build->partParams.count(part.toStdString())?build->partParams.at(part.toStdString()):build->params;
+    for (const auto& name : names) if (scope.contains(name)) {
+      QString line=qualified(QString::fromStdString(name));
+      if (params.count(name)) line+=" = "+QString::number(params.at(name),'g',9);
+      if (!refs.contains(line)) refs<<line;
+    }
     context->setText((linked?raw+"  =  ":"")+QString::number(d.evaluated,'g',10)+" "+d.unit+
+                     (refs.isEmpty() || direct ? QString() : "\n"+refs.join("   ·   "))+
                      (uses.empty()?QString():"\nUsed by "+uses.mid(0,4).join(", ")+(uses.size()>4?" …":"")));
     ok->setText(n=="#"?"Unlink":"OK");
     input->setText(driving ? showValue(scope[n.toStdString()]) : n=="#" ? QString::number(d.evaluated,'g',15) : linked?"="+raw:raw);
@@ -418,6 +451,16 @@ void modifyDimension(QWidget* parent, QPoint anchor, AppModel* model, Viewer* vi
   int generation=0;
   const auto original=viewer->displayedResult();
   bool preview=false;
+  auto position=[&] {
+    dialog.adjustSize();
+    QRect area=parent->screen()->availableGeometry();
+    auto* window=viewer->window();
+    const auto client=area.intersected(QRect(window->mapToGlobal(QPoint()),window->size())).adjusted(8,8,-8,-8);
+    if (client.width()>=dialog.width() && client.height()>=dialog.height()) area=client;
+    const int y=anchor.y()+dialog.height()+12<=area.bottom()?anchor.y()+12:anchor.y()-dialog.height()-12;
+    dialog.move(qBound(area.left(),anchor.x()+12,qMax(area.left(),area.right()-dialog.width())),
+                qBound(area.top(),y,qMax(area.top(),area.bottom()-dialog.height())));
+  };
   auto validate=[&] {
     ++generation;
     pending.stop();
@@ -428,7 +471,7 @@ void modifyDimension(QWidget* parent, QPoint anchor, AppModel* model, Viewer* vi
     const bool driving=!n.isEmpty() && n!="#";
     if (preview && original && version==model->version()) { QSignalBlocker block(viewer); viewer->showResult(original); preview=false; }
     if (text.startsWith('=')) text=text.mid(1).trimmed();
-    if (n!="#" && text==(driving ? showValue(scope[n.toStdString()]) : raw)) { ok->setEnabled(true); hint->setText("Enter a value or =equation"); return; }
+    if (n!="#" && text==(driving ? showValue(scope[n.toStdString()]) : raw)) { ok->setEnabled(true); hint->setText(n.isEmpty() && linked?"Edit the formula or choose a driver above.":"Enter a value or =equation"); position(); return; }
     try {
       if (text.isEmpty()) throw cad::ParseError("Enter a value or equation");
       const auto units=QRegularExpression(R"(^([+-]?[0-9]*[.]?[0-9]+) *(mm|cm|in|deg|°)$)").match(text);
@@ -446,6 +489,20 @@ void modifyDimension(QWidget* parent, QPoint anchor, AppModel* model, Viewer* vi
       const QString target=driving?qualified(n):d.path;
       json op=(driving || parameter)?parameterEdit(doc,target,value):
           json{{"op","set"},{"id",d.id.toStdString()},{"path",d.path.toStdString()},{"value",value}};
+      if (!driving && !parameter && d.path.startsWith("entities.")) {
+        const int index=d.path.section('.',1,1).toInt();
+        for (const auto& f : doc.at("features")) if (f.at("id")==d.id.toStdString()) {
+          auto entity=f.at("entities").at(index);
+          if (!entity.contains("free")) break;
+          const auto key=d.path.section('.',2).toStdString();
+          if (!entity.contains(key)) break;
+          entity[key]=value;
+          SketchEditor::constrainField(entity,key);
+          op["path"]="entities."+std::to_string(index);
+          op["value"]=entity;
+          break;
+        }
+      }
       json next=doc;
       cad::applyOps(next,{op});
       const auto changed=cad::parseDocument(next.dump());
@@ -454,13 +511,16 @@ void modifyDimension(QWidget* parent, QPoint anchor, AppModel* model, Viewer* vi
         if (p.id==part.toStdString()) params=cad::resolvePartParameters(changed.parameters,p.parameters,p.id);
       number=cad::evalValue(driving?d.value:value,params,"dimension");
       if (!std::isfinite(number)) throw cad::ParseError("Invalid value");
-      if (d.path.section('.',-1).startsWith("count") && (number<2 || number!=std::round(number)))
+      if (!parameter && d.path.startsWith("entities.") &&
+          QStringList{"width","height","r","d"}.contains(d.path.section('.',-1)) && number<=0)
+        throw cad::ParseError("Sketch size must be positive.");
+      if (!parameter && d.path.section('.',-1).startsWith("count") && (number<2 || number!=std::round(number)))
         throw cad::ParseError("Pattern count must be a whole number of at least 2.");
       hint->setText(n=="#"?"This removes the link on this dimension.":"= "+QString::number(number,'g',12)+" "+d.unit);
       ok->setEnabled(true);
       if (next!=doc) { operation=op; pending.start(); }
     } catch (const std::exception& e) { hint->setText(QString::fromUtf8(e.what())); }
-    dialog.adjustSize();
+    position();
   };
   QObject::connect(input,&QLineEdit::textChanged,&dialog,validate);
   QObject::connect(mode,&QComboBox::currentIndexChanged,&dialog,[&]{reset();validate();});
@@ -496,10 +556,7 @@ void modifyDimension(QWidget* parent, QPoint anchor, AppModel* model, Viewer* vi
   });
   reset();
   validate();
-  dialog.adjustSize();
-  QRect area=parent->screen()->availableGeometry();
-  dialog.move(qBound(area.left(),anchor.x()+12,area.right()-dialog.width()),
-              qBound(area.top(),anchor.y()+12,area.bottom()-dialog.height()));
+  position();
   const bool accepted=dialog.exec()==QDialog::Accepted;
   if (preview && version==model->version()) { QSignalBlocker block(viewer); viewer->showResult(original); }
   if (accepted && operation.is_object() && version==model->version()) commit(operation);

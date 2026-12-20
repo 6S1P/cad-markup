@@ -196,6 +196,8 @@ QString relationGlyph(const std::string& type) {
 
 }  // namespace
 
+void SketchEditor::constrainField(json& entity,const std::string& field) { fixValues(entity,{field}); }
+
 SketchEditor::SketchEditor(Viewer* viewer)
     : QWidget(viewer->window(), Qt::Tool | Qt::FramelessWindowHint), viewer_(viewer) {
   setMouseTracking(true);
