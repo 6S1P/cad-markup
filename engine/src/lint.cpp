@@ -8,6 +8,8 @@
 #include <set>
 
 #include "expr.h"
+#include "sketchanalysis.h"
+#include <regex>
 
 namespace cad {
 namespace {
@@ -162,17 +164,48 @@ std::vector<LintIssue> lintDocument(const Document& doc) {
   for (const Feature& f : doc.features) byId[f.id] = &f;
 
   std::map<std::string, std::vector<const Feature*>> cosmeticSoFar;  // part -> fillets/chamfers seen
+  std::map<std::string, Params> scope;
+  try {
+    scope[""] = resolveParameters(doc.parameters);
+    for (const auto& part : doc.parts)
+      scope[part.id] = resolvePartParameters(doc.parameters, part.parameters, part.id);
+  } catch (const std::exception& e) {
+    issues.push_back({"", "expression", e.what(), "error"});
+  }
+  static const std::regex generic(R"((sketch|extrude|boss|cut|fillet|hole|pattern|chamfer|feature|revolve)[ _-]*[0-9]+)",std::regex::icase);
+  std::map<std::string,std::vector<std::string>> holeGroups;
   std::map<double, std::vector<const Feature*>> uses;                // typed value -> features
   for (const Feature& f : doc.features) {
     if (f.suppressed || f.type == "import") continue;
     const std::string part = partOf(f);
     if (!f.data.contains("name") || f.name == f.id)
       issues.push_back({f.id, "unnamed", f.id + " has no name; name it for what it is (\"Boss ears\", \"PCB pocket\")"});
+    else if (f.name.empty() || std::regex_match(f.name,generic))
+      issues.push_back({f.id,"generic-name",f.name+" — name the function, e.g. Motor mounting holes"});
+    std::function<bool(const json&)> fragile = [&](const json& v) {
+      if (v.contains("ids") || v.contains("near")) return true;
+      return v.is_structured() && std::any_of(v.begin(),v.end(),fragile);
+    };
+    if (fragile(f.data)) issues.push_back({f.id,"fragile-reference",f.name+" uses an index or fixed location. Check it after resizing and preserve deliberate picks.","warning"});
+    if (f.type=="hole") {
+      json spec = f.data;
+      for (const auto* key : {"points","id","name","folder"}) spec.erase(key);
+      holeGroups[part+spec.dump()].push_back(f.id);
+    }
+    if (f.type=="sketch" && scope.count(part)) {
+      const auto entities = f.data.value("entities",json::array());
+      if (entities.size()>24) issues.push_back({f.id,"complex-sketch",f.name+" has many entities. Consider separating independently edited profiles."});
+      try {
+        const auto def = analyzeSketchDefinition(entities,f.data.value("relations",json::array()),scope.at(part));
+        if (def.conflicting) issues.push_back({f.id,"conflict",f.name+" has conflicting constraints. Inspect sketch relations.","warning"});
+        else if (def.degreesOfFreedom) issues.push_back({f.id,"underdefined",f.name+" has "+std::to_string(def.degreesOfFreedom)+" degrees of freedom. Constrain only unintended motion.","warning"});
+      } catch (const std::exception& e) { issues.push_back({f.id,"sketch",e.what(),"error"}); }
+    }
     if (solidStep(f.type) && !cosmeticSoFar[part].empty()) {
       const Feature* c = cosmeticSoFar[part].back();
       issues.push_back({f.id, "fillet-mid-tree",
                         f.id + " (" + f.type + ") comes after the " + c->type + " " + c->id +
-                            "; move fillets and chamfers to the end of the part, so solid features don't build on them"});
+                            ". If cosmetic, consider moving it after structural features"});
       cosmeticSoFar[part].clear();  // once per run of cosmetic features
     }
     if (cosmetic(f.type)) cosmeticSoFar[part].push_back(&f);
@@ -183,8 +216,7 @@ std::vector<LintIssue> lintDocument(const Document& doc) {
         issues.push_back({f.id, "cosmetic-reference",
                           f.id + " refers to the " + r->second->type + " " + ref +
                               (f.type == "sketch" ? " (sketched on its face)" : "") +
-                              "; refer to the main faces (or the skeleton), so it survives changing or removing the " +
-                              r->second->type});
+                              ". Prefer stable datum geometry when feasible.","warning"});
       }
     }
     std::set<double> values;
@@ -204,13 +236,15 @@ std::vector<LintIssue> lintDocument(const Document& doc) {
       std::vector<std::string> names(parts.begin(), parts.end());
       issues.push_back({features[0]->id, "value-in-parts",
                         "the value " + number(value) + " is typed in parts " + list(names) + " (" + list(ids) +
-                            "); make it a parameter (or a skeleton sketch), so the parts stay matched"});
+                            "). Check whether these dimensions should stay matched"});
     } else if (features.size() >= 3) {
       issues.push_back({features[0]->id, "repeated-value",
                         "the value " + number(value) + " is typed in " + std::to_string(features.size()) + " features (" + list(ids) +
-                            "); make it a named parameter"});
+                            "). Share a parameter only if the dimensions must track one another"});
     }
   }
+  for (const auto& group : holeGroups) if (group.second.size()>=3)
+    issues.push_back({group.second.front(),"pattern","Similar holes "+list(group.second)+". Consider a pattern if spacing repeats."});
   lintMatingValues(doc, skeleton, partOf, issues);
   return issues;
 }
