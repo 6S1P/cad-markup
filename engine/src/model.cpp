@@ -103,6 +103,27 @@ Document parseDocument(const std::string& text) {
     if (!root["parameters"].is_object()) throw ParseError("\"parameters\" must be an object");
     doc.parameters = root["parameters"];
   }
+  if (root.contains("design")) {
+    doc.design = root["design"];
+    if (!doc.design.is_object()) throw ParseError("design must be an object");
+    if (doc.design.contains("parameters")) {
+      const auto& settings = doc.design["parameters"];
+      if (!settings.is_object()) throw ParseError("design.parameters must be an object");
+      for (const auto& p : settings) {
+        if (!p.is_object() || !p.value("show", json(true)).is_boolean() ||
+            !p.value("fixed", json(false)).is_boolean() || !p.value("integer", json(false)).is_boolean() ||
+            !p.value("label", json("")).is_string() || !p.value("unit", json("")).is_string())
+          throw ParseError("invalid design parameter metadata");
+        if (p.contains("range")) {
+          const auto& r = p["range"];
+          if (!r.is_array() || r.size()!=2 || !r[0].is_number() || !r[1].is_number() || r[0]>r[1])
+            throw ParseError("design range needs [low, high]");
+        }
+      }
+    }
+    if (doc.design.contains("checks") && !doc.design["checks"].is_array())
+      throw ParseError("design.checks must be an array");
+  }
   // Configurations (SolidWorks; a design table is the same data as rows): named sets of
   // parameter values and suppressed features; "configuration" picks the active one.
   json config;

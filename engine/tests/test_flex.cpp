@@ -54,3 +54,26 @@ TEST_CASE("flex: default ranges are the plain-number parameters, ±20 %") {
   CHECK(r.cases[3].value == doctest::Approx(24));
   CHECK_THROWS_AS(flexTest(kernel(), parseDocument(kDoc), {{"nope", {1, 2}}}), ParseError);
 }
+
+TEST_CASE("flex respects fixed hardware and local drivers, measuring actual hole axes") {
+  auto d = parseDocument(R"({
+    "parameters":{"hardware":4,"width":60},
+    "parts":[{"id":"mount","parameters":{"pitch":24}}],
+    "design":{"parameters":{"hardware":{"fixed":true},"width":{"range":[50,70]}},
+      "checks":[{"feature":"holes","measure":"pitch","equals":24},
+                {"feature":"holes","measure":"center_x","equals":0}]},
+    "features":[{"id":"s","type":"sketch","plane":"XY","entities":[{"type":"rectangle","width":"width","height":40}]},
+      {"id":"base","type":"extrude","sketch":"s","depth":4},
+      {"id":"holes","type":"hole","plane":"XY","offset":4,"points":[["-pitch/2",0],["pitch/2",0]],"d":"hardware","through":true}]
+  })");
+  auto r = flexTest(kernel(),d);
+  CAPTURE(flexJson(r).dump());
+  REQUIRE(r.cases.size()==4);
+  REQUIRE(r.checks.size()==2);
+  CHECK(r.checks[0]["ok"]==true);
+  CHECK(r.checks[1]["ok"]==true);
+  CHECK_FALSE(r.cases[0].ok());
+  CHECK(r.cases[2].ok());
+  CHECK(r.cases[3].value==70);
+  CHECK_FALSE(r.ok());
+}

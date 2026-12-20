@@ -211,9 +211,9 @@ void applyOne(json& root, const json& op, json& inverse, std::string& line, std:
   } else if (kind == "meta") {
     // Document-level settings the rebuild ignores: material, appearance (colors), configurations,
     // display states, tree folders.
-    static const std::set<std::string> keys = {"material", "appearance", "configurations", "configuration", "display_states", "folders"};
+    static const std::set<std::string> keys = {"material", "appearance", "configurations", "configuration", "display_states", "folders", "design"};
     const std::string key = op.value("key", "");
-    if (!keys.count(key)) throw DocError("meta: \"key\" must be one of material, appearance, configurations, configuration, display_states, folders");
+    if (!keys.count(key)) throw DocError("meta: \"key\" must be one of material, appearance, configurations, configuration, display_states, folders, design");
     json old = root.contains(key) ? root[key] : json();
     json value = op.contains("value") ? op["value"] : json();
     if (value.is_null()) root.erase(key);
