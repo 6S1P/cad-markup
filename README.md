@@ -42,6 +42,8 @@ Markup detects the Windows Codex desktop package and CLI installations on PATH.
    for the open session and refreshes the conversation when you switch back.
 3. Mark up the model, add notes and press **Send**. The provider saves the
    conversation. Click a line in a change card to select it or ↶ to undo it.
+   During a Codex turn run by Markup, press **Enter** to guide the current
+   reply or **Ctrl+Enter** to queue a follow-up.
 
 The full guide (chat, modeling by hand, mouse, tree, files) is in
 [app/README.md](app/README.md).

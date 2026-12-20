@@ -67,12 +67,17 @@ apply to the next turn. You can change them when the chat is idle.
   resumes the original thread with its own history. Opening a chat leaves
   the current CAD part in place. Markup checks for new Codex messages when
   you switch back to the window or select the chat.
-- **Send a follow-up while the assistant is working.** Press Enter or click
-  Send in the same chat. Markup holds follow-ups in order until the current
-  turn finishes. Each message keeps its marks, images and selection and
-  gets the latest model summary when its turn starts. Click **Queued · Cancel**
-  to remove one. Stop, a failed turn or opening another model clears pending
-  follow-ups. They are held only while the app is open.
+- **Steer an active Codex turn.** When Markup is running the turn, press
+  **Enter** or click **Send** to give Codex more direction as it works.
+  **Shift+Enter** adds a line. To queue by default, uncheck **⋯ → Steer
+  active Codex turns with Enter**.
+- **Queue a follow-up.** Press **Ctrl+Enter** to wait for the current turn
+  to finish. Claude and chats owned by Codex Desktop always queue follow-ups.
+  Each message keeps its marks, images and selection. Markup sends locally
+  queued messages in order with an updated model summary. Click **Queued · Cancel**
+  to remove one. Stop, a failed turn, opening another model or closing Markup
+  clears the local queue. If you see **Delivery unconfirmed**, check the chat
+  before resending. Markup will not retry that message automatically.
 - **Keep Codex Desktop open.** If Codex already owns the chat, Markup queues
   the message and any markup images on that same thread. The status line shows
   when Codex picks it up. The open Codex session controls the model, effort

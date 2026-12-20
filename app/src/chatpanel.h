@@ -71,10 +71,14 @@ private:
   struct FollowUp {
     Sent message;
     QPushButton* cancel;
+    bool steer;
+    QString request;
   };
   QMap<QString,QList<FollowUp>> followUps_;
   void cancelFollowUps(const QString& sid);
   void sendNext(ClaudeProcess* p);
+  bool wantsSteer() const;
+  void steerPending(ClaudeProcess* p);
   bool canSubmit() const;
   Page& page(const QString& sessionId);
   QWidget* makeEmptyState();
@@ -85,7 +89,7 @@ private:
   void addNote(const QString& sessionId, const QString& text);
   void updateCard(const QString& sessionId, const QString& group);
   void scrollDown(const QString& sessionId);
-  void send();
+  void send(bool queueOnly = false);
   void deliver(const QString& sid, const Sent& msg);
   ClaudeProcess* newAppSession(const QString& name = {}, const QString& model = QString("default"), const QString& cwd = {});
   void warm(ClaudeProcess* p);         // start Claude Code for a chat that was opened

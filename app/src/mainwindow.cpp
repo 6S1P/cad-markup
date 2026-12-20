@@ -4812,7 +4812,7 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
           poll.start(100);
           chat_->findChild<QToolButton*>("browseChats")->click();
         }
-        else if ((item.startsWith("chatclick=") || item.startsWith("chatenter=") || item=="chatcancel") &&
+        else if ((item.startsWith("chatclick=") || item.startsWith("chatenter=") || item.startsWith("chatqueue=") || item=="chatcancel") &&
                  qEnvironmentVariableIsSet("CAD_MARKUP_CODEX") && qEnvironmentVariableIsSet("CAD_MARKUP_CLAUDE")) {
           if (item=="chatcancel") {
             auto* b=chat_->findChild<QPushButton*>("cancelFollowUp");
@@ -4822,8 +4822,8 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
             auto* editor=chat_->findChild<QPlainTextEdit*>();
             auto* button=chat_->findChild<QToolButton*>("sendBtn");
             editor->setPlainText(item.mid(10));
-            if (item.startsWith("chatenter=")) {
-              QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier);
+            if (!item.startsWith("chatclick=")) {
+              QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,item.startsWith("chatqueue=")?Qt::ControlModifier:Qt::NoModifier);
               QApplication::sendEvent(editor,&enter);
             } else button->click();
             if (!editor->toPlainText().isEmpty()) demoProblems_<<"Follow-up was not accepted";

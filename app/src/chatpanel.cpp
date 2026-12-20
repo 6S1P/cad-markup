@@ -225,7 +225,7 @@ ChatPanel::ChatPanel(MainWindow* win, Relay* relay, Markup* markup)
   lay->addWidget(composer_);
 
   connect(input_->document(), &QTextDocument::contentsChanged, this, [this]() { fitInput(); updateComposer(); });
-  connect(sendBtn_, &QToolButton::clicked, this, &ChatPanel::send);
+  connect(sendBtn_, &QToolButton::clicked, this, [this] { send(); });
   auto* newMenu = new QMenu(newBtn_);
   auto create = [this](QString model) {
     auto* p = newAppSession({},model);
@@ -757,28 +757,38 @@ bool ChatPanel::canSubmit() const {
   return !anyBusy() || (p && (p->busy() || followUps_.contains(p->id())));
 }
 
+bool ChatPanel::wantsSteer() const {
+  auto* p = app(current());
+  return p && p->busy() && p->model()=="gpt" && !p->desktopOwned() &&
+         QSettings().value("steerCodex",true).toBool();
+}
+
 void ChatPanel::updateComposer() {
   const bool hasText = !input_->toPlainText().trimmed().isEmpty();
   const int n = markup_->count();
   const int sheets = int(pendingSheets().size());
   const bool queue = anyBusy() && canSubmit();
+  const bool steer = queue && wantsSteer();
   sendBtn_->setEnabled(canSubmit() && (hasText || n > 0 || sheets > 0));
-  sendBtn_->setToolTip(queue ? "Queue for the next turn (Enter)" : "Send (Enter)");
+  sendBtn_->setToolTip(steer ? "Steer now (Enter) · Queue instead (Ctrl+Enter)" :
+                       queue ? "Queue for the next turn (Enter)" : "Send (Enter)");
   const auto count = followUps_.contains(current()) ? followUps_[current()].size() : 0;
   stopBtn_->setToolTip(count ? "Stop and cancel queued messages" : "Stop");
   QStringList going;
   if (n) going << QString("%1 mark%2").arg(n).arg(n > 1 ? "s" : "");
   if (sheets) going << QString("%1 sketch sheet%2").arg(sheets).arg(sheets > 1 ? "s" : "");
   hint_->setText(going.isEmpty() ? (count ? QString("%1 queued").arg(count) :
+                 steer ? "Enter to steer · Ctrl+Enter to queue" :
                  queue ? "Enter to queue a follow-up" : "Draw on the model to point at things")
                                  : going.join(" and ") + (n + sheets > 1 ? " go" : " goes") + " with your message");
   input_->setPlaceholderText(n || sheets ? "Anything else? (optional)" :
+                             steer ? "Guide the current reply…" :
                              queue ? "Queue a follow-up…" : "Ask AI to build or change the part…");
 }
 
 // ── sending ──────────────────────────────────────────────────────────────────────
 
-void ChatPanel::send() {
+void ChatPanel::send(bool queueOnly) {
   if (!canSubmit()) return;
   QString text = input_->toPlainText().trimmed();
   const std::vector<json> sheets = pendingSheets();
@@ -840,7 +850,8 @@ void ChatPanel::send() {
     cancel->setObjectName("cancelFollowUp");
     cancel->setProperty("ghost",true);
     body->parentWidget()->layout()->addWidget(cancel);
-    followUps_[sid].append({std::move(msg),cancel});
+    const bool steer = !queueOnly && wantsSteer();
+    followUps_[sid].append({std::move(msg),cancel,steer,{}});
     connect(cancel,&QPushButton::clicked,this,[this,sid,cancel] {
       auto it = followUps_.find(sid);
       if (it==followUps_.end()) return;
@@ -850,6 +861,7 @@ void ChatPanel::send() {
       cancel->setEnabled(false);
       updateComposer();
     });
+    if (steer) steerPending(app(sid));
     updateComposer();
     return;
   }
@@ -857,9 +869,22 @@ void ChatPanel::send() {
   refreshSessions();
 }
 
+void ChatPanel::steerPending(ClaudeProcess* p) {
+  auto it = followUps_.find(p->id());
+  if (it==followUps_.end()) return;
+  for (auto& f : *it) {
+    if (!f.steer || !f.request.isEmpty()) continue;
+    const QString key = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    if (!p->steer(key,f.message.text,f.message.images)) return;
+    f.request = key;
+    f.cancel->setEnabled(false);
+    f.cancel->setText("Steering…");
+  }
+}
+
 void ChatPanel::cancelFollowUps(const QString& sid) {
   for (const auto& f : followUps_.take(sid)) {
-    f.cancel->setText("Not sent");
+    f.cancel->setText(f.request.isEmpty() ? "Not sent" : "Delivery unconfirmed");
     f.cancel->setEnabled(false);
   }
   updateComposer();
@@ -869,6 +894,18 @@ void ChatPanel::sendNext(ClaudeProcess* p) {
   const auto sid = p->id();
   auto it = followUps_.find(sid);
   if (it==followUps_.end() || p->busy()) return;
+  // A lost acknowledgement must never cause a second edit, even when an
+  // explicit queue entry came first. Never steer a different turn either.
+  for (auto f=it->begin(); f!=it->end();) {
+    if (f->request.isEmpty()) {
+      f->steer = false;
+      ++f;
+    } else {
+      f->cancel->setText("Delivery unconfirmed");
+      f=it->erase(f);
+    }
+  }
+  if (it->isEmpty()) { followUps_.erase(it); refreshSessions(); return; }
   auto next = it->takeFirst();
   if (it->isEmpty()) followUps_.erase(it);
   next.cancel->hide();
@@ -902,6 +939,29 @@ void ChatPanel::deliver(const QString& sid, const Sent& msg) {
 void ChatPanel::wire(ClaudeProcess* p) {
   if (wired_.contains(p)) return;  // connect once (Qt::UniqueConnection does not work with lambdas)
   wired_.insert(p);
+  connect(p,&ClaudeProcess::steerReady,this,[this,p] { steerPending(p); });
+  connect(p,&ClaudeProcess::steerResult,this,[this,p](const QString& key,bool accepted) {
+    auto it = followUps_.find(p->id());
+    if (it==followUps_.end()) return;
+    for (auto f=it->begin(); f!=it->end(); ++f) {
+      if (f->request!=key) continue;
+      if (!accepted) {
+        f->request.clear();
+        f->steer = false;
+        f->cancel->setEnabled(true);
+        f->cancel->setText("Queued · Cancel");
+      } else {
+        for (const auto& [id,data] : f->message.sheets) sentSheets_[id] = data;
+        p->withHistory(f->message.text);
+        f->cancel->hide();
+        f->cancel->deleteLater();
+        it->erase(f);
+        if (it->isEmpty()) followUps_.erase(it);
+      }
+      updateComposer();
+      return;
+    }
+  });
   connect(p, &ClaudeProcess::delta, this, [this, p](const QString& t) {
     Page& pg = page(p->id());
     if (!pg.live) { pg.liveText.clear(); pg.live = bubble(p->id(), "", false); }
@@ -966,6 +1026,7 @@ void ChatPanel::wire(ClaudeProcess* p) {
   });
   connect(p,&ClaudeProcess::sharedProgress,this,[this,p](const QString& state) {
     activity_[p->id()] = state;
+    updateComposer();
     updateProgress();
   });
   connect(p, &ClaudeProcess::busyChanged, this, [this, p](bool busy) {
@@ -1174,7 +1235,7 @@ bool ChatPanel::eventFilter(QObject* o, QEvent* e) {
   if (o == input_ && e->type() == QEvent::KeyPress) {
     auto* k = static_cast<QKeyEvent*>(e);
     if ((k->key() == Qt::Key_Return || k->key() == Qt::Key_Enter) && !(k->modifiers() & Qt::ShiftModifier)) {
-      send();
+      send(k->modifiers().testFlag(Qt::ControlModifier));
       return true;
     }
   }
@@ -1371,6 +1432,15 @@ void ChatPanel::updateProgress() {
 
 void ChatPanel::showMoreMenu() {
   QMenu m(this);
+  if (providers_->currentData()=="gpt") {
+    auto* steer = m.addAction("Steer active Codex turns with Enter");
+    steer->setCheckable(true);
+    steer->setChecked(QSettings().value("steerCodex",true).toBool());
+    connect(steer,&QAction::toggled,this,[this](bool on) {
+      QSettings().setValue("steerCodex",on);
+      updateComposer();
+    });
+  }
   if (ClaudeProcess* p = app(current())) {
     QAction* autoA = m.addAction("Auto-approve everything (no Allow cards)", this, [this, p](bool on) {
       p->setAutoApprove(on);
