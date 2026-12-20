@@ -96,7 +96,8 @@ void Viewer::showPlate(const QString& id, const Plane& plane, const Section& s, 
     for (int i = 0; i < n; ++i) {
       v.points[i] = s.nodes[i] + f.displacement[i];
       const double value = quantity == 0 ? f.stress[i] : quantity == 1 ? 100 * f.strain[i] : std::sqrt(f.displacement[i].norm2());
-      mesh->AddVertex(point(plane.lift(v.points[i], side * s.thickness / 2)), ramp(value / scale));
+      const double fraction = value / scale;
+      mesh->AddVertex(point(plane.lift(v.points[i], side * s.thickness / 2)), ramp(quantity == 0 ? std::sqrt(fraction) : fraction));
     }
   auto triangle = [&](int a, int b, int c) {
     mesh->AddEdge(a + 1);

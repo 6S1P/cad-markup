@@ -26,6 +26,29 @@ QString number(double v) {
 Point project(const Plane& plane, const P3& p) {
   return plane.project({p[0], p[1], p[2]});
 }
+
+bool usable(const Field& field) {
+  return field.converged && !field.strain.empty() && *std::max_element(field.strain.begin(), field.strain.end()) <= 0.05;
+}
+
+// Entry and Reset have no approach side. Start from the unloaded rim, then
+// update the contact normals on the deflected rim until the load settles.
+Field preload(Plate& plate, const std::vector<Stop>& stops) {
+  auto field = plate.solve({}, stops);
+  for (int pass = 0; pass < 5 && field.converged && field.contacts; ++pass) {
+    auto next = plate.solve({}, stops, &field);
+    if (std::abs(next.contactForce - field.contactForce) < 1e-4 && std::abs(next.maxMove - field.maxMove) < 1e-6)
+      return next;
+    field = std::move(next);
+  }
+  if (field.contacts) field.converged = false;
+  return field;
+}
+
+struct InitialPlate {
+  Study study;
+  Field field;
+};
 }  // namespace
 
 void MainWindow::partMaterial(const QString& part) {
@@ -103,7 +126,7 @@ struct MainWindow::PhysicsSession {
   int active = -1;
   Point start;
   QFrame* panel = nullptr;
-  QLabel *summary = nullptr, *legend = nullptr, *message = nullptr;
+  QLabel *summary = nullptr, *legend = nullptr, *midpoint = nullptr, *maximum = nullptr, *message = nullptr;
   QComboBox *mode = nullptr, *quantity = nullptr;
   QCheckBox *hold = nullptr, *sync = nullptr;
   QPushButton *release = nullptr, *focus = nullptr, *latch = nullptr, *reset = nullptr;
@@ -114,20 +137,8 @@ struct MainWindow::PhysicsSession {
   bool solve(const std::vector<Grip>& targets, bool initialize = false) {
     try {
       auto stops = study.stops(poses);
-      // Reset is a new preload, not a sweep back through all the stops.
-      // At startup there is no approach side. Re-evaluate the normals on
-      // the deflected rim before accepting or rejecting the initial field.
-      auto next = study.plate->solve(targets, stops, initialize ? nullptr : &field);
-      if (initialize) {
-        for (int pass = 0; pass < 5 && next.converged && next.contacts; ++pass) {
-          auto updated = study.plate->solve(targets, stops, &next);
-          bool steady = std::abs(updated.contactForce - next.contactForce) < 1e-4 && std::abs(updated.maxMove - next.maxMove) < 1e-6;
-          next = std::move(updated);
-          if (steady) break;
-          if (pass == 4) next.converged = false;
-        }
-      }
-      if (!next.converged || *std::max_element(next.strain.begin(), next.strain.end()) > 0.05) {
+      auto next = initialize ? preload(*study.plate, stops) : study.plate->solve(targets, stops, &field);
+      if (!usable(next)) {
         issue = next.converged ? "Beyond small strain · last valid pose" : "Contact unresolved · last valid pose";
         return false;
       }
@@ -178,17 +189,34 @@ void MainWindow::beginPhysics(const QString& part) {
   noteStatus("Meshing " + part + " for in-plane FEA…");
   const auto version = b->version;
   model_
-      ->onKernel<std::shared_ptr<Study>>([doc, part, E = s->young, nu = s->poisson](cad::Kernel& k, BuildPtr r) {
-        return std::make_shared<Study>(prepare(k, r->parts, doc, part.toStdString(), E, nu));
+      ->onKernel<std::shared_ptr<InitialPlate>>([doc, part, E = s->young, nu = s->poisson](cad::Kernel& k, BuildPtr r) {
+        auto start = [&](double pitch) {
+          auto study = prepare(k, r->parts, doc, part.toStdString(), E, nu, pitch);
+          auto field = preload(*study.plate, study.stops(study.rest));
+          return std::make_shared<InitialPlate>(InitialPlate{std::move(study), std::move(field)});
+        };
+        auto initial = start(0);
+        // A coarse rim can pick opposing normals inside a narrow stop.
+        // Retry once on the worker, retaining the same supports and stops.
+        if (!initial->field.converged) {
+          try {
+            auto finer = start(0.8 * initial->study.plate->section().pitch);
+            if (usable(finer->field) && finer->field.contacts) return finer;
+          } catch (const std::invalid_argument&) {
+            // Refinement may exceed the mesh budget. Keep manual stop selection.
+          }
+        }
+        return initial;
       })
       .then(this,
-            [this, s, version](std::shared_ptr<Study> study) {
+            [this, s, version](std::shared_ptr<InitialPlate> initial) {
               if (physics_ != s) return;
               if (model_->version() != version) {
                 endPhysics();
                 return;
               }
-              s->study = std::move(*study);
+              s->study = std::move(initial->study);
+              s->field = std::move(initial->field);
               s->poses = s->study.rest;
               for (auto it = dragFrames_.cbegin(); it != dragFrames_.cend(); ++it) s->poses[it.key().toStdString()] = it.value();
               auto* panel = s->panel = new QFrame(viewer_);
@@ -266,6 +294,14 @@ void MainWindow::beginPhysics(const QString& part) {
                   "background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #1a4df2,stop:0.25 #00d6ff,"
                   "stop:0.5 #17d473,stop:0.75 #ffd91a,stop:1 #ff261a);border-radius:3px;");
               layout->addWidget(bar);
+              auto* ticks = new QHBoxLayout;
+              ticks->setSpacing(0);
+              ticks->addWidget(new QLabel("0"), 1);
+              ticks->addWidget(s->midpoint = new QLabel, 1);
+              ticks->addWidget(s->maximum = new QLabel, 1);
+              s->midpoint->setAlignment(Qt::AlignCenter);
+              s->maximum->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+              layout->addLayout(ticks);
               layout->addWidget(s->legend = new QLabel);
               layout->addWidget(s->summary = new QLabel);
               s->hold = new QCheckBox("Hold on release");
@@ -319,14 +355,15 @@ void MainWindow::beginPhysics(const QString& part) {
               s->message->setFixedWidth(211);
               layout->addWidget(s->message);
               panel->move(12, 12);
-              if (!s->solve({}, true)) {
+              const bool loaded = dragFrames_.isEmpty() ? usable(s->field) : s->solve({}, true);
+              if (!loaded) {
                 // Let the user remove interfering geometry even when the initial set fails.
                 for (auto& stop : s->study.obstacles) stop.enabled = false;
                 for (auto* action : menu->actions()) {
                   QSignalBlocker block(action);
                   action->setChecked(false);
                 }
-                s->solve({});
+                s->field = s->study.plate->load({});
                 s->issue = "Initial interference · choose Stops";
               }
               displayPhysics();
@@ -377,7 +414,9 @@ void MainWindow::displayPhysics() {
   const double current = q == 0 ? f.peakStress : q == 1 ? strain : f.maxMove;
   const double scale = q == 0 ? std::max(10., s.peak) : std::max(0.01, current);
   auto unit = q == 0 ? " MPa" : q == 1 ? " %" : " mm";
-  s.legend->setText(QString("0   ·   now %1   ·   scale %2%3").arg(number(current), number(scale), unit));
+  s.midpoint->setText(number(scale * (q == 0 ? 0.25 : 0.5)));
+  s.maximum->setText(number(scale) + unit);
+  s.legend->setText(QString("Now %1%2  ·  %3").arg(number(current), unit, q == 0 ? "Square-root scale" : "Linear scale"));
   s.summary->setText(QString("Peak %1 MPa  ·  %2 mm\nGrip %3 N  ·  Stop %4 N\n%5  ·  %6 held")
                          .arg(number(s.peak), number(f.maxMove), number(f.reaction), number(f.contactForce),
                               s.study.mounts ? QString("%1 mount picks").arg(s.study.mounts) : QString("End clamp"),

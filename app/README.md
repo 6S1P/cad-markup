@@ -275,12 +275,15 @@ On return, hold the beam tip down to clear the flat side of the post.
    starts at 100 N. It is independent of the part's strength.
 4. Use **Hold on release** to keep one point displaced while grabbing a second.
    White crosses show the grips. **Release all** removes grips. **Reset** restores
-   the original assembly pose and clears the stress history. With repeated
+   the original assembly pose, clears the grips and stress history, and solves
+   for preload again with the selected stops. With repeated
    two-pin links, **Match hinge turns** favors a common incremental turn during
    dragging. The final projection still uses the document's mates.
 5. Select stress, absolute maximum principal strain, or displacement. The stress
    scale retains the highest nodal value reached in this preview, with a 10 MPa
-   minimum range. Other scales follow the current maximum. Red is the top of
+   minimum range. Stress colors follow a square-root scale to reveal low stresses.
+   Green marks 25% of the range. The labels and readings remain in MPa.
+   Strain and displacement use linear scales that follow the current maximum. Red is the top of
    the scale, never a pass/fail indicator. The forces shown are sums of magnitudes.
 6. **Assume latched** is an optional ideal catch. While contact exists, it holds
    the current assembly pose until you deflect the plate clear of every active
@@ -301,7 +304,9 @@ The solver uses quasi-static, frictionless boundary-node contact against rigid
 midplane sections and a numerical clearance of 0.3 mesh pitches. It checks
 each rim node's return path from the previous deflection for a crossing of
 a stop, including thin walls around holes. A fresh study and Reset infer
-preload from the starting geometry. If a hook already overlaps a stop, the
+preload from the starting geometry. If initial contact fails to converge,
+the preview tries a finer mesh once before asking you to choose stops.
+If a hook already overlaps a stop, the
 side of contact can be ambiguous. Start from a known pose and drag through
 the engagement to preserve the approach direction. Narrow
 features, close fits, concentrated point loads and support stresses are
