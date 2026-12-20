@@ -17,6 +17,8 @@ class SketchEditor : public QWidget {
   Q_OBJECT
 public:
   explicit SketchEditor(Viewer* viewer);
+  // Dimensioning a free sketch field turns just that field into a constraint.
+  static void constrainField(cad::json& entity,const std::string& field);
   void setSketch(const cad::json& feature, BuildPtr build);
   void clear();
   // "select"; drawing: "line" (a chain of lines: closed it is a profile), "centerline", "rectangle",
@@ -79,6 +81,7 @@ public:
   int polygonSides() const { return polygonSides_; }
 
 signals:
+  void modifyRequested(QString id, QString path, QPoint at);
   void toolChanged(const QString& tool);
   void editOps(const OpList& ops, const QString& label);
 

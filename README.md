@@ -1,8 +1,8 @@
 # CAD Markup
 
-A Windows CAD app where you **mark up a part and Claude builds it**. You draw on the 3D
+A Windows CAD app where you **mark up a part and Codex or Claude builds it**. You draw on the 3D
 model (numbered pins, strokes, arrows, measurements), write what you want in the chat,
-and Claude edits a parametric feature tree that an OpenCascade engine rebuilds into an
+and the assistant edits a parametric feature tree that an OpenCascade engine rebuilds into an
 exact solid. You see every change in the tree and on the model, and can undo any of it.
 You can also model by hand with SolidWorks-style tools (sketches with a solver, extrudes,
 sweeps, lofts, sheet metal, assemblies with mates, drawings); both ways edit the same feature
@@ -12,6 +12,9 @@ tree.
 
 - **Markup-first.** The screen is the model with markup tools, a numbered feature tree and a
   chat. Every mark gets a number on the model and a row in the chat with its own note.
+- **Editable dimensions.** Double-click a feature to see dimensions on the finished part.
+  A linked value opens **Modify** with its equation and drivers. Use **Edit Feature** or
+  **Edit Sketch** for rollback. [Editing guide](app/README.md#editing-features)
 - **SolidWorks-style by hand.** A command bar (Features / Sketch / Evaluate / Markup), a
   PropertyManager with live yellow previews, drag handles in the view, a rollback bar,
   configurations, analyses (mass, draft, thickness, interference) and 2D drawings (PDF / DXF).
@@ -19,30 +22,26 @@ tree.
   parameters, a shared skeleton, revisions, KiCad boards that update live.
 - **Real CAD underneath.** The engine (`engine/`) turns a `.cad.json` feature tree into a
   B-rep solid, exports STEP, and explains its errors with suggestions.
-- **Your own Claude login, no API key.** The app starts Claude Code sessions for you, or a
-  Claude Code session you already have can join through the MCP bridge (`server.mjs`).
+- **Your own Codex or Claude Code login.** Choose a model and effort, start a saved
+  conversation or reopen one from the provider's local history.
 
 ## Install
 
 Download `CADMarkup-Setup.exe` from the releases (or build it, below) and run it. It adds a
 Start menu entry, a desktop icon and *Open with* for `.cad.json` files.
 
-You also need [Claude Code](https://claude.com/claude-code) (`npm install -g @anthropic-ai/claude-code`).
-If it isn't signed in, the app shows a *Sign in* card in the chat; no terminal needed.
+For AI features, sign in to Codex or [Claude Code](https://claude.com/claude-code).
+Markup detects the Windows Codex desktop package and CLI installations on PATH.
 
-## Using it with Claude
+## Using the chat
 
-1. Open the app, import a STEP/STL (Ctrl+I or drop it on the window) or start from a plate.
-2. Click **+ New** in the chat: the app starts a full Claude Code session (shell, files, git,
-   web, your MCP servers) with the CAD tools added. Actions that need your OK show an Allow /
-   Deny card in the chat.
-3. Mark up the model, add notes to the marks, type what you want, press **Send**. Claude
-   gets your text, each mark (type, intent, note, coordinates in mm, the feature under it)
-   and a screenshot with the numbers on it, then edits the model. Each reply shows a change
-   card: click a line to select it, ↶ to undo just that line.
+1. Open a part or start a new model.
+2. Choose **Provider**, **Model** and **Effort**. Use **+** for a new chat or
+   the folder next to the chat title to reopen an existing Codex or Claude Code chat.
+3. Mark up the model, add notes and press **Send**. The provider saves the
+   conversation. Click a line in a change card to select it or ↶ to undo it.
 
-The chat's **Auto** model plans new parts on your default model and does quick edits on
-Sonnet. The full guide (Claude, modeling by hand, mouse, tree, files) is in
+The full guide (chat, modeling by hand, mouse, tree, files) is in
 [app/README.md](app/README.md).
 
 ### A Claude Code session you already have
@@ -87,9 +86,10 @@ are in [engine/README.md](engine/README.md).
 
 ## Privacy
 
-Everything stays on your machine. The app's tool endpoint listens on 127.0.0.1 only and needs
-the token in `~/.cad-markup/desktop.json`. What Claude sees goes to Anthropic
-through your own Claude Code login, like any Claude Code session.
+The tool endpoint listens on 127.0.0.1 and requires a local token. Messages,
+model summaries, included screenshots and tool results go to the selected
+provider under your login and can appear in saved chats. Switching providers
+also shares recent conversation text from this Markup session.
 
 ## Contributing
 
