@@ -123,7 +123,19 @@ bool Relay::start() {
     json b = fromQt(req.body());
     if (!b.is_object()) return QtFuture::makeReadyValueFuture(QHttpServerResponse(QHttpServerResponse::StatusCode::BadRequest));
     QString sid = s(b.value("session", "bridge"));
-    touch(sid, s(b.value("name", "Claude session")));
+    auto& session = touch(sid, s(b.value("name", "Claude session")));
+    if (session.kind=="bridge") {
+      const auto reported = [&b](const char* key) {
+        return b.contains(key) && b[key].is_string() ? s(b[key].get<std::string>()).simplified().left(96) : QString();
+      };
+      const auto provider=reported("provider"), model=reported("model"), effort=reported("effort");
+      if (provider!=session.provider || model!=session.model || effort!=session.effort) {
+        session.provider=provider;
+        session.model=model;
+        session.effort=effort;
+        emit sessionsChanged();
+      }
+    }
     return callTool(sid, s(b.value("tool", "")), b.value("args", json::object())).then(this, [](const json& r) {
       return QHttpServerResponse(toQt(r));
     });

@@ -60,9 +60,16 @@ function findMetaFile() {
   return null;
 }
 function refreshName() {
+  const label = value => typeof value === 'string' && value.trim() ? value.trim().slice(0, 96) : undefined;
+  session.provider = label(env('PROVIDER')) || (HOST_ID || process.env.CLAUDECODE ? 'Claude' : undefined);
+  session.model = label(env('MODEL')) || label(process.env.ANTHROPIC_MODEL);
+  session.effort = label(env('EFFORT')) || label(process.env.CLAUDE_CODE_EFFORT_LEVEL);
   try {
     metaFile = metaFile || findMetaFile();
-    const title = metaFile && JSON.parse(fs.readFileSync(metaFile, 'utf8')).title;
+    const meta = metaFile ? JSON.parse(fs.readFileSync(metaFile, 'utf8')) : {};
+    const title = meta.title;
+    session.model = label(meta.model) || session.model;
+    session.effort = label(meta.effortLevel) || label(meta.effort) || session.effort;
     session.name = (typeof title === 'string' && title.trim()) ? title.trim() : session.fallbackName;
   } catch { session.name = session.fallbackName; }
 }
@@ -80,7 +87,7 @@ async function desktop(tool, args, timeoutMs = 60_000) {
     const r = await fetch(`http://127.0.0.1:${info.port}/api/tool`, {
       method: 'POST', signal: AbortSignal.timeout(timeoutMs),
       headers: { 'content-type': 'application/json', authorization: `Bearer ${info.token}` },
-      body: JSON.stringify({ session: session.id, name: session.name, tool, args }),
+      body: JSON.stringify({ session: session.id, name: session.name, provider: session.provider, model: session.model, effort: session.effort, tool, args }),
     });
     if (!r.ok) return { text: `The desktop app refused the call (HTTP ${r.status}).`, isError: true };
     return await r.json();
