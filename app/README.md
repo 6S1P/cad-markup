@@ -273,6 +273,10 @@ On return, hold the beam tip down to clear the flat side of the post.
    assembly step if stored energy rises above the previous step while total
    contact force exceeds the displayed limit. This adjustable preview limit
    starts at 100 N. It is independent of the part's strength.
+   **Friction μ** sets the plate-to-stop coefficient for subsequent motion.
+   It starts at zero. Use a measured value where available and repeat from
+   Reset when comparing coefficients. Hover over the force summary to see
+   each stop's total normal force.
 4. Use **Hold on release** to keep one point displaced while grabbing a second.
    White crosses show the grips. **Release all** removes grips. **Reset** restores
    the original assembly pose, clears the grips and stress history, and solves
@@ -295,15 +299,24 @@ On return, hold the beam tip down to clear the flat side of the post.
 ### Scope and limits
 
 The study projects a part aligned to its local XY, YZ or XZ plane into a
-constant-thickness mesh and uses linear plane-stress triangles. Local patches
+constant-thickness mesh and uses corotational plane-stress triangles. Local patches
 at picked mate mounts are fixed in the moving part frame. Without those picks
 the minimum end of the longer axis is clamped. Check the reported mount count.
 Hover over the material to see mesh pitch, contact allowance and elastic values.
 
-The solver uses quasi-static, frictionless boundary-node contact against rigid
-midplane sections and a numerical clearance of 0.3 mesh pitches. It checks
-each rim node's return path from the previous deflection for a crossing of
-a stop, including thin walls around holes. A fresh study and Reset infer
+Each step updates element rotations and stiffness while retaining a small-strain,
+isotropic material law. The quasi-static solver follows changes in equilibrium
+through large bends. A drop in elastic energy as the contact crosses a nose
+indicates springback. Test reverse motion with **Assume latched** off.
+This calculation cannot predict snap speed, sound or impact.
+
+Rigid midplane sections act on the plate rim with a numerical allowance of
+0.3 mesh pitches plus a compliant contact penalty weighted by boundary length.
+The solver sweeps trial displacements for crossings. It limits the tangential
+force to μ times the compressive normal force, using the relative movement of
+each node and stop in the current increment. Small slip can accumulate across
+increments. Contact forces and stress peaks depend on mesh and step size.
+A fresh study and Reset infer
 preload from the starting geometry. If initial contact fails to converge,
 the preview tries a finer mesh once before asking you to choose stops.
 If a hook already overlaps a stop, the
@@ -311,8 +324,8 @@ side of contact can be ambiguous. Start from a known pose and drag through
 the engagement to preserve the approach direction. Narrow
 features, close fits, concentrated point loads and support stresses are
 mesh-sensitive. A projected stepped plate can overestimate local thickness.
-There is no self-contact, impact, inertia, hinge friction, large-rotation
-elasticity, out-of-plane bending or ply failure model. The preview warns at
+There is no self-contact, inertia, hinge friction, out-of-plane bending or
+ply failure model. The preview warns at
 1% nodal strain and rejects a step above 5% or on failed convergence.
 These are numerical guardrails. Validate critical results independently.
 

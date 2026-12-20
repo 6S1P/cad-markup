@@ -31,20 +31,6 @@ bool usable(const Field& field) {
   return field.converged && !field.strain.empty() && *std::max_element(field.strain.begin(), field.strain.end()) <= 0.05;
 }
 
-// Entry and Reset have no approach side. Start from the unloaded rim, then
-// update the contact normals on the deflected rim until the load settles.
-Field preload(Plate& plate, const std::vector<Stop>& stops) {
-  auto field = plate.solve({}, stops);
-  for (int pass = 0; pass < 5 && field.converged && field.contacts; ++pass) {
-    auto next = plate.solve({}, stops, &field);
-    if (std::abs(next.contactForce - field.contactForce) < 1e-4 && std::abs(next.maxMove - field.maxMove) < 1e-6)
-      return next;
-    field = std::move(next);
-  }
-  if (field.contacts) field.converged = false;
-  return field;
-}
-
 struct InitialPlate {
   Study study;
   Field field;
@@ -130,14 +116,15 @@ struct MainWindow::PhysicsSession {
   QComboBox *mode = nullptr, *quantity = nullptr;
   QCheckBox *hold = nullptr, *sync = nullptr;
   QPushButton *release = nullptr, *focus = nullptr, *latch = nullptr, *reset = nullptr;
-  QDoubleSpinBox* limit = nullptr;
+  QDoubleSpinBox *limit = nullptr, *friction = nullptr;
   bool ready() const { return panel != nullptr; }
   Plane plane() const { return placed(study.local, poses.at(study.part)); }
 
   bool solve(const std::vector<Grip>& targets, bool initialize = false) {
     try {
       auto stops = study.stops(poses);
-      auto next = initialize ? preload(*study.plate, stops) : study.plate->solve(targets, stops, &field);
+      auto next = initialize ? study.plate->bend({}, stops)
+                             : study.plate->bend(targets, stops, &field, friction->value(), &stops);
       if (!usable(next)) {
         issue = next.converged ? "Beyond small strain · last valid pose" : "Contact unresolved · last valid pose";
         return false;
@@ -192,7 +179,7 @@ void MainWindow::beginPhysics(const QString& part) {
       ->onKernel<std::shared_ptr<InitialPlate>>([doc, part, E = s->young, nu = s->poisson](cad::Kernel& k, BuildPtr r) {
         auto start = [&](double pitch) {
           auto study = prepare(k, r->parts, doc, part.toStdString(), E, nu, pitch);
-          auto field = preload(*study.plate, study.stops(study.rest));
+          auto field = study.plate->bend({}, study.stops(study.rest));
           return std::make_shared<InitialPlate>(InitialPlate{std::move(study), std::move(field)});
         };
         auto initial = start(0);
@@ -235,7 +222,7 @@ void MainWindow::beginPhysics(const QString& part) {
                 layout->addLayout(line);
               };
               auto* close = new QPushButton("Exit");
-              row(new QLabel("<b>In-plane FEA</b> · estimate"), close);
+              row(new QLabel("<b>Nonlinear FEA</b> · estimate"), close);
               connect(close, &QPushButton::clicked, this, &MainWindow::endPhysics);
               auto* info = new QLabel(s->id + "  ·  " + number(s->study.local.thickness) + " mm\n" + s->material);
               info->setTextFormat(Qt::PlainText);
@@ -251,6 +238,12 @@ void MainWindow::beginPhysics(const QString& part) {
               s->mode->setToolTip("Position prescribes the grab point. Spring uses 20 N/mm and limits the drive at contact.");
               s->focus = new QPushButton("Face on");
               row(s->mode, s->focus);
+              s->friction = new QDoubleSpinBox;
+              s->friction->setRange(0, 2);
+              s->friction->setSingleStep(0.05);
+              s->friction->setToolTip("Sliding friction coefficient between plate and stops. Zero is frictionless. "
+                                      "Applies on the next motion. Reset to repeat the path.");
+              row(new QLabel("Friction μ"), s->friction);
               s->limit = new QDoubleSpinBox;
               s->limit->setRange(1, 100000);
               s->limit->setDecimals(0);
@@ -421,6 +414,14 @@ void MainWindow::displayPhysics() {
                          .arg(number(s.peak), number(f.maxMove), number(f.reaction), number(f.contactForce),
                               s.study.mounts ? QString("%1 mount picks").arg(s.study.mounts) : QString("End clamp"),
                               QString::number(s.grips.size())));
+  QStringList stopNames, loads;
+  for (const auto& stop : s.study.obstacles)
+    if (stop.enabled) stopNames << QString::fromStdString(stop.id);
+  std::vector<double> reactions(stopNames.size());
+  for (const auto& c : f.reactions) reactions.at(c.stop) += c.force;
+  for (int i = 0; i < stopNames.size(); ++i)
+    if (reactions[i] > 0) loads << QString("%1   %2 N").arg(stopNames[i], number(reactions[i]));
+  s.summary->setToolTip(loads.join('\n'));
   if (!f.contacts) s.latch->setChecked(false);
   s.latch->setEnabled(f.contacts > 0);
   s.message->setText(!s.issue.isEmpty()     ? s.issue
@@ -502,22 +503,14 @@ bool MainWindow::advancePhysics(const std::map<std::string, cad::Frame>& frames)
           f.normal = cad::normalized(cad::cross(f.xdir, a.ydir * (1 - t) + b.ydir * t));
           f.ydir = cad::cross(f.normal, f.xdir);
         }
-      const auto& stops = step == steps ? last : study.stops(pose);
-      // At a displayed pose, refresh the contact normal using the deflected
-      // boundary. A burst release must settle even if no further move arrives.
-      // Check the stop limit first so relaxation cannot skip a loaded shoulder.
-      for (int pass = 0; pass < 4; ++pass) {
-        auto field = study.plate->solve(s.grips, stops, &next);
-        if (!field.converged) throw std::invalid_argument("Contact unresolved · last valid pose");
-        if (*std::max_element(field.strain.begin(), field.strain.end()) > 0.05)
-          throw std::invalid_argument("Beyond small strain · last valid pose");
-        if (s.mode->currentIndex() && field.contacts && field.contactForce > s.limit->value() && field.energy > next.energy + 1e-5)
-          throw std::invalid_argument("Stop limit · squeeze to clear");
-        const bool steady = std::abs(field.contactForce - next.contactForce) < 1e-4 &&
-                            std::abs(field.maxMove - next.maxMove) < 1e-6;
-        next = std::move(field);
-        if (step != steps || !next.contacts || steady) break;
-      }
+      auto stops = step == steps ? std::move(last) : study.stops(pose);
+      auto field = study.plate->bend(s.grips, stops, &next, s.friction->value(), &first);
+      if (!field.converged) throw std::invalid_argument("Contact unresolved · last valid pose");
+      if (!usable(field)) throw std::invalid_argument("Beyond small strain · last valid pose");
+      if (s.mode->currentIndex() && field.contacts && field.contactForce > s.limit->value() && field.energy > next.energy + 1e-5)
+        throw std::invalid_argument("Stop limit · squeeze to clear");
+      first = std::move(stops);
+      next = std::move(field);
       peak = std::max(peak, next.peakStress);
     }
     s.poses = std::move(end);
@@ -539,7 +532,13 @@ json MainWindow::physicsState() const {
   json stops = json::array();
   for (auto& ob : s.study.obstacles)
     if (ob.enabled) stops.push_back(ob.id);
-  return {{"part", s.id.toStdString()},      {"peakMPa", s.peak},
+  json reactions = json::object();
+  for (const auto& c : s.field.reactions) {
+    auto id = stops.at(c.stop).get<std::string>();
+    reactions[id] = reactions.value(id, 0.) + c.force;
+  }
+  return {{"friction", s.friction->value()}, {"reactionsN", reactions}, {"energyNmm", s.field.energy},
+          {"part", s.id.toStdString()},      {"peakMPa", s.peak},
           {"stressMPa", s.field.peakStress}, {"assumedLatch", s.latch->isChecked()},
           {"moveMM", s.field.maxMove},       {"contactN", s.field.contactForce},
           {"gripN", s.field.reaction},       {"contacts", s.field.contacts},
@@ -554,6 +553,7 @@ void MainWindow::physicsDemo(const QString& command) {
   while (physics_ && !physics_->ready() && wait.elapsed() < 30000) QApplication::processEvents(QEventLoop::AllEvents, 20);
   if (!physics_ || !physics_->ready()) return;
   auto& s = *physics_;
+  if (command.startsWith("friction:")) s.friction->setValue(command.mid(9).toDouble());
   if (command == "hold") s.hold->setChecked(true);
   if (command == "release") s.release->click();
   if (command == "latch") s.latch->click();

@@ -1031,7 +1031,7 @@ int main(int argc, char** argv) {
       const auto pulled = fea("plate-pull"), free = fea("plate-free");
       check(pulled["spring"].toBool() && pulled["held"].toInt() == 1 && pulled["moveMM"].toDouble() > 0 &&
             pulled["stressMPa"].toDouble() > 0 && pulled["gripN"].toDouble() > 0, "plate: hold a spring drag");
-      check(free["moveMM"].toDouble(-1) == 0 && free["peakMPa"].toDouble() > 0 && free["held"].toInt() == 0,
+      check(std::abs(free["moveMM"].toDouble(-1)) < 1e-6 && free["peakMPa"].toDouble() > 0 && free["held"].toInt() == 0,
             "plate: release restores the unloaded shape and retains the peak");
       check(plate["fea"].isNull() && plate["historySize"].toInt(-1) == 0, "plate: exit without a document edit");
       // Move the round stop 1 mm into the strip, then pull the strip clear.
