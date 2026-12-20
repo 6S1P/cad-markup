@@ -83,6 +83,8 @@ if(CADMARKUP_TESTS)
   target_link_libraries(test_shot PRIVATE Qt6::Gui)
   add_test(NAME shot_examples COMMAND test_shot $<TARGET_FILE:cadmarkup> ${CMAKE_CURRENT_SOURCE_DIR}/../engine/examples)
   set_tests_properties(shot_examples PROPERTIES TIMEOUT 1200)
+  add_test(NAME edit_dimensions COMMAND test_shot $<TARGET_FILE:cadmarkup> ${CMAKE_CURRENT_SOURCE_DIR}/../engine/examples --dimensions)
+  set_tests_properties(edit_dimensions PROPERTIES TIMEOUT 300)
 
   add_executable(test_edit_perf tests/test_edit_perf.cpp)
   target_link_libraries(test_edit_perf PRIVATE Qt6::Gui)

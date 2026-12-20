@@ -2626,6 +2626,13 @@ json MainWindow::whatsWrongItems() const {
     items.push_back({{"kind", error ? "error" : "warning"}, {"feature", s.id}, {"name", names.count(s.id) && !names[s.id].empty() ? names[s.id] : s.id},
                      {"message", error ? s.message : s.warning}, {"fix", error ? s.suggestion : ""}});
   }
+  if (!model_->doc().contains("rollback")) for (const auto& check : r->designChecks) {
+    if (check.value("ok",false)) continue;
+    const auto id=check.value("feature","");
+    const auto message=check.value("name","Design check")+" · "+check.value("error","outside the specified limits");
+    items.push_back({{"kind","error"},{"feature",id},{"name",names.count(id)?names[id]:id},
+                     {"message",message},{"fix","Open Check Model to compare actual and required values."}});
+  }
   return items;
 }
 
@@ -3881,6 +3888,9 @@ void MainWindow::modifyField(const QString& id,const QString& path,const QPoint&
       const auto f=featureJson(id);
       d.label=ownerLabel(id)+" · "+path;
       d.value=dimensionField(f,path);
+      if (path.startsWith("entities.") && path.endsWith(".r") &&
+          f.at("entities").at(path.section('.',1,1).toInt()).value("type","")=="circle")
+        d.label=ownerLabel(id)+" · Radius";
       if (path.startsWith("relations.") && f.at("relations").at(path.section('.',1,1).toInt()).value("type","")=="angle") d.unit="°";
       d.evaluated=cad::evalValue(d.value,model_->last()->paramsOf(id.toStdString()),path.toStdString());
     }
@@ -4785,7 +4795,19 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
           if (!tree_->toggleRow(item.mid(9))) demoProblems_ << item + ": no such row";
         }
         else if (item.startsWith("treedouble=")) {
-          const auto r=tree_->rowRect(item.mid(11));
+          const auto target=item.mid(11);
+          const auto r=tree_->rowRect(target.section('=',0,0));
+          if (r.isValid() && target.startsWith("param:")) {
+            QTimer::singleShot(100,this,[this,target] {
+              auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+              if (!dialog || dialog->objectName()!="modifyDimension") { demoProblems_<<"Missing parameter editor"; return; }
+              auto* input=dialog->findChild<QLineEdit*>("modifyValue");
+              input->setText(target.section('=',1));
+              auto* apply=dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);
+              if (apply->isEnabled()) apply->click();
+              else {demoProblems_<<"Invalid parameter edit"; dialog->reject();}
+            });
+          }
           if (r.isValid()) {
             const QPoint pos(r.left()+r.width()/3,r.center().y());
             humanClick(tree_->viewport(),pos);
@@ -4802,9 +4824,18 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
           for (auto dim : visible) if (dim.path==parts.value(0)) {
             found=true;
             const QPoint pos=dim.hit.center().toPoint();
-            QTimer::singleShot(100,this,[this,parts]{
+            QTimer::singleShot(100,this,[this,parts,path]{
               auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
               if (!dialog) {demoProblems_<<"Modify did not open";return;}
+              if (parts.value(1)=="capture") {
+                auto image=screenshot();
+                QPainter painter(&image);
+                painter.drawPixmap(mapFromGlobal(dialog->mapToGlobal(QPoint())),dialog->grab());
+                painter.end();
+                image.save(path+".modify.png");
+                dialog->reject();
+                return;
+              }
               auto* mode=dialog->findChild<QComboBox*>("dimensionMode");
               if (mode && parts.value(1)!="default" && parts.value(1)!="cancel") {
                 const int i=mode->findData(parts.value(1));
@@ -4847,6 +4878,11 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
           base.replace(QRegularExpression(R"(\.png$)", QRegularExpression::CaseInsensitiveOption), "");
           QFile cf(base + "-" + item.mid(11) + ".json");
           if (cf.open(QIODevice::WriteOnly)) cf.write(QByteArray::fromStdString(interactionState().dump(2)));
+        }
+        else if (item=="roundtrip") {
+          const auto copy=path+".roundtrip.cad.json";
+          if (!editId_.isEmpty() || QFile::exists(copy) || !saveTo(copy) || !openFile(copy))
+            demoProblems_<<"Save and reopen failed";
         }
         else if (item == "reload") {  // start the next scenario from the file as saved
           endPlanePick();
@@ -5817,6 +5853,8 @@ bool MainWindow::saveTo(const QString& path) {
   status_->setText("Saved " + QFileInfo(path).fileName());
   return true;
 }
+
+QStringList MainWindow::designDrivers() const { return tree_->designDrivers(); }
 
 QStringList MainWindow::treeScopeParts() const { return tree_->scopeParts(); }
 

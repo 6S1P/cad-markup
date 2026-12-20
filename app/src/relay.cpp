@@ -535,6 +535,8 @@ QString Relay::summaryFor(const QString& focus, bool full) const {
     out << "Reference meshes (shown for markup; not editable, not part of the solid):";
     for (const auto& m : doc["meshes"]) out << QString("  %1 · \"%2\" · %3").arg(s(m.value("id", "")), s(m.value("name", "")), s(m.value("file", "")));
   }
+  const auto drivers=win_->designDrivers();
+  if (!drivers.isEmpty()) out<<"Editable under Design Parameters: "+drivers.join(", ");
   if (doc.contains("design")) out<<"Design settings: "+s(doc["design"].dump());
   if (auto b=win_->model()->last(); b && !b->designChecks.empty()) out<<"Measured design checks: "+s(b->designChecks.dump());
   const QStringList hints = lint();

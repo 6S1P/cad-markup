@@ -76,6 +76,7 @@ public:
   // The sub-assembly / part opened in the tree (breadcrumb text, "" = none) and the parts in it.
   QString treeScopePath() const { return crumbNames_.join(" › "); }
   QStringList treeScopeParts() const;
+  QStringList designDrivers() const;
   // "feature #3 "Upright wall" [wall]" or "mesh "bracket.stl" [mesh1]".
   QString ownerLabel(const QString& id) const;
   // Marks the features one AI turn changed (badges + a short color flash).

@@ -60,6 +60,7 @@ public:
   void setPartStates(const QSet<QString>& hidden, const QSet<QString>& transparent);
   QStringList selectedIds() const;
   QString selectedDatum() const;  // a selected XY / XZ / YZ row ("" = none)
+  QStringList designDrivers() const;
   QRect rowRect(const QString& id) const;  // that row (feature or reference plane) in viewport coordinates
   QPair<QString, QString> editTargets(const QString& id) const;
   int numberOf(const QString& featureId) const;  // the #number shown in the tree (0 = none)

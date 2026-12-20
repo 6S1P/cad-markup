@@ -743,7 +743,13 @@ void FeatureTree::refresh(const json& doc, BuildPtr build, const QSet<QString>& 
       ++drivers;
     }
   };
-  addDrivers(doc.value("parameters",json::object()),"");
+  auto global=doc.value("parameters",json::object());
+  const auto active=doc.value("configuration",json());
+  if (active.is_string() && doc.contains("configurations") && doc["configurations"].contains(active.get<std::string>())) {
+    const auto& config=doc["configurations"][active.get<std::string>()];
+    if (config.contains("parameters") && config["parameters"].is_object()) global.update(config["parameters"]);
+  }
+  addDrivers(global,"");
   for (const auto& p : doc.value("parts",json::array())) addDrivers(p.value("parameters",json::object()),p.value("id",""));
   design->setData(0,TypeRole,QString::number(drivers));
   if (!drivers) delete design;
@@ -1290,7 +1296,19 @@ QPair<QString, QString> FeatureTree::editTargets(const QString& id) const {
   return targets;
 }
 
+QStringList FeatureTree::designDrivers() const {
+  QStringList keys;
+  for (int i=0;i<topLevelItemCount();++i) {
+    const auto key=topLevelItem(i)->data(0,ParameterRole).toString();
+    if (!key.isEmpty()) keys<<key;
+  }
+  return keys;
+}
+
 QRect FeatureTree::rowRect(const QString& id) const {
+  if (id.startsWith("param:"))
+    for (int i=0;i<topLevelItemCount();++i)
+      if (topLevelItem(i)->data(0,ParameterRole).toString()==id.mid(6)) return visualItemRect(topLevelItem(i));
   for (int i = 0; i < topLevelItemCount(); ++i)
     if (topLevelItem(i)->data(0, IdRole).toString() == id) return visualItemRect(topLevelItem(i));
   for (int i = 0; i < topLevelItemCount(); ++i)  // a folder, group or part by its key ("group:/bush")
