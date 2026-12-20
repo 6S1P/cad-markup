@@ -4757,6 +4757,44 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       // Each step waits for the rebuild it started.
       for (const QString& item : qEnvironmentVariable("CAD_MARKUP_DEMO_COMMANDS").split(';', Qt::SkipEmptyParts)) {
         if (item.startsWith("select=")) tree_->selectIds(item.mid(7).split(',', Qt::SkipEmptyParts));
+        else if (item.startsWith("chat=")) {
+          const auto key=item.mid(5).section(':',0,0);
+          auto* combo=chat_->findChild<QComboBox*>("chat"+key);
+          const auto value=item.section(':',1);
+          const int index=combo ? combo->findData(value) : -1;
+          if (index<0 || !combo->isEnabled()) demoProblems_<<item+": unavailable";
+          else {
+            combo->setCurrentIndex(index);
+            emit combo->activated(index);
+          }
+        }
+        else if (item=="chatopen") {
+          QTimer poll;
+          QElapsedTimer clock;
+          clock.start();
+          bool clicked=false;
+          connect(&poll,&QTimer::timeout,this,[&] {
+            auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!d || d->objectName()!="chatPicker") return;
+            if (clock.elapsed()>10000) { demoProblems_<<"Chat picker timeout"; d->reject(); return; }
+            auto* rows=d->findChild<QTreeWidget*>();
+            if (!clicked && rows && rows->isEnabled() && rows->topLevelItemCount()) {
+              clicked=true;
+              rows->setCurrentItem(rows->topLevelItem(0));
+              d->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Open)->click();
+            }
+          });
+          poll.start(100);
+          chat_->findChild<QToolButton*>("browseChats")->click();
+        }
+        else if (item.startsWith("chatsend=") && qEnvironmentVariableIsSet("CAD_MARKUP_CODEX") &&
+                 qEnvironmentVariableIsSet("CAD_MARKUP_CLAUDE")) {
+          chat_->sendText(item.mid(9));
+          QElapsedTimer wait;
+          wait.start();
+          while (chat_->anyBusy() && wait.elapsed()<12000)
+            QApplication::processEvents(QEventLoop::AllEvents,30);
+        }
         else if (item == "corner-ok" || item == "corner-cancel") {
           auto* b = sketchCorner_->findChild<QToolButton*>(item == "corner-ok" ? "ok" : "cancel");
           if (b && sketchEditor_->childAt(b->mapTo(sketchEditor_, b->rect().center())) == b) b->click();
@@ -5246,6 +5284,12 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
       report["sheetOpen"] = stageStack_->currentWidget() == sheetArea_;
       report["recalled"] = viewer_->recalledCount();
       report["chatStatus"] = chat_->statusText().toStdString();
+      for (const QString field : {"Provider","Model","Effort"}) {
+        const auto* combo=chat_->findChild<QComboBox*>("chat"+field);
+        report["chatOptions"][field.toStdString()]=combo->currentText().toStdString();
+      }
+      report["chatReplies"]=chat_->findChildren<QFrame*>("bubbleClaude").size();
+      report["chatCount"]=chat_->findChild<QComboBox*>("chatSession")->count();
       report["hint"] = hint_->text().toStdString();
       json selected = json::array();
       for (const QString& id : tree_->selectedIds()) selected.push_back(id.toStdString());

@@ -59,6 +59,170 @@ int main(int argc, char** argv) {
     QFile rf(base + "-report.json");
     return rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
   };
+  auto checkClaude = [&] {
+    // Speed and feel: the chat's model reaches Claude Code (--model), and while Claude edits,
+    // the status line says what it is doing to which feature.
+    {
+      QString base = tmp.filePath("progress");
+      QString log = tmp.filePath("fake-claude.log");
+      QProcess p;
+      QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+      env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-progress"));
+      env.insert("CAD_MARKUP_CLAUDE", QDir(examples.filePath("../../test")).absoluteFilePath("fake-claude.mjs"));
+      env.insert("FAKE_CLAUDE_LOG", log);
+      env.insert("CAD_MARKUP_MODEL", "haiku");
+      env.insert("CAD_MARKUP_DEMO_SEND", "edit please, slow");
+      p.setProcessEnvironment(env);
+      p.start(exe, {examples.filePath("bracket.cad.json"), "--shot", base + ".png", "--light"});
+      bool done = p.waitForFinished(90000);
+      if (!done) p.kill();
+      check(done && p.exitCode() == 0, "progress: app ran and quit");
+      QFile rf(base + "-report.json");
+      QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+      QString st = rep["chatStatus"].toString();
+      check(st.contains("Editing") && st.contains("Upright wall") && st.contains("Haiku"), "progress: status says what Claude edits (" + st + ")");
+      QFile lf(log);
+      QString args = lf.open(QIODevice::ReadOnly) ? QString::fromUtf8(lf.readAll()) : QString();
+      check(args.contains("\"--model\",\"haiku\""), "progress: Claude Code started with --model haiku");
+      check(args.contains("[The model now") && args.contains("Upright wall") && args.contains("Parameters:"),
+            "progress: the message carries the model summary (no cad_read needed)");
+    }
+    // Agent speed (docs/ARCHITECTURE_TODO.md #15, #16): app chats load only the CAD tools, and an
+    // "auto" chat (the default) runs edits on a fast model at low effort and plans new parts on
+    // the default model at high effort, switched in place.
+    for (const auto& [message, job] : std::initializer_list<std::pair<const char*, const char*>>{
+             {"edit please", "edit"}, {"please design a holder for this", "plan"}}) {
+      QString base = tmp.filePath(QString("route-") + job);
+      QString log = tmp.filePath(QString("fake-claude-route-") + job + ".log");
+      QProcess p;
+      QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+      env.insert("CAD_MARKUP_PROFILE", tmp.filePath(QString("profile-route-") + job));
+      env.insert("CAD_MARKUP_CLAUDE", QDir(examples.filePath("../../test")).absoluteFilePath("fake-claude.mjs"));
+      env.insert("FAKE_CLAUDE_LOG", log);
+      env.remove("CAD_MARKUP_MODEL");
+      env.insert("CAD_MARKUP_DEMO_SEND", message);
+      p.setProcessEnvironment(env);
+      p.start(exe, {examples.filePath("bracket.cad.json"), "--shot", base + ".png", "--light"});
+      bool done = p.waitForFinished(90000);
+      if (!done) p.kill();
+      check(done && p.exitCode() == 0, QString("route %1: app ran and quit").arg(job));
+      QFile lf(log);
+      QString logged = lf.open(QIODevice::ReadOnly) ? QString::fromUtf8(lf.readAll()) : QString();
+      check(logged.contains("\"--strict-mcp-config\"") && !logged.contains("\"--model\""),
+            QString("route %1: only the CAD tools, no fixed --model").arg(job));
+      const bool edit = QString(job) == "edit";
+      check(logged.contains(edit ? "\"model\":\"sonnet\"" : "\"model\":\"default\"") &&
+                logged.contains(edit ? "\"effortLevel\":\"low\"" : "\"effortLevel\":\"high\""),
+            QString("route %1: switched model and effort for the job").arg(job));
+    }
+    // Agent speed: while Claude is still writing a tool call, the status says so (not a frozen
+    // "Thinking…"); after a turn, the status and turns.log say how long it took.
+    {
+      QString base = tmp.filePath("preparing");
+      QProcess p;
+      QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+      env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-preparing"));
+      env.insert("CAD_MARKUP_CLAUDE", QDir(examples.filePath("../../test")).absoluteFilePath("fake-claude.mjs"));
+      env.insert("CAD_MARKUP_DEMO_SEND", "think please");
+      p.setProcessEnvironment(env);
+      p.start(exe, {examples.filePath("bracket.cad.json"), "--shot", base + ".png", "--light"});
+      bool done = p.waitForFinished(90000);
+      if (!done) p.kill();
+      check(done && p.exitCode() == 0, "preparing: app ran and quit");
+      QFile rf(base + "-report.json");
+      QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+      QString st = rep["chatStatus"].toString();
+      check(st.contains("Preparing an edit"), "preparing: status says an edit is being written (" + st + ")");
+    }
+    {
+      QString base = tmp.filePath("timing");
+      QString profile = tmp.filePath("profile-timing");
+      QProcess p;
+      QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+      env.insert("CAD_MARKUP_PROFILE", profile);
+      env.insert("CAD_MARKUP_CLAUDE", QDir(examples.filePath("../../test")).absoluteFilePath("fake-claude.mjs"));
+      env.insert("CAD_MARKUP_DEMO_SEND", "edit please");
+      p.setProcessEnvironment(env);
+      p.start(exe, {examples.filePath("bracket.cad.json"), "--shot", base + ".png", "--light"});
+      bool done = p.waitForFinished(90000);
+      if (!done) p.kill();
+      check(done && p.exitCode() == 0, "timing: app ran and quit");
+      QFile rf(base + "-report.json");
+      QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
+      QString st = rep["chatStatus"].toString();
+      check(st.contains("last turn") && st.contains("first edit") && st.contains("1 tool"), "timing: status shows the last turn (" + st + ")");
+      QFile lf(profile + "/turns.log");
+      QString line = lf.open(QIODevice::ReadOnly) ? QString::fromUtf8(lf.readAll()) : QString();
+      check(line.contains("first_edit_ms=") && line.contains("tools=1"), "timing: turns.log has the turn (" + line.trimmed() + ")");
+    }
+  };
+  if (app.arguments().contains("--chats")) {
+    const auto fixture = [&](QString file) { return QDir(examples.filePath("../../test")).absoluteFilePath(file); };
+    const auto root = tmp.filePath("codex");
+    QDir().mkpath(root);
+    QFile cache(root+"/models_cache.json");
+    if (!cache.open(QIODevice::WriteOnly)) return 1;
+    cache.write(R"({"models":[{"slug":"gpt-6.3-astra","display_name":"GPT-6.3-Astra","supported_reasoning_levels":[{"effort":"medium"},{"effort":"high"}]}]})");
+    cache.close();
+    auto runChat = [&](QString profile, QString name, QString commands) {
+      QProcess p;
+      auto env=QProcessEnvironment::systemEnvironment();
+      for (const auto& key : env.keys()) if (key.startsWith("CAD_MARKUP_")) env.remove(key);
+      env.insert("CODEX_HOME",root);
+      env.insert("CLAUDE_CONFIG_DIR",tmp.filePath("claude"));
+      env.insert("CAD_MARKUP_PROFILE",tmp.filePath(profile));
+      env.insert("CAD_MARKUP_CLAUDE",fixture("fake-claude.mjs"));
+      env.insert("CAD_MARKUP_CODEX",fixture("fake-codex.mjs"));
+      env.insert("FAKE_CODEX_LOG",tmp.filePath("events.log"));
+      if (name=="browse") env.insert("FAKE_CODEX_REFRESH",tmp.filePath("refreshed"));
+      env.insert("FAKE_CLAUDE_LOG",tmp.filePath("claude.log"));
+      env.insert("CAD_MARKUP_DEMO_COMMANDS",commands);
+      p.setProcessEnvironment(env);
+      p.start(exe,{examples.filePath("bracket.cad.json"),"--shot",tmp.filePath(name+".png"),"--light"});
+      bool done=p.waitForFinished(60000);
+      if (!done) p.kill();
+      check(done && p.exitCode()==0, name+" launched");
+      QFile f(tmp.filePath(name+"-report.json"));
+      if (!f.open(QIODevice::ReadOnly)) return QJsonObject();
+      auto report=QJsonDocument::fromJson(f.readAll()).object();
+      check(report["demoProblems"].toArray().isEmpty(), name+" controls available");
+      return report;
+    };
+    auto checkCodex=[&](QJsonObject r) {
+      auto opts=r["chatOptions"].toObject();
+      check(opts["Provider"]=="Codex" && opts["Model"]=="GPT-6.3-Astra" && opts["Effort"]=="High",
+            "shows Codex, GPT-6.3-Astra and High");
+      check(r["chatCount"].toInt()==1 && r["chatStatus"].toString().contains("Saved in Codex"),"one native Codex chat");
+    };
+    checkCodex(runChat("profile","first","chat=Provider:gpt;chat=Model:gpt-6.3-astra;chat=Effort:high;chatsend=First"));
+    checkCodex(runChat("profile","restore","wait=800;chatsend=Second"));
+    const auto browse=runChat("fresh","browse","chat=Provider:gpt;chatopen;chatopen;chatsend=Third");
+    checkCodex(browse);
+    check(browse["chatReplies"].toInt()==3,"reopening appends the external reply once and keeps the new reply");
+    QFile log(tmp.filePath("events.log"));
+    if (!log.open(QIODevice::ReadOnly)) return 1;
+    const auto events=log.readAll();
+    check(events.count("thread/start")==1 && events.count("thread/list")==2 && events.count("thread/read")>=2,
+          "create once, read on restore, browse from an independent profile");
+    check(events.count("\"resume\":\"01999999-1111-7000-8000-222222222222\"")==3 &&
+          events.count("model_reasoning_effort=\\\"high\\\"")==3,"all turns use the same Codex ID and high effort");
+    QDir().mkpath(tmp.filePath("claude/projects/test"));
+    const QString uuid="01999999-1111-7000-8000-333333333333";
+    QFile session(tmp.filePath("claude/projects/test/"+uuid+".jsonl"));
+    if (!session.open(QIODevice::WriteOnly)) return 1;
+    session.write(QJsonDocument(QJsonObject{{"type","assistant"},{"cwd",tmp.path()},{"sessionId",uuid},
+      {"effortLevel","high"},{"message",QJsonObject{{"model","claude-opus-4-6"},{"content","Done"}}}}).toJson(QJsonDocument::Compact));
+    session.close();
+    const auto claude=runChat("claude-profile","claude-browse","chatopen;chat=Model:sonnet;chat=Effort:high;chatsend=Continue");
+    QFile cl(tmp.filePath("claude.log"));
+    if (!cl.open(QIODevice::ReadOnly)) return 1;
+    const auto cli=cl.readAll();
+    check(!cli.contains("\"--name\""),"preserves the original Claude Code title");
+    check(claude["chatOptions"].toObject()["Effort"]=="High" && cli.contains("\"--resume\",\""+uuid.toUtf8()+"\"") &&
+          cli.contains("\"--model\",\"sonnet\"") && cli.contains("\"--effort\",\"high\""),"resume existing Claude Code chat and override model and effort");
+    checkClaude();
+    return failures ? 1 : 0;
+  }
   if (app.arguments().contains("--dimensions")) {
     const auto bracket=examples.filePath("bracket.cad.json");
     const auto changed=commandRun("dimensions",bracket,
@@ -197,101 +361,7 @@ int main(int argc, char** argv) {
     check(sel.size() == 1 && sel[0].toString() == "wall", "link: clicking #4 in the reply selected feature #4 (" +
                                                               (sel.size() ? sel[0].toString() : QString("nothing")) + ")");
   }
-  // Speed and feel: the chat's model reaches Claude Code (--model), and while Claude edits,
-  // the status line says what it is doing to which feature.
-  {
-    QString base = tmp.filePath("progress");
-    QString log = tmp.filePath("fake-claude.log");
-    QProcess p;
-    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-progress"));
-    env.insert("CAD_MARKUP_CLAUDE", QDir(examples.filePath("../../test")).absoluteFilePath("fake-claude.mjs"));
-    env.insert("FAKE_CLAUDE_LOG", log);
-    env.insert("CAD_MARKUP_MODEL", "haiku");
-    env.insert("CAD_MARKUP_DEMO_SEND", "edit please, slow");
-    p.setProcessEnvironment(env);
-    p.start(exe, {examples.filePath("bracket.cad.json"), "--shot", base + ".png", "--light"});
-    bool done = p.waitForFinished(90000);
-    if (!done) p.kill();
-    check(done && p.exitCode() == 0, "progress: app ran and quit");
-    QFile rf(base + "-report.json");
-    QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
-    QString st = rep["chatStatus"].toString();
-    check(st.contains("Editing") && st.contains("Upright wall") && st.contains("Haiku"), "progress: status says what Claude edits (" + st + ")");
-    QFile lf(log);
-    QString args = lf.open(QIODevice::ReadOnly) ? QString::fromUtf8(lf.readAll()) : QString();
-    check(args.contains("\"--model\",\"haiku\""), "progress: Claude Code started with --model haiku");
-    check(args.contains("[The model now") && args.contains("Upright wall") && args.contains("Parameters:"),
-          "progress: the message carries the model summary (no cad_read needed)");
-  }
-  // Agent speed (docs/ARCHITECTURE_TODO.md #15, #16): app chats load only the CAD tools, and an
-  // "auto" chat (the default) runs edits on a fast model at low effort and plans new parts on
-  // the default model at high effort, switched in place.
-  for (const auto& [message, job] : std::initializer_list<std::pair<const char*, const char*>>{
-           {"edit please", "edit"}, {"please design a holder for this", "plan"}}) {
-    QString base = tmp.filePath(QString("route-") + job);
-    QString log = tmp.filePath(QString("fake-claude-route-") + job + ".log");
-    QProcess p;
-    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    env.insert("CAD_MARKUP_PROFILE", tmp.filePath(QString("profile-route-") + job));
-    env.insert("CAD_MARKUP_CLAUDE", QDir(examples.filePath("../../test")).absoluteFilePath("fake-claude.mjs"));
-    env.insert("FAKE_CLAUDE_LOG", log);
-    env.remove("CAD_MARKUP_MODEL");
-    env.insert("CAD_MARKUP_DEMO_SEND", message);
-    p.setProcessEnvironment(env);
-    p.start(exe, {examples.filePath("bracket.cad.json"), "--shot", base + ".png", "--light"});
-    bool done = p.waitForFinished(90000);
-    if (!done) p.kill();
-    check(done && p.exitCode() == 0, QString("route %1: app ran and quit").arg(job));
-    QFile lf(log);
-    QString logged = lf.open(QIODevice::ReadOnly) ? QString::fromUtf8(lf.readAll()) : QString();
-    check(logged.contains("\"--strict-mcp-config\"") && !logged.contains("\"--model\""),
-          QString("route %1: only the CAD tools, no fixed --model").arg(job));
-    const bool edit = QString(job) == "edit";
-    check(logged.contains(edit ? "\"model\":\"sonnet\"" : "\"model\":\"default\"") &&
-              logged.contains(edit ? "\"effortLevel\":\"low\"" : "\"effortLevel\":\"high\""),
-          QString("route %1: switched model and effort for the job").arg(job));
-  }
-  // Agent speed: while Claude is still writing a tool call, the status says so (not a frozen
-  // "Thinking…"); after a turn, the status and turns.log say how long it took.
-  {
-    QString base = tmp.filePath("preparing");
-    QProcess p;
-    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    env.insert("CAD_MARKUP_PROFILE", tmp.filePath("profile-preparing"));
-    env.insert("CAD_MARKUP_CLAUDE", QDir(examples.filePath("../../test")).absoluteFilePath("fake-claude.mjs"));
-    env.insert("CAD_MARKUP_DEMO_SEND", "think please");
-    p.setProcessEnvironment(env);
-    p.start(exe, {examples.filePath("bracket.cad.json"), "--shot", base + ".png", "--light"});
-    bool done = p.waitForFinished(90000);
-    if (!done) p.kill();
-    check(done && p.exitCode() == 0, "preparing: app ran and quit");
-    QFile rf(base + "-report.json");
-    QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
-    QString st = rep["chatStatus"].toString();
-    check(st.contains("Preparing an edit"), "preparing: status says an edit is being written (" + st + ")");
-  }
-  {
-    QString base = tmp.filePath("timing");
-    QString profile = tmp.filePath("profile-timing");
-    QProcess p;
-    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    env.insert("CAD_MARKUP_PROFILE", profile);
-    env.insert("CAD_MARKUP_CLAUDE", QDir(examples.filePath("../../test")).absoluteFilePath("fake-claude.mjs"));
-    env.insert("CAD_MARKUP_DEMO_SEND", "edit please");
-    p.setProcessEnvironment(env);
-    p.start(exe, {examples.filePath("bracket.cad.json"), "--shot", base + ".png", "--light"});
-    bool done = p.waitForFinished(90000);
-    if (!done) p.kill();
-    check(done && p.exitCode() == 0, "timing: app ran and quit");
-    QFile rf(base + "-report.json");
-    QJsonObject rep = rf.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(rf.readAll()).object() : QJsonObject();
-    QString st = rep["chatStatus"].toString();
-    check(st.contains("last turn") && st.contains("first edit") && st.contains("1 tool"), "timing: status shows the last turn (" + st + ")");
-    QFile lf(profile + "/turns.log");
-    QString line = lf.open(QIODevice::ReadOnly) ? QString::fromUtf8(lf.readAll()) : QString();
-    check(line.contains("first_edit_ms=") && line.contains("tools=1"), "timing: turns.log has the turn (" + line.trimmed() + ")");
-  }
+  checkClaude();
   // The Sketchbook: a sheet drawn with its tools (CAD_MARKUP_DEMO_SHEET), shown in the stage.
   {
     QString base = tmp.filePath("sheet");

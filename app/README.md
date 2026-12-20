@@ -53,39 +53,49 @@ right-click → *Move or turn…*.
 ## The AI: the app is a relay (no API key)
 The app doesn't call a model API. It serves its engine as MCP tools on
 `http://127.0.0.1:4330/mcp` (token required; details in `~/.cad-markup/desktop.json`).
-Choose **GPT** or a Claude model in the sidebar. Switch after a reply to continue
-in the same chat and part. One app chat can send at a time. The next provider
-receives recent conversation text (up to 48,000 characters from this app run),
-the current model summary and any attached markup and screenshots. Earlier
-images aren't replayed. Use **+** for a separate conversation.
+Choose **Provider**, **Model** and **Effort** above the conversation. For example,
+pick **Codex → GPT-6.3-Astra → High** if your installation offers it. Settings
+apply to the next turn. You can change them when the chat is idle.
 
-For **GPT**, put Codex CLI on PATH and run `codex login` with ChatGPT.
-The app runs an ephemeral Codex turn with read-only shell access. The CAD
-tools can still edit the open model. The chat uses the CLI's default GPT.
+- **Start** with **+** or type in an empty sidebar. Send the first message to
+  start a saved provider chat. **+ → New chat in a folder…** sets its working
+  directory. Markup remembers session IDs, folders, names and settings.
+- **Resume** with the folder button next to the chat title. Choose Codex or
+  Claude Code and filter by title, folder or model. The picker shows each
+  chat's last reported model and effort. A dash means the provider omitted
+  the effort. The sidebar shows up to 40 recent text messages. The provider
+  resumes the original thread with its own history. Opening a chat leaves
+  the current CAD part in place. Reopen it to pick up replies from elsewhere.
+- **Continue outside Markup** in the same local profile. The **⋯** menu
+  provides a PowerShell resume command. Finish a turn before switching apps.
+  Older temporary GPT turns have no saved thread to recover. The Claude
+  picker reads local Claude Code sessions only. Web-only chats won't appear.
+- **Switch providers** after a reply to use a different assistant on this part.
+  Each provider saves a separate thread. During this app run, the next provider
+  receives recent text exchanged in Markup with the other provider (up to
+  48,000 characters). Earlier images aren't replayed. Use **+** to start fresh.
 
-- **Claude** starts a Claude Code session for you (`claude -p`, your own Claude login), with
-  the model you pick: **Auto** (plans a new part on your default model with high effort, and
-  does edits on Sonnet with low effort, switching per message), Opus (best, slower), Sonnet
-  (balanced), Haiku (fastest) or your Claude Code default; the last pick is the default for
-  new chats. Each message carries the model's summary (the edited part's full features, the
-  last edit's result and model lint), so Claude can start editing without reading first. It is a full Claude Code session:
-  shell, files, git, web, your own MCP servers (Fusion, KiCad…) and your CLAUDE.md and memory,
-  plus the CAD tools. Anything that needs permission (and isn't already allowed in your Claude
-  Code settings) shows an **Allow / Always allow / Deny** card in the chat; **⋯ → Auto-approve
-  everything** turns the cards off. **+ → New chat in a folder…** starts it in a folder you
-  pick (e.g. a repo), so git and relative paths just work.
-  Claude Code starts as soon as a chat is opened (or you start typing into an empty one), so
-  the first message doesn't wait for it. **⋯** changes the chat's model (it resumes the same
-  conversation) and shows the `claude --resume <id>` command to continue it in a terminal.
-  While Claude works, a bar slides along under the header, and the line under it says what it is doing and to which feature
-  ("Editing #4 "Upright wall"… 6 s · Sonnet"), and each tool call leaves a step in the chat.
-  It follows Claude's thinking ("Thinking: …I will sketch the base plate first.") and says
-  "Preparing an edit…" as soon as Claude starts writing one. After the turn it shows how long it
-  took ("Ready · last turn 42 s, first edit 12 s, 7 tools"); every turn is also logged to
-  `turns.log` next to `updates.log` (model, total, first text / tool / edit in ms, tool count).
-- **A session you already have:** if it has the CAD Markup MCP server (`server.mjs`), it
-  already has the `cad_*` tools while the app is open. Say *"listen to the CAD app"* in it,
-  and it shows up in the sidebar.
+**Codex** uses the Windows desktop app's bundled CLI or a CLI on PATH.
+Sign in with ChatGPT. Markup reads the local Codex model catalog and its
+supported effort levels. The Codex shell runs read-only and the CAD tools
+can edit the open part.
+
+**Claude Code** uses your local login. Choose Opus, Sonnet, Haiku, Default
+or Auto. Auto plans new parts on the default model at high effort and edits
+on Sonnet at low effort. The CLI loads the CAD tools alongside its built-in
+tools. Actions that need permission show an **Allow / Always allow / Deny**
+card. **⋯ → Auto-approve everything** turns off those cards.
+
+While Claude works, the status line shows the current feature and elapsed
+time. After the turn it shows timing and tool counts. Markup also records
+model and timing metrics in `turns.log` next to `updates.log`.
+
+**Connected sessions** can join through the CAD Markup MCP server
+(`server.mjs`). Say *"listen to the CAD app"* in that session to bring it
+into the sidebar. Connected sessions manage their own settings.
+The bridge displays reported values, or **External** for unknown ones. You
+can supply labels with `CAD_MARKUP_PROVIDER`, `CAD_MARKUP_MODEL` and
+`CAD_MARKUP_EFFORT` in the bridge environment.
 
 Tools: `cad_listen`, `cad_reply` (chat), `cad_read` (summary / document / feature /
 playbook), `cad_edit` (document operations; rebuilds and returns errors), `cad_select`
@@ -400,7 +410,8 @@ taking over all JSON files; the app also opens a file passed on the command line
 | `src/drawing.*` | 2D drawings: views, hidden lines, sections, details, dimensions, PDF / DXF |
 | `src/mainwindow.*` | window, menus, files, autosave/recovery, theme |
 | `src/relay.*` | the MCP endpoint and the CAD tools |
-| `src/claudeprocess.*` | Claude Code sessions started by the app |
+| `src/claudeprocess.*` | send and resume with the Codex and Claude Code CLIs |
+| `src/providerchats.*`, `src/chatsettings.cpp` | provider history and model, effort and chat pickers |
 | `src/chatpanel.*` | the chat sidebar: marks with notes, change cards, sign-in |
 | `src/viewer_markup.cpp` | markup tools on the view, numbered badges, reference meshes |
 | `src/sheet.*` | Sketchbook sheets: entities in mm, their text for Claude |
