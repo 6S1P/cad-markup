@@ -92,6 +92,7 @@ private:
   QMap<QString, QLineEdit*> edits_;
   QMap<QString, QLabel*> evaluated_;
   QMap<QString, QWidget*> containers_;
+  QSet<QWidget*> inactive_;
   QMap<QString, QString> originals_;
   QSet<QString> pending_, numeric_;
 };

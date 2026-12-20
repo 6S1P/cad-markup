@@ -240,6 +240,7 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
   edits_.clear();
   evaluated_.clear();
   containers_.clear();
+  inactive_.clear();
   originals_.clear();
   numeric_.clear();
   consumed_.clear();
@@ -347,7 +348,11 @@ void EditFeaturePanel::showFeature(const json& feature, const json& doc, BuildPt
       const bool upTo = mode.startsWith("up_to") || mode == "offset_from_surface";
       reverse->setEnabled(!both && (!upTo || mode == "up_to_next"));
       auto show = [this](const char* key, bool on) {
-        if (containers_.contains(key)) rows_->setRowVisible(containers_[key], on);
+        if (!containers_.contains(key)) return;
+        auto* row=containers_[key];
+        if (on) inactive_.remove(row);
+        else inactive_.insert(row);
+        rows_->setRowVisible(row,on);
       };
       show("depth", mode == "blind" || mode == "mid");
       show("vertex", mode == "up_to_vertex");
@@ -750,6 +755,7 @@ QLineEdit* EditFeaturePanel::addText(const QString& path, const QString& label, 
   if (numeric) numeric_.insert(path);
   auto* edit = new QLineEdit(displayValue(path), form_);
   edit->setObjectName("edit:" + path);
+  if (valueAt(feature_,path).is_null()) edit->setPlaceholderText(path=="name"?id_:"Optional");
   edit->setMinimumWidth(80);
   auto* evaluated = new QLabel(form_);
   evaluated->setObjectName("panelHint");
@@ -888,7 +894,7 @@ void EditFeaturePanel::addSketchFields(const QString& path, const QString& label
   for (int i = 0; i < combo->count(); ++i) {
     const QString id = combo->itemData(i).toString();
     for (const auto& f : doc_.value("features", json::array()))
-      if (f.value("id", "") == id.toStdString()) combo->setItemText(i, QString::fromStdString(f.value("name", f.value("id", ""))) + " [" + id + "]");
+      if (f.value("id", "") == id.toStdString()) combo->setItemText(i, f.contains("name") ? QString::fromStdString(f.value("name", "")) + " [" + id + "]" : id);
   }
 }
 
@@ -924,7 +930,10 @@ void EditFeaturePanel::applyGroups() {
   for (int i = 0; i < groups_.size(); ++i) {
     if (starts[i] < 0) continue;
     const int end = i + 1 < starts.size() && starts[i + 1] >= 0 ? starts[i + 1] : rows_->rowCount();
-    for (int r = starts[i] + 1; r < end; ++r) rows_->setRowVisible(r, groups_[i]->isChecked());
+    for (int r = starts[i] + 1; r < end; ++r) {
+      auto* field=rows_->itemAt(r,QFormLayout::FieldRole);
+      rows_->setRowVisible(r,groups_[i]->isChecked() && (!field || !inactive_.contains(field->widget())));
+    }
   }
 }
 
@@ -988,6 +997,7 @@ bool EditFeaturePanel::fieldValue(const QString& path, json& value) const {
 
 QString EditFeaturePanel::displayValue(const QString& path) const {
   const auto node=valueAt(feature_,path);
+  if (node.is_null()) return {};
   if (build_ && numeric_.contains(path) && !expressionMode() && node.is_string()) try {
     return QString::number(cad::evalValue(node,build_->paramsOf(id_.toStdString()),"dimension"),'g',12);
   } catch (...) {}
@@ -999,6 +1009,7 @@ void EditFeaturePanel::updateEvaluated(const QString& path) {
   QLabel* label = evaluated_[path];
   label->clear();
   label->setToolTip({});
+  if (edits_[path]->text().isEmpty() && valueAt(feature_,path).is_null()) return;
   if (edits_[path]->isReadOnly() && !expressionMode()) {
     label->setText("linked");
     label->setToolTip(showValue(valueAt(feature_,path)));
