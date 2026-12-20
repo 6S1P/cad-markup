@@ -45,6 +45,8 @@
 #include <QPainter>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QPlainTextEdit>
+#include <QKeyEvent>
 #include <QTableWidget>
 #include <QStyle>
 #include <QRegularExpression>
@@ -4809,6 +4811,23 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
           });
           poll.start(100);
           chat_->findChild<QToolButton*>("browseChats")->click();
+        }
+        else if ((item.startsWith("chatclick=") || item.startsWith("chatenter=") || item=="chatcancel") &&
+                 qEnvironmentVariableIsSet("CAD_MARKUP_CODEX") && qEnvironmentVariableIsSet("CAD_MARKUP_CLAUDE")) {
+          if (item=="chatcancel") {
+            auto* b=chat_->findChild<QPushButton*>("cancelFollowUp");
+            if (b && b->isEnabled()) b->click();
+            else demoProblems_<<"No queued message to cancel";
+          } else {
+            auto* editor=chat_->findChild<QPlainTextEdit*>();
+            auto* button=chat_->findChild<QToolButton*>("sendBtn");
+            editor->setPlainText(item.mid(10));
+            if (item.startsWith("chatenter=")) {
+              QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier);
+              QApplication::sendEvent(editor,&enter);
+            } else button->click();
+            if (!editor->toPlainText().isEmpty()) demoProblems_<<"Follow-up was not accepted";
+          }
         }
         else if (item.startsWith("chatsend=") && qEnvironmentVariableIsSet("CAD_MARKUP_CODEX") &&
                  qEnvironmentVariableIsSet("CAD_MARKUP_CLAUDE")) {

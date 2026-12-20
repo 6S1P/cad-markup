@@ -175,6 +175,7 @@ int main(int argc, char** argv) {
       env.insert("CAD_MARKUP_CODEX",fixture("fake-codex.mjs"));
       env.insert("FAKE_CODEX_LOG",tmp.filePath("events.log"));
       if (name=="shared" || name=="started") env.insert("FAKE_CODEX_CONFLICT",name=="shared"?"before":"after");
+      if (name=="queue") env.insert("FAKE_CODEX_FOLLOWUPS","1");
       if (name=="browse") env.insert("FAKE_CODEX_REFRESH",tmp.filePath("refreshed"));
       env.insert("FAKE_CLAUDE_LOG",tmp.filePath("claude.log"));
       env.insert("CAD_MARKUP_DEMO_COMMANDS",commands);
@@ -212,6 +213,17 @@ int main(int argc, char** argv) {
     check(shared["chatReplies"].toInt()==3,"shared turn shows just the two new messages, once each");
     runChat("profile","started","wait=800;chatsend=Shared question");
     check(log.readAll().count("thread/queue/add")==1,"never queue twice after a turn has started");
+    const auto queue=runChat("profile","queue","wait=800;chatclick=QueueTest-one;chatclick=QueueTest-cancel;"
+                             "chatcancel;chatclick=QueueTest-two;chatenter=QueueTest-three;chatsend=");
+    checkCodex(queue);
+    check(queue["chatReplies"].toInt()==4,"one original reply and three completed turns");
+    QStringList order;
+    for (const auto& line : log.readAll().split('\n')) {
+      auto record=QJsonDocument::fromJson(line).object();
+      for (auto key : {"begin","end"}) if (record.contains(key)) order << key+record[key].toString();
+    }
+    check(order==QStringList{"beginone","endone","begintwo","endtwo","beginthree","endthree"},
+          "button and Enter queue once in order, skip canceled input and never overlap");
     QDir().mkpath(tmp.filePath("claude/projects/test"));
     const QString uuid="01999999-1111-7000-8000-333333333333";
     QFile session(tmp.filePath("claude/projects/test/"+uuid+".jsonl"));

@@ -56,7 +56,13 @@ if (args[0] === 'app-server') {
     send({id: request.id, result});
   }
 } else {
-  for await (const chunk of process.stdin) { /* consume without recording */ }
+  let marker;
+  for await (const chunk of process.stdin) {
+    // Only record known fixture markers, never the model summary or prompt.
+    if (process.env.FAKE_CODEX_FOLLOWUPS && !marker)
+      marker = /^QueueTest-(one|two|three|cancel)\b/.exec(chunk.toString())?.[1];
+  }
+  if (marker) log({begin:marker});
   const options = {model: args[args.indexOf('--model')+1], resume: args.at(-2),
                    effort: args.find(a => a.startsWith('model_reasoning_effort='))};
   log(options);
@@ -67,6 +73,10 @@ if (args[0] === 'app-server') {
     console.error('thread-store conflict: thread ' + id + ' already has an active writer');
     process.exitCode = 1;
   } else {
+    if (marker) {
+      await new Promise(resolve=>setTimeout(resolve,350));
+      log({end:marker});
+    }
     send({type: 'item.completed', item: {type: 'agent_message', text: 'The two holes are 47 mm apart.'}});
     send({type: 'turn.completed'});
   }
