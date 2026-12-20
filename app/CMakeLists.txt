@@ -29,6 +29,7 @@ add_executable(cadmarkup WIN32
   src/relay.cpp
   src/chatpanel.cpp
   src/claudeprocess.cpp
+  src/providerchats.cpp
   src/sheet.cpp
   src/stepcheck.cpp
   src/kicad.cpp
@@ -68,9 +69,8 @@ if(CADMARKUP_TESTS)
   target_compile_definitions(test_markup PRIVATE CADMARKUP_TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../test")
   target_link_libraries(test_markup PRIVATE Qt6::Core Qt6::Test doctest::doctest)
   add_test(NAME markup COMMAND test_markup)
-  add_executable(test_chat tests/test_chat.cpp src/claudeprocess.cpp)
-  target_include_directories(test_chat PRIVATE src)
-  target_link_libraries(test_chat PRIVATE Qt6::Gui doctest::doctest)
+  add_executable(test_chat tests/test_chat.cpp src/claudeprocess.cpp src/providerchats.cpp)
+  target_link_libraries(test_chat PRIVATE Qt6::Gui Qt6::Concurrent doctest::doctest)
   add_test(NAME chat COMMAND test_chat)
   add_executable(test_datum_menu tests/test_datum_menu.cpp src/panels.cpp src/appmodel.cpp src/sheet.cpp src/theme.cpp)
   target_include_directories(test_datum_menu PRIVATE src)

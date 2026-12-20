@@ -36,6 +36,14 @@ public:
   // model at high effort to plan new parts, switched in place without a restart.
   QString model() const { return model_; }
   void setModel(const QString& model);
+  void setOptions(const QString& providerModel, const QString& codexModel, const QString& effort);
+  QString codexModel() const { return codexModel_; }
+  QString effort() const { return effort_; }
+  QString codexId() const { return codexId_; }
+  QString nativeId() const { return model_ == "gpt" ? codexId_ : started_ ? id_ : QString(); }
+  void restoreCodexId(const QString& id);
+  QStringList codexArguments() const;
+  QStringList claudeArguments() const;
   static QString modelLabel(const QString& model);
   // What this chat runs on now: the model label, or for "auto" the job it was routed to.
   QString activeLabel() const;
@@ -90,7 +98,9 @@ private:
 
   void sendGpt(const QString& prompt, const QList<QImage>& images);
   QProcess* gpt_ = nullptr;
-  QString history_, pendingClaude_;
+  QString pendingCodex_, pendingClaude_;
+  QString codexModel_, effort_, codexId_;
+  int creating_ = 0;
   QString id_, name_, cwd_, model_;
   QString job_;  // "auto": the job the running process is set up for
   bool started_;
