@@ -22,6 +22,8 @@ struct BuildResult {
   cad::Shape body;
   std::vector<std::string> faceOwner;
   std::vector<cad::FaceLookPtr> faceLook;  // per face: color / component name from an import, or null
+  std::map<std::string,cad::Vec3> anchors;
+  cad::json designChecks = cad::json::array();
   std::vector<cad::FeatureStatus> features;
   std::vector<cad::PartResult> parts;  // assemblies: one per part (empty = a single part)
   std::vector<cad::MateStatus> mates;  // every listed mate after the solve
