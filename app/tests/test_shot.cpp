@@ -174,6 +174,7 @@ int main(int argc, char** argv) {
       env.insert("CAD_MARKUP_CLAUDE",fixture("fake-claude.mjs"));
       env.insert("CAD_MARKUP_CODEX",fixture("fake-codex.mjs"));
       env.insert("FAKE_CODEX_LOG",tmp.filePath("events.log"));
+      if (name=="shared" || name=="started") env.insert("FAKE_CODEX_CONFLICT",name=="shared"?"before":"after");
       if (name=="browse") env.insert("FAKE_CODEX_REFRESH",tmp.filePath("refreshed"));
       env.insert("FAKE_CLAUDE_LOG",tmp.filePath("claude.log"));
       env.insert("CAD_MARKUP_DEMO_COMMANDS",commands);
@@ -206,6 +207,11 @@ int main(int argc, char** argv) {
           "create once, read on restore, browse from an independent profile");
     check(events.count("\"resume\":\"01999999-1111-7000-8000-222222222222\"")==3 &&
           events.count("model_reasoning_effort=\\\"high\\\"")==3,"all turns use the same Codex ID and high effort");
+    auto shared=runChat("profile","shared","wait=800;chatsend=Shared question");
+    checkCodex(shared);
+    check(shared["chatReplies"].toInt()==3,"shared turn shows just the two new messages, once each");
+    runChat("profile","started","wait=800;chatsend=Shared question");
+    check(log.readAll().count("thread/queue/add")==1,"never queue twice after a turn has started");
     QDir().mkpath(tmp.filePath("claude/projects/test"));
     const QString uuid="01999999-1111-7000-8000-333333333333";
     QFile session(tmp.filePath("claude/projects/test/"+uuid+".jsonl"));

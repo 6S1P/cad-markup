@@ -38,6 +38,8 @@ Markup detects the Windows Codex desktop package and CLI installations on PATH.
 1. Open a part or start a new model.
 2. Choose **Provider**, **Model** and **Effort**. Use **+** for a new chat or
    the folder next to the chat title to reopen an existing Codex or Claude Code chat.
+   You can leave that chat open in Codex Desktop. Markup queues messages
+   for the open session and refreshes the conversation when you switch back.
 3. Mark up the model, add notes and press **Send**. The provider saves the
    conversation. Click a line in a change card to select it or ↶ to undo it.
 

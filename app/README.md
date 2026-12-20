@@ -65,9 +65,18 @@ apply to the next turn. You can change them when the chat is idle.
   chat's last reported model and effort. A dash means the provider omitted
   the effort. The sidebar shows up to 40 recent text messages. The provider
   resumes the original thread with its own history. Opening a chat leaves
-  the current CAD part in place. Reopen it to pick up replies from elsewhere.
+  the current CAD part in place. Markup checks for new Codex messages when
+  you switch back to the window or select the chat.
+- **Keep Codex Desktop open.** If Codex already owns the chat, Markup queues
+  the message and any markup images on that same thread. The status line shows
+  when Codex picks it up. The open Codex session controls the model, effort
+  and permissions. Approve any requested actions there. Stop in Markup
+  tries to remove a pending message. Stop a running shared turn in Codex.
+  If delivery is uncertain, check the Codex queue before sending again.
+  Sharing requires a Codex version with the native thread queue.
 - **Continue outside Markup** in the same local profile. The **⋯** menu
-  provides a PowerShell resume command. Finish a turn before switching apps.
+  provides a PowerShell resume command. Let Markup finish a local turn before
+  opening it in a second app.
   Older temporary GPT turns have no saved thread to recover. The Claude
   picker reads local Claude Code sessions only. Web-only chats won't appear.
 - **Switch providers** after a reply to use a different assistant on this part.
@@ -77,8 +86,11 @@ apply to the next turn. You can change them when the chat is idle.
 
 **Codex** uses the Windows desktop app's bundled CLI or a CLI on PATH.
 Sign in with ChatGPT. Markup reads the local Codex model catalog and its
-supported effort levels. The Codex shell runs read-only and the CAD tools
-can edit the open part.
+supported effort levels. Markup's local Codex process runs with a read-only
+shell and can edit the open part through CAD tools. A shared Desktop turn
+can use Markup's `--cad-call` client to call those tools under Desktop's
+permissions. This client checks the original window's process ID and reads
+the relay token locally. No token is sent in the chat.
 
 **Claude Code** uses your local login. Choose Opus, Sonnet, Haiku, Default
 or Auto. Auto plans new parts on the default model at high effort and edits

@@ -4,12 +4,13 @@ import { createInterface } from 'node:readline';
 
 const args = process.argv.slice(2);
 const id = '01999999-1111-7000-8000-222222222222';
+const conflict = process.env.FAKE_CODEX_CONFLICT;
 const thread = {
   id, name: 'Motor mount', cwd: process.cwd(), updatedAt: 1790000000,
   model: 'gpt-6.3-astra', reasoningEffort: 'high', status: {type: 'idle'},
   turns: [{items: [
-    {type: 'userMessage', content: [{type: 'text', text: 'Check the bolt spacing'}]},
-    {type: 'agentMessage', text: 'The two holes are 47 mm apart.'}
+    {id: 'question', type: 'userMessage', content: [{type: 'text', text: 'Check the bolt spacing'}]},
+    {id: 'answer', type: 'agentMessage', text: 'The two holes are 47 mm apart.'}
   ]}]
 };
 const log = record => {
@@ -17,16 +18,37 @@ const log = record => {
 };
 const send = response => console.log(JSON.stringify(response));
 if (args[0] === 'app-server') {
+  let clientId;
+  let reads = 0;
   // A second open simulates a reply added from another client.
   for await (const line of createInterface({ input: process.stdin })) {
     const request = JSON.parse(line);
     if (request.id === undefined) continue;
     log({method: request.method, threadId: request.params.threadId, model: request.params.model});
+    if (request.method === 'thread/queue/add') {
+      const {threadId, input, clientUserMessageId} = request.params;
+      const text = input[0].text;
+      if (threadId !== id || !clientUserMessageId || !text.includes('Shared question') ||
+          !text.includes('[The model now') || !text.includes('--cad-call') || process.env.CAD_MARKUP_AUTH) process.exit(1);
+      clientId = clientUserMessageId;
+      send({id: request.id, result: {queuedSubmission: {id: 'queued', clientUserMessageId}}});
+      continue;
+    }
+    if (request.method === 'thread/turns/list') {
+      const items = [{id:'shared',type:'userMessage',clientId,content:[{type:'text',text:'Shared question'}]},
+                     {id:'comment',type:'agentMessage',text:'Checking.'}];
+      if (++reads > 1) items.push({id:'final',type:'agentMessage',text:'The two holes are 47 mm apart.'});
+      send({id:request.id,result:{data:[
+        {id:'unrelated',items:[{id:'other',type:'agentMessage',text:'Unrelated reply'}],status:'completed'},
+        {id:'matched',items,status:reads===1?'interrupted':'completed',completedAt:reads===1?null:1}
+      ]}});
+      continue;
+    }
     const marker = process.env.FAKE_CODEX_REFRESH;
     if (marker && request.method === 'thread/read') {
       if (existsSync(marker)) thread.turns.push({items: [
-        {type: 'userMessage', content: [{type: 'text', text: 'How many holes?'}]},
-        {type: 'agentMessage', text: 'Two.'}
+        {id:'repeat-user', type: 'userMessage', content: [{type: 'text', text: 'How many holes?'}]},
+        {id:'repeat-answer', type: 'agentMessage', text: 'The two holes are 47 mm apart.'}
       ]});
       else writeFileSync(marker, '');
     }
@@ -40,7 +62,12 @@ if (args[0] === 'app-server') {
   log(options);
   if (args.includes('--ephemeral') || !args.includes('resume') || options.resume !== id ||
       !args.includes('--ignore-user-config') || !args.includes('read-only')) process.exit(1);
-  send({type: 'thread.started', thread_id: id});
-  send({type: 'item.completed', item: {type: 'agent_message', text: 'The two holes are 47 mm apart.'}});
-  send({type: 'turn.completed'});
+  if (conflict !== 'before') send({type: 'thread.started', thread_id: id});
+  if (conflict) {
+    console.error('thread-store conflict: thread ' + id + ' already has an active writer');
+    process.exitCode = 1;
+  } else {
+    send({type: 'item.completed', item: {type: 'agent_message', text: 'The two holes are 47 mm apart.'}});
+    send({type: 'turn.completed'});
+  }
 }
