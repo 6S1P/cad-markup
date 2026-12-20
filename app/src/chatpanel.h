@@ -66,7 +66,16 @@ private:
   struct Sent {
     QString text;
     QList<QImage> images;
+    std::map<std::string, std::string> sheets;
   };
+  struct FollowUp {
+    Sent message;
+    QPushButton* cancel;
+  };
+  QMap<QString,QList<FollowUp>> followUps_;
+  void cancelFollowUps(const QString& sid);
+  void sendNext(ClaudeProcess* p);
+  bool canSubmit() const;
   Page& page(const QString& sessionId);
   QWidget* makeEmptyState();
   void addRow(const QString& sid, QWidget* w, Qt::Alignment align = {});
