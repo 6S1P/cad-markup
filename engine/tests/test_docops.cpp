@@ -229,3 +229,28 @@ TEST_CASE("meta: document settings (material, appearance, ...) and their undo") 
   CHECK(doc == sample());
   CHECK_THROWS(applyOps(doc, {{{"op", "meta"}, {"key", "features"}, {"value", 1}}}));
 }
+
+TEST_CASE("renaming a driver preserves IDs, labels and configuration intent") {
+  json d=sample();
+  d["parameters"]["wall"]="w/10";
+  d["features"][0]["name"]="w";
+  d["features"][1]["depth"]="wall + w/2";
+  d["configurations"]["Long"]["parameters"]["w"]=80;
+  d["design"]["parameters"]["w"]["unit"]="mm";
+  History h(d);
+  h.apply(renameParameter(d,"","w","width"),"Rename");
+  CHECK(h.doc()["features"][0]["name"]=="w");
+  CHECK(h.doc()["features"][0]["entities"][0]["width"]=="width");
+  CHECK(h.doc()["features"][1]["depth"]=="wall + width/2");
+  CHECK(h.doc()["parameters"]["wall"]=="width/10");
+  CHECK(h.doc()["configurations"]["Long"]["parameters"]["width"]==80);
+  CHECK(h.doc()["design"]["parameters"].contains("width"));
+  h.undo();
+  CHECK(h.doc()["parameters"]["w"]==40);
+  CHECK(h.doc()["parameters"]["wall"]=="w/10");
+  CHECK_FALSE(h.doc()["parameters"].contains("width"));
+  CHECK(h.doc()["features"]==d["features"]);
+  h.redo();
+  CHECK(h.doc()["parameters"]["width"]==40);
+  CHECK_THROWS_AS(renameParameter(d,"","w","wall"),DocError);
+}
