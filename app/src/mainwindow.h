@@ -378,14 +378,31 @@ private:
   // Dragging a part with the mouse (shown, not saved).
   void partDragged(const QString& part, const P3& grab, const P3& rayPoint, const P3& rayDir, bool finished);
   void runPartDrag();
+  struct PhysicsSession;
+  std::shared_ptr<PhysicsSession> physics_;
+  void partMaterial(const QString& part);
+  void beginPhysics(const QString& part);
+  void endPhysics();
+  bool dragPlate(const QString& id, const P3& grab, const P3& point, const P3& dir, bool finished);
+  void advancePhysics(const std::map<std::string, cad::Frame>& frames);
+  void showDragFrames(const std::map<std::string, cad::Frame>& frames, bool remember);
+  void solvePhysicsStep();
+  void animatePhysics();
+  void paintPhysics();
+  bool physicsMoving() const;
+  void displayPhysics(bool immediate = true);
+  void setPhysicsDrag(cad::DragRequest& request) const;
+  void physicsDemo(const QString& command);
+  cad::json physicsState() const;
   std::shared_ptr<cad::Document> dragDoc_;
   quint64 dragDocVersion_ = ~0ull;
-  bool dragBusy_ = false, dragEnding_ = false, dragActive_ = false;
+  bool dragBusy_ = false, dragActive_ = false;
   gp_Pnt dragGrab0_;      // the point grabbed, where the part was when the drag began
   cad::Frame dragPress_;  // and that part's datum then
   std::optional<cad::DragRequest> dragPending_;
   QHash<QString, cad::Frame> dragFrames_;  // where a drag left each part it moved
   QString dragNote_;
+  std::vector<double> dragStepMs_;  // scripted drag timings for --shot
   void highlightParts(const QStringList& parts);  // with everything in them
   void insertComponent(const QString& path = {});  // Assembly > Insert Component
   void showIsolation(const QStringList& parts);  // the tree and its Exit isolation button

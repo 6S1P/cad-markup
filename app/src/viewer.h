@@ -5,6 +5,8 @@
 // arrow, measure, erase). Marks are drawn on top of the model with numbered badges.
 #pragma once
 
+#include <functional>
+
 #include <QWidget>
 #include <QImage>
 #include <QColor>
@@ -26,6 +28,7 @@
 
 #include "appmodel.h"
 #include "markup.h"
+namespace cad::fea { struct Section; struct Plane; struct Field; struct Stop; }
 
 struct Pick {
   QString kind;     // "face" | "edge" | "mesh" | "body" (feature = the part id)
@@ -45,6 +48,11 @@ public:
   ~Viewer() override;
 
   void showResult(BuildPtr result);
+  void showPlate(const QString& id, const cad::fea::Plane& plane, const cad::fea::Section& section,
+                 const cad::fea::Field& field, const std::vector<cad::fea::Stop>& stops,
+                 const std::vector<int>& grips, int quantity, double scale);
+  void focusPlate();
+  void clearPlate();
   // Shows these meshes (loaded once per file). Returns the files that could not be read.
   QStringList showMeshes(const QList<MeshRef>& meshes);
   void setView(const QString& name);  // front back left right top bottom iso normal
@@ -172,7 +180,8 @@ public:
   // A part moved / turned in the view only (a triad drag, a motion study), on top of its explode
   // offset. clearPartMotion(true) waits for the next model shown (so a part does not jump back
   // before its new placement is built).
-  void setPartMotion(const QString& id, const gp_Trsf& t);
+  void setPartMotions(const QHash<QString, gp_Trsf>& transforms);
+  void setPartMotion(const QString& id, const gp_Trsf& t) { setPartMotions({{id, t}}); }
   void clearPartMotion(bool onNextResult = false);
   // Triad (SolidWorks Move with Triad): three arrows (x red, y green, z blue) on a part. Dragging
   // an arrow tip moves the part along it; Ctrl + drag turns it about that axis. triadMoved says
@@ -185,7 +194,7 @@ public:
   // Test hook: presses on that arrow's tip, drags it frac of its on-screen length outward, releases.
   void simulateTriadDrag(int axis, double frac, bool rotate = false);
   // Test hook: presses on a visible point of the part, drags the mouse (dx, dy) px in steps, releases.
-  bool simulatePartDrag(const QString& part, double dx, double dy, int steps = 8);
+  bool simulatePartDrag(const QString& part, double dx, double dy, int steps = 8, std::function<void()> afterMove = {});
   // The part of an assembly whose face this is (by the build's face ranges, so copies count).
   QString partOfFace(int face) const;
   // The drag as if the tip of arrow `axis` (pressed at `from`) went to `to` (also for tests).
@@ -418,6 +427,9 @@ private:
   QPointF leftFrom_;      // where the left button went down (select tool: a click selects)
   bool leftDown_ = false;
   QString dragPart_;          // left button down on this part: a drag may follow
+  struct PlateView;
+  std::shared_ptr<PlateView> plateView_;
+  bool grabPlate(const QPointF& p);
   bool partDragging_ = false;
   gp_Pnt dragGrab_;
   void emitPartDrag(const QPointF& at, bool finished);

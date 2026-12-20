@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "units": "mm",
+  "parts": [
+    {"id": "post", "name": "Fixed stop", "at": [55, 6.5, 0]},
+    {"id": "slider", "name": "Slider", "mates": [
+      {"type": "coincident", "face": "XY", "to": {"part": "world", "face": "XY"}},
+      {"type": "coincident", "face": "XZ", "to": {"part": "world", "face": "XZ"}}
+    ]},
+    {"id": "leaf", "name": "Flexible latch", "material": "Carbon fiber (quasi-isotropic)",
+     "elastic": {"youngMPa": 50000, "poisson": 0.3},
+     "mates": [{"type": "lock", "face": "origin", "to": {"part": "slider", "face": "origin"}}]}
+  ],
+  "features": [
+    {"id": "pin", "part": "post", "type": "sketch", "plane": "XY", "entities": [
+      {"id": "stop", "type": "path", "start": [0, -3], "segments": [
+        {"line": [3, -3]}, {"line": [3, 3]}, {"line": [0, 3]}, {"arc": {"through": [-3, 0], "to": [0, -3]}}
+      ]}
+    ]},
+    {"id": "fixed_pin", "part": "post", "type": "extrude", "sketch": "pin", "depth": 5},
+    {"id": "handle", "part": "slider", "type": "sketch", "plane": "XY", "entities": [
+      {"id": "rect", "type": "rectangle", "center": [-56, -11], "width": 12, "height": 38, "r": 2}
+    ]},
+    {"id": "carriage", "part": "slider", "type": "extrude", "sketch": "handle", "depth": 4},
+    {"id": "outline", "part": "leaf", "type": "sketch", "plane": "XY", "entities": [
+      {"id": "ramp", "type": "path", "start": [-50, -2.5], "segments": [
+        {"line": [50, -2.5]}, {"line": [50, 2.5], "r": 0.6}, {"line": [38, 5.5], "r": 0.4},
+        {"line": [38, 2.5], "r": 0.4}, {"line": [-50, 2.5]}, {"line": [-50, -2.5]}
+      ]}
+    ]},
+    {"id": "latch", "part": "leaf", "type": "extrude", "sketch": "outline", "depth": 2}
+  ]
+}

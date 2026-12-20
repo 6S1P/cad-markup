@@ -575,6 +575,8 @@ void MainWindow::buildUi() {
       m.addAction(clear ? "Make opaque" : "Make transparent", this, [this, id, clear]() { partAction(id, clear ? "opaque" : "transparent"); });
       m.addAction("Select this part", this, [this, id]() { partAction(id, "select"); });
       m.addAction("Isolate", this, [this, id]() { partAction(id, "isolate"); });
+      m.addAction("Material…", this, [this, id]() { partAction(id, "material"); });
+      m.addAction("Make Flexible", this, [this, id]() { partAction(id, "flexible"); });
       m.addAction(activePart_ == id ? "Exit Edit Part" : "Edit Part (in context)", this, [this, id]() { partAction(id, "editpart"); });
       if (!boardSources(id).isEmpty()) {
         m.addSeparator();
@@ -635,6 +637,7 @@ QWidget* MainWindow::buildCommandBar() {
   // Assembly (SolidWorks' Assembly tab). Left-drag a part in the view to move it as its mates allow.
   commands_->addCommand(A, C{"insert-component", "import", "Insert\nComponent", "Add a part from a .cad.json or STEP file (as a new part, at its own origin)"});
   commands_->addCommand(A, C{"new-subassembly", "layers", "New\nSub-assembly", "Group the selected parts (Ctrl-click them in the tree) into a sub-assembly"});
+  commands_->addCommand(A, C{"live-fea", "draft", "Live\nFEA", "Make the selected plate flexible, or close the active preview"});
   commands_->addSeparator(A);
   commands_->addMenu(A, C{"mate-menu", "mate", "Mate", "Assembly mates: pick a face on the part to move, then a face on the part to mate it to"},
                      {C{"mate", "mate", "Mate (coincident / concentric)", "Flat faces: coincident; round faces: concentric"},
@@ -793,6 +796,7 @@ void MainWindow::runCommand(const QString& id) {
   if (id == "mate") { addMate({}); return; }
   if (id.startsWith("mate-")) { addMate(id.mid(5)); return; }
   if (id == "move-part") { toggleTriad(selectedPart()); return; }
+  if (id == "live-fea") { if (physics_) endPhysics(); else beginPhysics(selectedPart()); return; }
   if (id == "insert-component") { insertComponent(); return; }
   if (id == "new-subassembly" || id == "isolate") {
     QStringList chosen = tree_->selectedParts();
@@ -1147,6 +1151,8 @@ json MainWindow::interactionState() const {
     dragged[it.key().toStdString()] = {{"origin", {it->origin.x, it->origin.y, it->origin.z}}, {"x", {it->xdir.x, it->xdir.y, it->xdir.z}}};
   s["dragged"] = dragged;
   s["dragNote"] = dragNote_.toStdString();
+  s["fea"] = physicsState();
+  s["dragStepMs"] = dragStepMs_;
   s["exitIsolation"] = exitIsolate_ && !exitIsolate_->isHidden();
   s["selectedFaces"] = viewer_->selectedFaceCount();
   s["treeCrumbs"] = treeCrumbs_ && treeCrumbs_->isVisible() ? treeCrumbs_->text().toStdString() : std::string();
@@ -1349,6 +1355,7 @@ QString MainWindow::featureTip(const QString& featureId) const {
 }
 
 void MainWindow::escapeStep() {
+  if (physics_) { endPhysics(); return; }
   if (editId_.isEmpty() && !dimensions_->feature.isEmpty()) { dimensions_->clear(); return; }
   if (!planePick_.isEmpty()) {
     endPlanePick();
@@ -1472,6 +1479,11 @@ void MainWindow::applyAppearances() {
   if (a.is_object()) {
     read(a.value("features", json::object()), features);
     read(a.value("parts", json::object()), parts);
+  }
+  if (model_->doc().contains("parts")) for (const auto& p : model_->doc()["parts"]) {
+    if (!p.is_object() || !p.contains("material") || p["material"] != "Carbon fiber (quasi-isotropic)") continue;
+    const QString id = QString::fromStdString(p.value("id", ""));
+    if (!parts.contains(id)) parts[id] = QColor("#414950");
   }
   viewer_->setAppearances(features, parts);
 }
@@ -2113,54 +2125,52 @@ void MainWindow::highlightParts(const QStringList& parts) {
   viewer_->highlightFaces(faces);
 }
 
+static gp_Ax3 dragAxes(const cad::Frame& fr) {
+  return gp_Ax3(gp_Pnt(fr.origin.x, fr.origin.y, fr.origin.z), gp_Dir(fr.normal.x, fr.normal.y, fr.normal.z), gp_Dir(fr.xdir.x, fr.xdir.y, fr.xdir.z));
+}
+
 void MainWindow::partDragged(const QString& part, const P3& grab, const P3& rayPoint, const P3& rayDir, bool finished) {
+  if (physics_ && dragPlate(part, grab, rayPoint, rayDir, finished)) return;
   const BuildPtr b = model_->last();
-  if (!b || b->parts.size() < 2 || part.isEmpty()) return;
-  if (!dragBusy_ && !dragPending_ && dragDocVersion_ != model_->version()) {  // the first move of a drag
+  if (!b || b->version != model_->version() || b->parts.size() < 2 || part.isEmpty()) return;
+  if (!dragDoc_ || dragDocVersion_ != b->version) {
     try {
       dragDoc_ = std::make_shared<cad::Document>(cad::parseDocument(model_->doc().dump()));
-      dragDocVersion_ = model_->version();
+      dragDocVersion_ = b->version;
     } catch (const std::exception&) {
       return;
     }
   }
-  if (!dragDoc_) return;
   cad::DragRequest q;
   q.part = part.toStdString();
-  for (auto it = dragFrames_.cbegin(); it != dragFrames_.cend(); ++it) q.start[it.key().toStdString()] = it.value();
-  // The grabbed point moves with the part: from where the part was when the drag began to where
-  // the drag has put it since.
-  cad::Frame now;
-  for (const auto& pr : b->parts)
-    if (pr.id == q.part) now = pr.frame;
-  if (dragFrames_.contains(part)) now = dragFrames_[part];
-  auto ax = [](const cad::Frame& fr) {
-    return gp_Ax3(gp_Pnt(fr.origin.x, fr.origin.y, fr.origin.z), gp_Dir(fr.normal.x, fr.normal.y, fr.normal.z), gp_Dir(fr.xdir.x, fr.xdir.y, fr.xdir.z));
-  };
   if (!dragActive_) {
-    dragActive_ = true;
     dragGrab0_ = gp_Pnt(grab[0], grab[1], grab[2]);
-    dragPress_ = now;
+    for (const auto& pr : b->parts)
+      if (pr.id == q.part) dragPress_ = dragFrames_.value(part, pr.frame);
   }
-  gp_Pnt g = dragGrab0_;
-  try {
-    gp_Trsf t;
-    t.SetDisplacement(ax(dragPress_), ax(now));
-    g.Transform(t);
-  } catch (const Standard_Failure&) {
-  }
-  q.grab = {g.X(), g.Y(), g.Z()};
+  dragActive_ = !finished;
   q.rayPoint = {rayPoint[0], rayPoint[1], rayPoint[2]};
   q.rayDir = cad::normalized(cad::Vec3{rayDir[0], rayDir[1], rayDir[2]});
-  dragPending_ = q;
-  dragEnding_ = finished;
+  dragPending_ = std::move(q);
   if (!dragBusy_) runPartDrag();
 }
 
 void MainWindow::runPartDrag() {
   if (!dragPending_) return;
-  const cad::DragRequest q = *dragPending_;
+  cad::DragRequest q = std::move(*dragPending_);
   dragPending_.reset();
+  // Mouse moves coalesce while the kernel works. Only now do we know the pose
+  // the next solve starts from, including where it carried the grabbed point.
+  for (auto it = dragFrames_.cbegin(); it != dragFrames_.cend(); ++it) q.start[it.key().toStdString()] = it.value();
+  gp_Pnt g = dragGrab0_;
+  try {
+    gp_Trsf t;
+    t.SetDisplacement(dragAxes(dragPress_), dragAxes(dragFrames_.value(QString::fromStdString(q.part), dragPress_)));
+    g.Transform(t);
+  } catch (const Standard_Failure&) {
+  }
+  q.grab = {g.X(), g.Y(), g.Z()};
+  if (physics_) setPhysicsDrag(q);
   dragBusy_ = true;
   const std::shared_ptr<cad::Document> doc = dragDoc_;
   model_->onKernel<cad::DragResult>([doc, q](cad::Kernel& k, BuildPtr b) -> cad::DragResult {
@@ -2178,45 +2188,51 @@ void MainWindow::runPartDrag() {
       bad.why = ex.what();
       return bad;
     }
-  }).then(this, [this, q](const cad::DragResult& got) {
+  }).then(this, [this, part = q.part, doc](const cad::DragResult& got) {
+    if (doc != dragDoc_ && physicsMoving()) return;
     dragBusy_ = false;
     const BuildPtr b = model_->last();
-    if (b) {
-      for (const auto& [id, f] : got.frames) {
-        const QString pid = QString::fromStdString(id);
-        for (const auto& pr : b->parts) {
-          if (pr.id != id) continue;
-          auto ax = [](const cad::Frame& fr) {
-            return gp_Ax3(gp_Pnt(fr.origin.x, fr.origin.y, fr.origin.z), gp_Dir(fr.normal.x, fr.normal.y, fr.normal.z), gp_Dir(fr.xdir.x, fr.xdir.y, fr.xdir.z));
-          };
-          try {
-            gp_Trsf t;
-            t.SetDisplacement(ax(pr.frame), ax(f));
-            viewer_->setPartMotion(pid, t);
-            dragFrames_[pid] = f;
-          } catch (const Standard_Failure&) {
-          }
-        }
-      }
+    if (!b || doc != dragDoc_ || dragDocVersion_ != model_->version()) {
+      if (dragPending_ && dragDocVersion_ == model_->version()) runPartDrag();
+      return;
     }
+    if (!got.frames.empty() && physics_) {
+      advancePhysics(got.frames);
+      return;
+    }
+    if (!got.frames.empty()) showDragFrames(got.frames, true);
     // Why it does not move, said once.
-    QString name = QString::fromStdString(q.part);
+    QString name = QString::fromStdString(part);
     QString motion;
-    if (b)
-      for (const auto& pr : b->parts)
-        if (pr.id == q.part) { name = QString::fromStdString(pr.name.empty() ? pr.id : pr.name); motion = QString::fromStdString(pr.motion); }
+    for (const auto& pr : b->parts)
+      if (pr.id == part) { name = QString::fromStdString(pr.name.empty() ? pr.id : pr.name); motion = QString::fromStdString(pr.motion); }
     QString note;
     if (!got.why.empty()) note = QString::fromStdString(got.why);
     else if (motion == "fully defined") note = name + " is fully defined by its mates";
     else note = "Dragging " + name + (motion.isEmpty() ? QString(": free") : ": " + motion) + ". Shown only: a rebuild puts it back";
     if (note != dragNote_) { dragNote_ = note; noteStatus(note); }
-    if (dragPending_) { runPartDrag(); return; }
-    if (dragEnding_) {
-      dragEnding_ = false;
-      dragActive_ = false;
-      viewer_->clearPartMotion(true);  // stays until the next rebuild
-    }
+    if (dragPending_) runPartDrag();
   });
+}
+
+void MainWindow::showDragFrames(const std::map<std::string, cad::Frame>& frames, bool remember) {
+  auto b = model_->last();
+  if (!b) return;
+  QHash<QString, gp_Trsf> transforms;
+  for (const auto& pr : b->parts) {
+    auto it = frames.find(pr.id);
+    if (it == frames.end()) continue;
+    const QString pid = QString::fromStdString(pr.id);
+    try {
+      gp_Trsf t;
+      t.SetDisplacement(dragAxes(pr.frame), dragAxes(it->second));
+      transforms[pid] = t;
+      if (remember) dragFrames_[pid] = it->second;
+    } catch (const Standard_Failure&) {
+    }
+  }
+  viewer_->setPartMotions(transforms);
+  viewer_->clearPartMotion(true);  // a rebuild can also interrupt an unfinished drag
 }
 
 void MainWindow::toggleTriad(const QString& part) {
@@ -3518,6 +3534,13 @@ void MainWindow::updateStage(bool toModel) {
 }
 
 void MainWindow::onRebuilt(BuildPtr r) {
+  if (physics_) endPhysics();
+  dragActive_ = false;
+  dragPending_.reset();
+  dragDoc_.reset();
+  dragDocVersion_ = ~0ull;
+  dragNote_.clear();
+  dragStepMs_.clear();
   dragFrames_.clear();  // a drag lasts until the next rebuild puts the parts back where their mates say
   BuildPtr previous = viewer_ ? flash_.before : nullptr;
   bool wasWelcome = stageStack_->currentWidget() == welcome_;
@@ -4978,12 +5001,24 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
           if (t.size() >= 3) moveWithTriad(t.value(0), t.value(1).toInt(), t.value(2).toDouble(), t.value(3) == "rotate");
         }
         else if (item.startsWith("insert=")) insertComponent(item.mid(7));  // insert=path: Insert Component
-        else if (item.startsWith("partdrag=")) {  // partdrag=part:dx,dy: the mouse drags the part that many px, then waits for it
+        else if (item.startsWith("partdrag=")) {  // partdrag=part:dx,dy[,steps]
           const QStringList d = item.mid(9).section(':', 1).split(',');
-          viewer_->simulatePartDrag(item.mid(9).section(':', 0, 0), d.value(0).toDouble(), d.value(1).toDouble());
-          QElapsedTimer w;
-          w.start();
-          while ((dragBusy_ || dragPending_) && w.elapsed() < 30000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+          const int steps = std::clamp(d.value(2).toInt(), 1, 1000);
+          auto waitForDrag = [this] {
+            QElapsedTimer w;
+            w.start();
+            while ((dragBusy_ || dragPending_ || physicsMoving()) && w.elapsed() < 30000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+            QApplication::processEvents();
+            return w.nsecsElapsed() / 1e6;
+          };
+          // Default: a burst of moves while the first solve runs. With a step
+          // count, wait after each move to sample a complete series of poses.
+          dragStepMs_.clear();
+          viewer_->simulatePartDrag(item.mid(9).section(':', 0, 0), d.value(0).toDouble(), d.value(1).toDouble(),
+                                    d.size() < 3 ? 8 : steps, [&] {
+            if (d.size() >= 3 && (dragBusy_ || dragPending_)) dragStepMs_.push_back(waitForDrag());
+          });
+          waitForDrag();
         }
         else if (item.startsWith("triaddrag=")) {  // triaddrag=part:axis:frac: the mouse drags that arrow's tip outward
           const QStringList t = item.mid(10).split(':');
@@ -5105,6 +5140,7 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
           while (w.elapsed() < item.mid(5).toInt()) QApplication::processEvents(QEventLoop::AllEvents, 20);
         }
         else if (item == "explode") toggleExplode();
+        else if (item.startsWith("fea=")) physicsDemo(item.mid(4));
         else if (item.startsWith("partaction=")) partAction(item.mid(11).section(":", 1), item.mid(11).section(":", 0, 0));  // partaction=isolate:box
         else if (item == "nextview") viewer_->nextView();
         else if (item.startsWith("selectother=")) {  // selectother=x,y:index (viewer pixels)
@@ -6285,6 +6321,10 @@ bool MainWindow::selectFeatureNumber(int n) {
 // ── Assemblies ────────────────────────────────────────────────────────────────────
 
 void MainWindow::partAction(const QString& id, const QString& action) {
+  if (action == "material") { partMaterial(id); return; }
+  if (action == "flexible") { beginPhysics(id); return; }
+  if (physics_ && (action == "hide" || action == "show" || action == "showall" || action == "isolate" ||
+                   action == "transparent" || action == "opaque" || action == "editpart")) endPhysics();
   const json& doc = model_->doc();
   json parts = doc.contains("parts") && doc["parts"].is_array() ? doc["parts"] : json::array();
   auto partOf = [&](const json& f) {

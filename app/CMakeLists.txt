@@ -26,6 +26,8 @@ add_executable(cadmarkup WIN32
   src/editfeature.cpp
   src/dimensions.cpp
   src/mainwindow.cpp
+  src/physics.cpp
+  src/viewer_plate.cpp
   src/relay.cpp
   src/chatpanel.cpp
   src/chatsettings.cpp

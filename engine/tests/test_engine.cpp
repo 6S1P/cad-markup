@@ -1133,6 +1133,41 @@ TEST_CASE("dragging a part: it moves only as its mates let it") {
   CHECK(m.frames["plate"].xdir.x == doctest::Approx(1).epsilon(1e-6));
 }
 
+TEST_CASE("dragging a child through a stop moves the connected assembly and can reverse") {
+  Engine e(kernel());
+  // The slider translates along X. The stop has zero derivative until it engages.
+  // Both sides of the internal mate share the slider, so its columns occur just once.
+  const auto d = parseDocument(R"({"version":1,"units":"mm","parameters":{},"parts":[
+    {"id":"slider","mates":[
+      {"type":"coincident","face":"XY","to":{"part":"world","face":"XY"}},
+      {"type":"coincident","face":"XZ","to":{"part":"world","face":"XZ"}},
+      {"type":"limit_distance","face":"YZ","min":-10,"max":10,"to":{"part":"world","face":"YZ"}},
+      {"type":"parallel","of":"grip","face":"x","to":{"part":"end","face":"x"}}]},
+    {"id":"grip","in":"slider","at":[2,0,0]},
+    {"id":"end","in":"slider","at":[-2,0,0]},
+    {"id":"linked","mates":[{"type":"lock","face":"origin","to":{"part":"end","face":"origin"}}]},
+    {"id":"unrelated","fixed":false}],
+    "features":[
+      {"id":"s","type":"sketch","part":"grip","plane":"XY","entities":[{"type":"circle","r":1}]},
+      {"id":"pad","type":"extrude","part":"grip","sketch":"s","depth":1}]})");
+  const auto r = build(e, d);
+  REQUIRE(r.parts.front().dof == 1);
+  DragRequest q{"grip", {}, {2, 0, 0}, {22, 1, 0}, {0, 0, 1}};
+  for (double expected : {10., -4.}) {
+    const auto moved = e.dragParts(d, r, q);
+    REQUIRE(moved.frames.size() == 4);
+    CHECK(moved.frames.count("unrelated") == 0);
+    CHECK(moved.frames.at("slider").origin.x == doctest::Approx(expected).epsilon(1e-5));
+    CHECK(moved.frames.at("linked").origin.x == doctest::Approx(expected).epsilon(1e-5));
+    CHECK(moved.frames.at("end").origin.x == doctest::Approx(expected - 2).epsilon(1e-5));
+    CHECK(moved.frames.at("grip").origin.x == doctest::Approx(expected + 2).epsilon(1e-5));
+    CHECK(std::abs(moved.frames.at("grip").origin.y) < 1e-6);
+    q.start = moved.frames;
+    q.grab = q.start.at("grip").origin;
+    q.rayPoint = {-2, 0, 0};
+  }
+}
+
 TEST_CASE("assembly mates: coincident, distance, concentric") {
   Engine e(kernel());
   // A 20 x 20 x 10 box and a 10 x 10 x 4 plate with a pin, built off to the side.

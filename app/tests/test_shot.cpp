@@ -1136,6 +1136,57 @@ int main(int argc, char** argv) {
       const QJsonObject flat = commandRun("flat-not-sheet", bracket, "flat-pattern");
       check(flat["docFeatures"].toArray().size() == 8, "Flat Pattern on a part that is not sheet metal adds nothing (it says why)");
       const QString lid = examples.filePath("box_and_lid.cad.json");
+      const QString strip = QDir(examples.filePath("../../app/tests")).absoluteFilePath("plate.cad.json");
+      const auto plate = commandRun("plate", strip,
+          "partaction=flexible:strip;fea=focus;fea=hold;fea=spring;fea=grip:44,0,0,-4;checkpoint=pull;"
+          "fea=release;checkpoint=free;fea=exit");
+      auto fea = [&](const QString& tag) {
+        QFile file(tmp.filePath("command-" + tag + ".json"));
+        check(file.open(QIODevice::ReadOnly), "plate checkpoint " + tag);
+        return QJsonDocument::fromJson(file.readAll()).object()["fea"].toObject();
+      };
+      const auto pulled = fea("plate-pull"), free = fea("plate-free");
+      check(pulled["spring"].toBool() && pulled["held"].toInt() == 1 && pulled["moveMM"].toDouble() > 0 &&
+            pulled["stressMPa"].toDouble() > 0 && pulled["gripN"].toDouble() > 0, "plate: hold a spring drag");
+      check(std::abs(free["moveMM"].toDouble(-1)) < 1e-6 && free["peakMPa"].toDouble() > 0 && free["held"].toInt() == 0,
+            "plate: release restores the unloaded shape and retains the peak");
+      check(plate["fea"].isNull() && plate["historySize"].toInt(-1) == 0, "plate: exit without a document edit");
+      // Move the round stop 1 mm into the strip, then pull the strip clear.
+      // Reset must restore the initial load without retaining the held grip.
+      QFile source(strip);
+      check(source.open(QIODevice::ReadOnly), "plate: read strip");
+      auto loaded = QJsonDocument::fromJson(source.readAll()).object();
+      auto parts = loaded["parts"].toArray();
+      auto pin = parts.at(1).toObject();
+      pin["at"] = QJsonArray{43, 9, 0};
+      parts[1] = pin;
+      loaded["parts"] = parts;
+      QFile fixture(tmp.filePath("preloaded.cad.json"));
+      check(fixture.open(QIODevice::WriteOnly) && fixture.write(QJsonDocument(loaded).toJson()) > 0, "plate: write loaded strip");
+      fixture.close();
+      const auto loadedReport = commandRun("plate-load", fixture.fileName(),
+          "partaction=flexible:strip;fea=focus;checkpoint=start;fea=hold;fea=grip:44,-1,0,-3;checkpoint=clear;fea=reset");
+      const auto reset = loadedReport["fea"].toObject();
+      const auto startLoad = fea("plate-load-start"), clear = fea("plate-load-clear");
+      check(startLoad["contactN"].toDouble() > 0 && startLoad["stressMPa"].toDouble() > 0, "plate: preload on entry");
+      check(clear["held"].toInt() == 1 && clear["contactN"].toDouble(-1) == 0, "plate: pull clear of stop");
+      check(reset["held"].toInt(-1) == 0 && reset["contactN"] == startLoad["contactN"] &&
+            reset["peakMPa"] == startLoad["stressMPa"], "plate: reset restores preload and clears stress history");
+      // Burst moves are coalesced. Grab the moved part again and retrace the
+      // same distance in four separate solves. No drag edits the document.
+      const QJsonObject drag = commandRun("drag-return", lid,
+          "view=top;partdrag=lid:40,0;checkpoint=out;partdrag=lid:-40,0,4");
+      QFile dragCheckpoint(tmp.filePath("command-drag-return-out.json"));
+      check(dragCheckpoint.open(QIODevice::ReadOnly), "part drag: first checkpoint written");
+      auto originX = [](const QJsonObject& state) {
+        return state["dragged"].toObject()["lid"].toObject()["origin"].toArray().at(0).toDouble(1e6);
+      };
+      const auto away = QJsonDocument::fromJson(dragCheckpoint.readAll()).object();
+      check(away["dragged"].toObject().size() == 1 && std::abs(originX(away)) > 0.1,
+            "part drag: the lid follows the release, leaving the box behind");
+      // Allow two pixels out of 40 for the two screen-to-model picks and rounding.
+      check(drag["dragStepMs"].toArray().size() == 4 && std::abs(originX(drag)) < std::abs(originX(away)) * 0.05 &&
+                drag["historySize"].toInt() == 0, "part drag: re-grab and return without an edit");
       const QJsonObject liftY = commandRun("triad-drag", lid, "partclick=lid;triaddrag=lid:1:0.5;wait=1500");
       const QJsonArray at = liftY["docParts"].toArray()[1].toObject()["at"].toArray();
       check(at.size() == 3 && at[1].toDouble() > 1, "Move with Triad: dragging the Y arrow outward moves the part +Y");

@@ -254,6 +254,103 @@ any other edit. The plan and the full item list are in `docs/MANUAL_MODELING_PLA
 - **Configurations:** named sets of parameter values and suppressed features, edited as a
   design table; Equations shows every parameter, its expression, value and where it is used.
 
+## Live plate FEA
+
+Use this preview to study the in-plane motion of one flat assembly part. The other
+parts keep their ordinary assembly mates. To try the controls on a small model,
+open [the test cantilever](tests/plate.cad.json) and use the strip.
+For a snap demonstration, open [the ramp latch](../engine/examples/ramp_latch.cad.json).
+Make the leaf flexible, use Top view and Spring drag, and drag the slider right.
+The ramp should deflect under the rounded post and return past the shoulder.
+On return, hold the beam tip down to clear the flat side of the post.
+
+1. Right-click the part in the tree and choose **Material…**. Set Young’s modulus
+   in MPa and Poisson’s ratio. The carbon preset supplies illustrative values.
+   Material is a document edit and is also used for mass. A part with an explicit
+   appearance keeps its color.
+2. Right-click **Make Flexible**, or select the part and use **Assembly → Live FEA**.
+   **Face on** brings the plate into view. The colored shape is drawn through
+   occluding parts. Orange contours show rigid stops. **Stops** lets you change
+   the set of active midplane sections. Fixed parts and parts locked directly to a
+   fixed base start enabled. Check this list for interference or missing stops.
+   To start directly in a study, use a part ID from the assembly, for example
+   `cadmarkup ramp_latch.cad.json --view top --flexible leaf`. This uses the
+   part's saved material. The view and study do not modify the file.
+3. Drag the plate to deflect it, or drag a rigid arm to move the assembly.
+   **Position** prescribes the grabbed node’s in-plane displacement. **Spring drag**
+   connects the point to the cursor with a 20 N/mm spring. It also rejects an
+   assembly step if stored energy rises above the previous step while total
+   contact force exceeds the displayed limit. This adjustable preview limit
+   starts at 100 N. It is independent of the part's strength.
+   **Friction μ** sets the plate-to-stop coefficient for subsequent motion.
+   It starts at zero. Use a measured value where available and repeat from
+   Reset when comparing coefficients. Hover over the force summary to see
+   each stop's total normal force.
+4. Use **Hold on release** to keep one point displaced while grabbing a second.
+   White crosses show the grips. **Release all** removes grips. **Reset** restores
+   the original assembly pose, clears the grips and stress history, and solves
+   for preload again with the selected stops. With repeated
+   two-pin links, **Match hinge turns** favors a common incremental turn during
+   dragging. The final projection still uses the document's mates.
+5. Select stress, absolute maximum principal strain, or displacement. The stress
+   scale retains the highest nodal value reached in this preview, with a 10 MPa
+   minimum range. Stress colors follow a square-root scale to reveal low stresses.
+   Green marks 25% of the range. The labels and readings remain in MPa.
+   Strain and displacement use linear scales that follow the current maximum. Red is the top of
+   the scale, never a pass/fail indicator. The forces shown are sums of magnitudes.
+6. **Assume latched** is an optional ideal catch. While contact exists, it holds
+   the current assembly pose until you deflect the plate clear of every active
+   stop or turn the catch off. Leave it off to investigate contact and unloading.
+   A held pose with this control on provides no evidence of physical retention.
+7. **Exit** or a rebuild closes the study. Grips and fields are temporary.
+   Ordinary dragged poses last until reset or rebuild.
+
+The worker solves one load increment at a time. The viewport interpolates
+between solved samples while waiting for the next result. Only the solver
+updates contact, peak stress and the accepted assembly pose. The cursor can
+move ahead of the solution at a difficult contact. A failed increment retries
+at smaller steps before the preview returns to the last valid assembly pose.
+
+For a repeatable viewport timing run, use the screenshot commands
+`fea=turn:part_id,pivot_id,degrees,steps;checkpoint=sweep` after starting
+the study. This turns the drag target around the pivot origin in the plate
+plane. In the checkpoint, `fea.timing.paintMs` records paint events with
+new samples. Run with a visible viewport. These timings include interpolated
+frames and do not measure display scanout or solver iterations.
+
+### Scope and limits
+
+The study projects a part aligned to its local XY, YZ or XZ plane into a
+constant-thickness mesh and uses corotational plane-stress triangles. Local patches
+at picked mate mounts are fixed in the moving part frame. Without those picks
+the minimum end of the longer axis is clamped. Check the reported mount count.
+Hover over the material to see mesh pitch, contact allowance and elastic values.
+
+Each step updates element rotations and stiffness while retaining a small-strain,
+isotropic material law. The quasi-static solver follows changes in equilibrium
+through large bends. A drop in elastic energy as the contact crosses a nose
+indicates springback. Test reverse motion with **Assume latched** off.
+This calculation cannot predict snap speed, sound or impact.
+
+Rigid midplane sections act on the plate rim with a numerical allowance of
+0.3 mesh pitches plus a compliant contact penalty weighted by boundary length.
+The solver sweeps trial displacements for crossings. It limits the tangential
+force to μ times the compressive normal force, using the relative movement of
+each node and stop in the current increment. Small slip can accumulate across
+increments. Contact forces and stress peaks depend on mesh and step size.
+A fresh study and Reset infer
+preload from the starting geometry. If initial contact fails to converge,
+the preview tries a finer mesh once before asking you to choose stops.
+If a hook already overlaps a stop, the
+side of contact can be ambiguous. Start from a known pose and drag through
+the engagement to preserve the approach direction. Narrow
+features, close fits, concentrated point loads and support stresses are
+mesh-sensitive. A projected stepped plate can overestimate local thickness.
+There is no self-contact, inertia, hinge friction, out-of-plane bending or
+ply failure model. The preview warns at
+1% nodal strain and rejects a step above 5% or on failed convergence.
+These are numerical guardrails. Validate critical results independently.
+
 ## Editing features
 
 | Action | What happens |
@@ -423,6 +520,13 @@ taking over all JSON files; the app also opens a file passed on the command line
 | `ai/modeling-playbook.md` | rules for the AI |
 
 ## Checking the UI without clicking
+
+For assembly motion, `CAD_MARKUP_DEMO_COMMANDS="partdrag=lid:40,0;checkpoint=out;partdrag=lid:-40,0,4"`
+on `engine/examples/box_and_lid.cad.json` sends a burst of moves, then drags back in four steps,
+waiting for each solve. The optional third number enables `dragStepMs` in the shot report. It
+measures time spent waiting for each move and processing queued UI events, excluding the
+initial pick and final release. Display latency needs a separate measurement.
+
 `cadmarkup [file] --shot out.png [--demo] [--light|--dark]` opens the file, optionally draws
 a pin, a stroke, an arrow and a measurement like a user would (`--demo`), saves a
 screenshot of the window and quits. Set `CAD_MARKUP_PROFILE` to a folder to run a second

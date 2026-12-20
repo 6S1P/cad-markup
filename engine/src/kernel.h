@@ -98,7 +98,8 @@ inline const std::vector<Material>& materials() {
       {"Aluminum 6061", 2.70}, {"Aluminum 7075", 2.81}, {"Stainless steel 316", 8.00}, {"Steel 1018", 7.87},
       {"Titanium Ti-6Al-4V", 4.43}, {"Brass", 8.50}, {"Copper", 8.96}, {"ABS", 1.04}, {"PLA", 1.24},
       {"PETG", 1.27}, {"Nylon (PA12)", 1.01}, {"Polycarbonate", 1.20}, {"Acetal (POM)", 1.41},
-      {"Acrylic (PMMA)", 1.18}, {"Silicone", 1.10}, {"FR-4", 1.85}};
+      {"Acrylic (PMMA)", 1.18}, {"Silicone", 1.10}, {"FR-4", 1.85},
+      {"Carbon fiber (quasi-isotropic)", 1.55}};
   return m;
 }
 inline double densityOf(const std::string& material) {
