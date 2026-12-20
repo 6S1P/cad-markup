@@ -68,6 +68,33 @@ TEST_CASE("plate: frictionless stop releases without tensile contact or residual
   CHECK(released.peakStress == 0);
 }
 
+TEST_CASE("plate: a returning tip cannot spring through a thin stop or into its bore") {
+  Plate plate(strip(), 50000, 0.3);
+  int tip = plate.nearest({100, 10});
+  const auto deflected = plate.solve({{tip, {0, -1}}}, {});
+  Stop stop;
+  auto rectangle = [&](double x, double y, double w, double h) {
+    Point v[] = {{x, y}, {x + w, y}, {x + w, y + h}, {x, y + h}};
+    for (int j = 0; j < 4; ++j) stop.edges.push_back({v[j], v[(j + 1) % 4]});
+  };
+  SUBCASE("both ends of the step lie outside") {
+    rectangle(99.5, 9.4, 1, 0.2);
+  }
+  SUBCASE("the free tip lies in a hole") {
+    rectangle(99.5, 9.4, 1, 1);
+    rectangle(99.7, 9.7, 0.6, 0.6);
+    CHECK(plate.solve({}, {stop}).contacts == 0);
+  }
+  auto field = plate.solve({}, {stop}, &deflected);
+  for (int i = 0; i < 3; ++i) {
+    REQUIRE(field.converged);
+    CHECK(field.contactForce > 0);
+    CHECK(field.displacement[tip].y == doctest::Approx(-0.6));
+    field = plate.solve({}, {stop}, &field);
+  }
+  CHECK(plate.solve({{tip, {0, -1}}}, {stop}, &field).contacts == 0);
+}
+
 TEST_CASE("plate: crossing a ramp releases stored energy when the stop clears") {
   Plate p(strip(), 50000, 0.3);
   auto field = p.load({});
@@ -87,6 +114,46 @@ TEST_CASE("plate: crossing a ramp releases stored energy when the stop clears") 
   CHECK(peak > 0);
   CHECK(field.energy == 0);
   CHECK(field.maxMove == 0);
+}
+
+TEST_CASE("plate: contact on a tongue loads its entire supporting ring") {
+  const auto doc = cad::json::parse(R"({
+    "version":1, "units":"mm",
+    "parts":[{"id":"carrier"}],
+    "features":[
+      {"id":"annulus","type":"sketch","plane":"XY","entities":[
+        {"type":"circle","center":[0,0],"d":80},{"type":"circle","center":[0,0],"d":68}]},
+      {"id":"ring","type":"extrude","sketch":"annulus","depth":2},
+      {"id":"tongue","type":"sketch","plane":"XY","entities":[
+        {"type":"rectangle","center":[-15,0],"width":44,"height":6}]},
+      {"id":"leaf","type":"extrude","sketch":"tongue","depth":2,"op":"add"}
+    ]})");
+  auto k = cad::makeOcctKernel();
+  cad::Engine engine(*k);
+  auto built = engine.rebuild(cad::parseDocument(doc.dump()));
+  REQUIRE(built.ok());
+  auto mesh = k->mesh(built.parts.at(0).body, 0.05);
+  // Keep the sketch axes even if tessellation makes the Y span slightly larger.
+  Plane xy{{{0, 0, 1}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}}, 2};
+  auto section = discretize(mesh, xy, {{0, 37}, {0, -37}}, 0.7);
+  Plate plate(section, 50000, 0.3);
+  Stop wall;
+  Point corners[] = {{5, 2.5}, {10, 2.5}, {10, 6}, {5, 6}};
+  for (int i = 0; i < 4; ++i) wall.edges.push_back({corners[i], corners[(i + 1) % 4]});
+  auto field = plate.solve({}, {wall});
+  CHECK((section.nodes[plate.nearest({7, 3})] - Point{7, 3}).norm2() < 1);
+  REQUIRE(field.converged);
+  REQUIRE(field.contactForce > 0);
+  int rim = plate.nearest({-32, 18});
+  CHECK(field.displacement[rim].norm2() > 1e-8);
+  CHECK(field.stress[rim] > 0);
+  for (int i : section.fixed) CHECK(field.displacement[i].norm2() == 0);
+  // An isolated cantilever with the same tip gap would be stiffer.
+  section.fixed.push_back(plate.nearest({-34, -2}));
+  section.fixed.push_back(plate.nearest({-34, 2}));
+  auto rigidRoot = Plate(section, 50000, 0.3).solve({}, {wall});
+  REQUIRE(rigidRoot.converged);
+  CHECK(rigidRoot.contactForce > field.contactForce);
 }
 
 TEST_CASE("plate: CAD preparation respects bores, rigid transforms and depth") {

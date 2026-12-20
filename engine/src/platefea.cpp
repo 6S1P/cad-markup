@@ -24,32 +24,128 @@ Point at(const VectorXd& u, int i) {
   return {u[2 * i], u[2 * i + 1]};
 }
 
-// The nearest point in the undeformed state may be on the far side of
-// a corner or even inside a bore. Linearize on the *approach* side.
-Point correction(Point p, const Stop& stop, Point prior) {
-  bool inside = false;
-  bool priorInside = false;
-  double best = 1e100;
-  Point delta;
-  for (auto [a, b] : stop.edges) {
-    Point v = b - a;
-    if ((a.y > p.y) != (b.y > p.y) && a.x + v.x * (p.y - a.y) / v.y > p.x) inside = !inside;
-    if ((a.y > prior.y) != (b.y > prior.y) && a.x + v.x * (prior.y - a.y) / v.y > prior.x) priorInside = !priorInside;
-    if (v.norm2() < 1e-18) continue;
-    Point d = a + v * std::clamp((prior - a).dot(v) / v.norm2(), 0., 1.) - prior;
-    if (d.norm2() < best) {
-      best = d.norm2();
-      delta = d;
+// Group nearby cut segments once per pose. Each active-set iteration tests
+// many rim nodes against the same (possibly perforated) rigid cross-section.
+struct Surface {
+  using Edge = std::array<Point, 2>;
+  struct Box {
+    double x0 = 1e30, y0 = 1e30, x1 = -1e30, y1 = -1e30;
+    int first, end, skip;
+    bool misses(Point a, Point b) const {
+      return std::max(a.x, b.x) < x0 || std::min(a.x, b.x) > x1 || std::max(a.y, b.y) < y0 || std::min(a.y, b.y) > y1;
+    }
+  };
+  double clearance;
+  std::vector<Edge> edges;
+  std::vector<Box> boxes;
+
+  explicit Surface(const Stop& stop) : clearance(stop.clearance), edges(stop.edges) { build(0, int(edges.size())); }
+
+  void build(int first, int end) {
+    Box box{};
+    for (int i = first; i < end; ++i)
+      for (auto v : edges[i]) {
+        box.x0 = std::min(box.x0, v.x);
+        box.y0 = std::min(box.y0, v.y);
+        box.x1 = std::max(box.x1, v.x);
+        box.y1 = std::max(box.y1, v.y);
+      }
+    int index = int(boxes.size());
+    boxes.emplace_back();
+    if (end - first > 8) {
+      int mid = (first + end) / 2;
+      auto center = [&](const Edge& e) {
+        auto c = e[0] + e[1];
+        return box.x1 - box.x0 > box.y1 - box.y0 ? c.x : c.y;
+      };
+      std::nth_element(edges.begin() + first, edges.begin() + mid, edges.begin() + end,
+                       [&](const Edge& a, const Edge& b) { return center(a) < center(b); });
+      build(first, mid);
+      build(mid, end);
+    } else {
+      box.first = first;
+      box.end = end;
+    }
+    box.skip = int(boxes.size());
+    boxes[index] = box;
+  }
+
+  template <class Skip, class Visit>
+  void query(Skip skip, Visit visit) const {
+    for (int k = 0; k < int(boxes.size());) {
+      const auto& b = boxes[k++];
+      if (skip(b))
+        k = b.skip;
+      else
+        for (int i = b.first; i < b.end; ++i) visit(edges[i][0], edges[i][1]);
     }
   }
-  if (!inside) return {};
-  if (best > 1e-18) {
-    Point normal = delta * ((priorInside ? 1. : -1.) / std::sqrt(best));
-    double depth = normal.dot(prior + delta - p);
-    if (depth > 0) return normal * depth;
+
+  bool inside(Point p) const {
+    bool odd = false;
+    query([&](const Box& b) { return p.y < b.y0 || p.y >= b.y1 || p.x >= b.x1; },
+          [&](Point a, Point b) {
+            if ((a.y > p.y) != (b.y > p.y) && a.x + (b.x - a.x) * (p.y - a.y) / (b.y - a.y) > p.x) odd = !odd;
+          });
+    return odd;
   }
-  return (prior - p).norm2() > 1e-18 ? correction(p, stop, p) : Point{};
-}
+
+  Point nearest(Point p) const {
+    double best = 1e100;
+    Point delta;
+    query(
+        [&](const Box& b) {
+          Point q{std::clamp(p.x, b.x0, b.x1), std::clamp(p.y, b.y0, b.y1)};
+          return (q - p).norm2() >= best;
+        },
+        [&](Point a, Point b) {
+          Point v = b - a;
+          if (v.norm2() < 1e-18) return;
+          Point d = a + v * std::clamp((p - a).dot(v) / v.norm2(), 0., 1.) - p;
+          if (d.norm2() < best) {
+            best = d.norm2();
+            delta = d;
+          }
+        });
+    return delta;
+  }
+
+  Point correction(Point p, Point prior) const {
+    if (boxes.front().misses(p, prior)) return {};
+    // Removing the reactions for a trial solve can spring the rim clear
+    // through a stop. Sweep to the first entry, including a return into a
+    // bore. Sample just along the path to distinguish liftoff at zero gap.
+    Point path = p - prior;
+    Point start = prior + path * 1e-7;
+    if (inside(start)) {
+      Point d = nearest(start);
+      if (d.norm2() > 1e-24) {
+        Point n = d * (1 / std::sqrt(d.norm2()));
+        double depth = n.dot(start + d - p);
+        if (depth > 0 && (n.dot(path) <= 0 || inside(p))) return n * depth;
+      }
+      return inside(p) ? nearest(p) : Point{};
+    }
+    if (path.norm2() < 1e-18) return {};
+    double entry = 1;
+    Point normal;
+    auto cross = [](Point a, Point b) { return a.x * b.y - a.y * b.x; };
+    query([&](const Box& b) { return b.misses(start, p); },
+          [&](Point a, Point b) {
+            Point v = b - a;
+            double det = cross(path, v);
+            if (std::abs(det) < 1e-12) return;
+            double t = cross(a - prior, v) / det;
+            if (t <= 1e-7 || t >= entry) return;
+            double s = cross(a - prior, path) / det;
+            if (s >= 0 && s <= 1) {
+              entry = t;
+              normal = Point{-v.y, v.x} * (std::copysign(1., det) / std::sqrt(v.norm2()));
+            }
+          });
+    return normal * (normal.dot(path) * (entry - 1));
+  }
+};
 }  // namespace
 
 struct Plate::Impl {
@@ -193,6 +289,9 @@ Field Plate::solve(const std::vector<Grip>& grips, const std::vector<Stop>& stop
   }
   const int prescribed = int(constraints.size());
   VectorXd forces;
+  std::vector<Surface> surfaces;
+  for (const auto& stop : stops)
+    if (!stop.edges.empty()) surfaces.emplace_back(stop);
   bool settled = false;
   // Solve the small contact system C K^-1 C^T. Compression only: release an
   // active contact as soon as it would pull on the plate. No artificial latch.
@@ -231,20 +330,11 @@ Field Plate::solve(const std::vector<Grip>& grips, const std::vector<Stop>& stop
     double worst = std::max(0.002, section().pitch * 0.015);
     Constraint next{};
     next.node = -1;
-    for (const Stop& stop : stops) {
-      double x0 = 1e30, x1 = -1e30, y0 = 1e30, y1 = -1e30;
-      for (const auto& edge : stop.edges)
-        for (Point p : edge) {
-          x0 = std::min(x0, p.x);
-          x1 = std::max(x1, p.x);
-          y0 = std::min(y0, p.y);
-          y1 = std::max(y1, p.y);
-        }
+    for (const auto& stop : surfaces) {
       for (int i : m.rim) {
         Point p = points[i] + at(u, i);
-        if (p.x < x0 || p.x > x1 || p.y < y0 || p.y > y1) continue;
         Point prior = previous && i < int(previous->displacement.size()) ? points[i] + previous->displacement[i] : p;
-        Point d = correction(p, stop, prior);
+        Point d = stop.correction(p, prior);
         const double gap = std::sqrt(d.norm2());
         if (gap <= worst + stop.clearance) continue;
         Point normal = d * (1 / std::sqrt(d.norm2()));
