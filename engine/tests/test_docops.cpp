@@ -253,4 +253,11 @@ TEST_CASE("renaming a driver preserves IDs, labels and configuration intent") {
   h.redo();
   CHECK(h.doc()["parameters"]["width"]==40);
   CHECK_THROWS_AS(renameParameter(d,"","w","wall"),DocError);
+  d["design"]["parameters"]["reserved"]["show"]=false;
+  CHECK_THROWS_AS(renameParameter(d,"","w","reserved"),DocError);
+  d["features"].push_back({{"id","tube"},{"type","structural_member"},{"size","w / 4"}});
+  d["features"].push_back({{"id","holes"},{"type","hole"},{"size","w"}});
+  applyOps(d,renameParameter(d,"","w","width"));
+  CHECK(d["features"].back()["size"]=="w");
+  CHECK(d["features"][d["features"].size()-2]["size"]=="width / 4");
 }

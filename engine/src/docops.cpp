@@ -292,7 +292,7 @@ std::vector<json> renameParameter(const json& root, const std::string& part, con
     if (!part.empty() && (f.part.empty()?first:f.part)!=part) continue;
     for (auto it=f.data.begin();it!=f.data.end();++it) {
       json value=it.value();
-      rewrite(value,it.key());
+      rewrite(value,it.key()=="size" && f.type=="structural_member" ? "" : it.key());
       if (value!=it.value()) ops.push_back({{"op","set"},{"id",f.id},{"path",it.key()},{"value",value}});
     }
   }
@@ -308,6 +308,7 @@ std::vector<json> renameParameter(const json& root, const std::string& part, con
   const auto prefix=part.empty()?"":part+".";
   if (design.contains("parameters") && design["parameters"].contains(prefix+from)) {
     auto& meta=design["parameters"];
+    if (meta.contains(prefix+to)) throw DocError("Name already used in design settings");
     const auto old=meta[prefix+from];
     meta.erase(prefix+from);
     meta[prefix+to]=old;

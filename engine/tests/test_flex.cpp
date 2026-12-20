@@ -81,7 +81,7 @@ TEST_CASE("flex respects fixed hardware and local drivers, measuring actual hole
 }
 
 TEST_CASE("engineering examples retain feature identity and geometry through manual edits and file round trips") {
-  auto check=[](const std::string& model,const json& op) {
+  auto check=[](const std::string& model,const json& op,bool pitch=false) {
     CAPTURE(model); CAPTURE(op.dump());
     std::ifstream file(std::string(CADENGINE_EXAMPLES_DIR)+"/"+model+".cad.json");
     json original;
@@ -97,6 +97,14 @@ TEST_CASE("engineering examples retain feature identity and geometry through man
       for (auto& c : designChecks(kernel(),doc,result)) {
         CAPTURE(c.dump());
         CHECK(c.value("ok",false));
+      }
+      if (pitch) {
+        // Moving two equal holes preserves volume. Measure their final axes.
+        const auto checks=designChecks(kernel(),doc,result);
+        REQUIRE(checks.at(0).at("measure")=="pitch");
+        const double distance=checks.at(0).at("actual");
+        CHECK(distance==doctest::Approx(root.at("parameters").at("bolt_pitch").get<double>()));
+        return distance;
       }
       return kernel().volume(result.body);
     };
@@ -120,6 +128,7 @@ TEST_CASE("engineering examples retain feature identity and geometry through man
   };
   auto param=[](std::string n,double v){return json{{"op","param"},{"name",n},{"value",v}};};
   check("motor_mount",param("width",102));
+  check("motor_mount",param("bolt_pitch",50),true);
   check("motor_mount",param("edge_radius",3));
   check("bearing_housing",param("clearance",5));
   check("bearing_housing",param("count",6));

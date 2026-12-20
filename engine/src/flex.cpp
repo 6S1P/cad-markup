@@ -151,6 +151,7 @@ FlexReport flexTest(Kernel& kernel, const Document& doc, std::map<std::string, s
       const std::string part = f.part.empty() && !doc.parts.empty() ? doc.parts.front().id : f.part;
       counts.insert(doc.parameters.contains(n) ? n : part+"."+n);
     }
+  const auto patternCounts=counts;
   const bool automatic = ranges.empty();
   auto collect = [&](const json& params, int part) {
     for (auto it=params.begin(); it!=params.end(); ++it) {
@@ -162,7 +163,8 @@ FlexReport flexTest(Kernel& kernel, const Document& doc, std::map<std::string, s
       if (!automatic || info.value("fixed",false)) continue;
       const double v = it.value().get<double>();
       if (info.contains("range")) ranges[name] = {info["range"][0],info["range"][1]};
-      else if (counts.count(name)) ranges[name] = {std::max(2.,v-1),v+1};
+      else if (patternCounts.count(name)) ranges[name] = {std::max(2.,v-1),v+1};
+      else if (counts.count(name)) ranges[name] = {v-1,v+1};
       else if (v!=0) ranges[name] = {v-std::abs(v)*0.2,v+std::abs(v)*0.2};
     }
   };
