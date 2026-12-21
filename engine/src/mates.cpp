@@ -824,7 +824,7 @@ void Engine::applyMates(const Document& doc, RebuildResult& res, std::map<std::s
           result[movers[size_t(i)].id]->motion = "over-defined: its mates conflict";
         }
     }
-  } else if (n > 0) {
+  } else if (n > 0 && !framesOnly_) {
     // Limits never take a degree of freedom away (the part can still move off the stop).
     const Sparse J = jacobian(x, r, starts, true);
     const Eigen::MatrixXd normal(J.transpose() * J);
@@ -876,6 +876,7 @@ void Engine::applyMates(const Document& doc, RebuildResult& res, std::map<std::s
     for (int i : c) moves = moves || dot(ps[size_t(i)].w, ps[size_t(i)].w) > 0 || dot(ps[size_t(i)].t, ps[size_t(i)].t) > 0;
     if (!moves) continue;
     for (int i : c) {
+      if (framesOnly_) break;
       const Pose& q = ps[size_t(i)];
       const double a = std::sqrt(dot(q.w, q.w));
       if (pr.shape && a > 1e-15) pr.shape = kernel_.rotate(pr.shape, movers[size_t(i)].pivot, q.w, a * 180 / kPi);
@@ -885,7 +886,7 @@ void Engine::applyMates(const Document& doc, RebuildResult& res, std::map<std::s
     pr.frame.xdir = moveDir(pr.frame.xdir, c, ps);
     pr.frame.ydir = moveDir(pr.frame.ydir, c, ps);
     pr.frame.normal = moveDir(pr.frame.normal, c, ps);
-    if (pr.shape) {
+    if (pr.shape && !framesOnly_) {
       pr.bounds = kernel_.bounds(pr.shape);
       bodies[bodyOf[pr.id]] = pr.shape;
     }

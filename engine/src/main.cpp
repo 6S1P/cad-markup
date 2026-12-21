@@ -1,5 +1,6 @@
 // cadengine CLI: rebuild a .cad.json model, print a JSON report, optionally export.
 //   cadengine model.cad.json [--step out.step] [--stl out.stl] [--mesh out.json] [--step-cache dir]
+//     [--motion name=from:to[:steps]]  (with --mesh: part frames at each step, for playback)
 // Exit code: 0 = all features ok, 1 = some feature failed, 2 = the file could not be used.
 #include <chrono>
 #include <cmath>
@@ -14,13 +15,14 @@
 #include "kernel.h"
 #include "lint.h"
 #include "model.h"
+#include "poses.h"
 
 using namespace cad;
 
 namespace {
 
 int usage() {
-  std::cerr << "usage: cadengine model.cad.json [--step out.step] [--stl out.stl] [--mesh out.json] [--step-cache dir] [--flex] [--flex-range name=low:high]...\n";
+  std::cerr << "usage: cadengine model.cad.json [--step out.step] [--stl out.stl] [--mesh out.json] [--step-cache dir] [--flex] [--flex-range name=low:high]... [--motion name=from:to[:steps]]\n";
   return 2;
 }
 
@@ -43,7 +45,9 @@ std::string stem(const std::string& path) {
 
 // Mesh for viewers: per-face index ranges plus the feature that owns each face, so a
 // click on a triangle maps to a face and then to the feature to edit.
-json meshJson(const Mesh& m, const std::vector<std::string>& owner, const std::vector<FaceLookPtr>& looks) {
+// With parts: each part's face range and datum, so a viewer can move parts on their own.
+json meshJson(const Mesh& m, const std::vector<std::string>& owner, const std::vector<FaceLookPtr>& looks,
+              const std::vector<PartResult>& partResults) {
   json j;
   j["positions"] = m.positions;
   j["normals"] = m.normals;
@@ -57,6 +61,12 @@ json meshJson(const Mesh& m, const std::vector<std::string>& owner, const std::v
     faces.push_back(face);
   }
   j["faces"] = faces;
+  if (!partResults.empty()) {
+    json parts = json::array();
+    for (const PartResult& p : partResults)
+      parts.push_back({{"id", p.id}, {"name", p.name}, {"face_start", p.faceStart}, {"face_count", p.faceCount}, {"frame", frameJson(p.frame)}});
+    j["parts"] = parts;
+  }
   return j;
 }
 
@@ -65,6 +75,7 @@ json meshJson(const Mesh& m, const std::vector<std::string>& owner, const std::v
 int main(int argc, char** argv) {
   std::string input, stepOut, stlOut, meshOut, stepCache, threadsArg;
   bool flex = false;
+  std::string motionArg;
   std::map<std::string, std::pair<double, double>> flexRanges;
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
@@ -89,6 +100,7 @@ int main(int argc, char** argv) {
       }
       flex = true;
     }
+    else if (a == "--motion") { if (!value(motionArg)) return usage(); }
     else if (a == "--step-cache") { if (!value(stepCache)) return usage(); }
     else if (a == "--threads") { if (!value(threadsArg)) return usage(); }
     else if (a == "-h" || a == "--help") { usage(); return 0; }
@@ -182,7 +194,31 @@ int main(int argc, char** argv) {
       if (!meshOut.empty()) {
         std::ofstream out(meshOut, std::ios::binary);
         if (!out) throw KernelError("cannot write " + meshOut);
-        out << meshJson(kernel->mesh(res.body, 0.05), res.faceOwner, res.faceLook).dump();
+        json mesh = meshJson(kernel->mesh(res.body, 0.05), res.faceOwner, res.faceLook, res.parts);
+        if (!motionArg.empty()) {
+          // name=from:to[:steps]
+          const size_t eq = motionArg.find('=');
+          if (eq == std::string::npos) throw ParseError("--motion wants name=from:to[:steps]");
+          std::vector<double> nums;
+          std::string rest = motionArg.substr(eq + 1);
+          for (size_t start = 0; start <= rest.size();) {
+            size_t c = rest.find(':', start);
+            if (c == std::string::npos) c = rest.size();
+            try {
+              nums.push_back(std::stod(rest.substr(start, c - start)));
+            } catch (const std::exception&) {
+              throw ParseError("--motion wants name=from:to[:steps]");
+            }
+            start = c + 1;
+          }
+          if (nums.size() < 2 || nums.size() > 3) throw ParseError("--motion wants name=from:to[:steps]");
+          const PoseSweep sweep = sweepPoses(engine, doc, motionArg.substr(0, eq), nums[0], nums[1], nums.size() == 3 ? int(nums[2]) : 12);
+          mesh["motion"] = posesJson(sweep);
+          json okList = json::array();
+          for (const PoseSample& s : sweep.samples) okList.push_back(s.ok);
+          outputs["motion"] = {{"parameter", sweep.parameter}, {"ok", okList}};
+        }
+        out << mesh.dump();
         outputs["mesh"] = meshOut;
       }
     }
