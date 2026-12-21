@@ -8,11 +8,14 @@
 
 #include "mainwindow.h"
 #include "updater.h"
+#include "viewer.h"
 
 // cadmarkup [file] [--shot out.png] [--demo] [--edit id | --edit-sketch id [--edit-pick n]] [--dark | --light]
 //   file        a .cad.json part, or a STEP / STL model to import
 //   --shot      save a screenshot of the window to out.png once it has loaded, then quit
 //   --demo      draw a few marks first (pin, stroke, arrow, measure), as a user would
+//   --flexible  start a live plate study with the named assembly part ID
+//   --view      initial standard view, e.g. back
 //   --edit      open feature id's 3D Edit Feature panel before the screenshot
 //   --edit-sketch open sketch id's 2D editor before the screenshot
 //   --edit-pick toggle zero-based edge n in that feature's pre-feature body
@@ -30,11 +33,13 @@ int main(int argc, char** argv) {
   }
 
   QStringList args = QApplication::arguments().mid(1);
-  QString shot, file, edit, editSketch;
+  QString shot, file, edit, editSketch, flexible, view;
   int editPick = -1;
   bool demo = false;
   for (int i = 0; i < args.size(); ++i) {
     if (args[i] == "--shot" && i + 1 < args.size()) shot = args[++i];
+    else if (args[i] == "--flexible" && i + 1 < args.size()) flexible = args[++i];
+    else if (args[i] == "--view" && i + 1 < args.size()) view = args[++i];
     else if (args[i] == "--edit" && i + 1 < args.size()) edit = args[++i];
     else if (args[i] == "--edit-sketch" && i + 1 < args.size()) editSketch = args[++i];
     else if (args[i] == "--edit-pick" && i + 1 < args.size()) editPick = args[++i].toInt();
@@ -45,7 +50,8 @@ int main(int argc, char** argv) {
   }
 
   MainWindow w;
-  w.resize(1500, 920);
+  if (!shot.isEmpty()) w.resize(1500, 920);  // screenshots: always the same size
+  else w.fitToScreen();
   if (!shot.isEmpty()) w.setAttribute(Qt::WA_ShowWithoutActivating);  // a screenshot run does not take the focus
   // A screenshot run (the tests) is invisible and lets clicks through, so it never covers the
   // user's work; the pictures are rendered from the window, not read off the screen.
@@ -60,7 +66,14 @@ int main(int argc, char** argv) {
   }
 #endif
   // A file passed on the command line (double-click / "Open with") wins over recovery.
-  if (!file.isEmpty()) QTimer::singleShot(0, &w, [&w, file]() { w.openFile(file); });
+  if (!file.isEmpty()) QTimer::singleShot(0, &w, [&w, file, flexible, view]() {
+    if (!w.openFile(file) || (flexible.isEmpty() && view.isEmpty())) return;
+    w.model()->built().then(&w, [&w, flexible, view, version = w.model()->version()](BuildPtr build) {
+      if (!build || build->version != version || w.model()->version() != version) return;
+      if (!view.isEmpty()) w.viewer()->setView(view);
+      if (!flexible.isEmpty()) w.partAction(flexible, "flexible");
+    });
+  });
   else if (shot.isEmpty()) QTimer::singleShot(0, &w, &MainWindow::checkRecovery);
   if (!edit.isEmpty()) QTimer::singleShot(0, &w, [&w, edit, editPick]() {
     w.openEditFeature(edit, editPick);

@@ -39,6 +39,9 @@ add_library(cadengine STATIC
   src/features.cpp
   src/engine.cpp
   src/mates.cpp
+  src/platefea.cpp
+  src/plateassembly.cpp
+  src/platesection.cpp
   src/docops.cpp
   src/lint.cpp
   src/flex.cpp
@@ -61,6 +64,7 @@ if(CADENGINE_TESTS)
   enable_testing()
   add_executable(cadengine_tests tests/test_main.cpp tests/test_model.cpp tests/test_engine.cpp tests/test_docops.cpp tests/test_patterns.cpp tests/test_parts.cpp tests/test_relations.cpp tests/test_analysis.cpp tests/test_lint.cpp tests/test_flex.cpp tests/test_poses.cpp tests/test_checks.cpp tests/test_speed.cpp)
   target_link_libraries(cadengine_tests PRIVATE cadengine doctest::doctest)
+  target_sources(cadengine_tests PRIVATE tests/test_platefea.cpp)
   target_compile_options(cadengine_tests PRIVATE ${CADENGINE_WARNINGS})
   target_compile_definitions(cadengine_tests PRIVATE
     CADENGINE_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples"

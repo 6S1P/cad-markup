@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include <QElapsedTimer>
 #include <QFileSystemWatcher>
 #include <QSet>
@@ -16,6 +18,8 @@
 #include "markup.h"
 
 class Viewer;
+class Dimensions;
+struct ModelDimension;
 class CommandBar;
 class SketchEditor;
 class FeatureTree;
@@ -39,6 +43,7 @@ class Updater;
 class MainWindow : public QMainWindow {
   Q_OBJECT
 public:
+  void fitToScreen();  // the saved size if it fits this screen, else most of the screen
   MainWindow();
   bool openFile(const QString& path);
   bool saveTo(const QString& path);
@@ -68,6 +73,10 @@ public:
   // What the user has selected, as text for the AI ("face 4 (plane +z) of Base plate").
   QString selectionContext() const;
   cad::json selectionJson() const;
+  // The sub-assembly / part opened in the tree (breadcrumb text, "" = none) and the parts in it.
+  QString treeScopePath() const { return crumbNames_.join(" › "); }
+  QStringList treeScopeParts() const;
+  QStringList designDrivers() const;
   // "feature #3 "Upright wall" [wall]" or "mesh "bracket.stl" [mesh1]".
   QString ownerLabel(const QString& id) const;
   // Marks the features one AI turn changed (badges + a short color flash).
@@ -144,6 +153,12 @@ private:
   bool isolated_ = false;
   void resetModelState();  // before another model loads: nothing of the last one carries over
   class QLineEdit* treeFilter_ = nullptr;
+  // Tree breadcrumb: the scope entered in the tree, and the assemblies an "Open part" came from.
+  class QLabel* treeCrumbs_ = nullptr;
+  QStringList crumbNames_, crumbKeys_;
+  QStringList backStack_;  // files to go back to (the last is the assembly this part was opened from)
+  void updateCrumbs();
+  void openPartFrom(const QString& path);
   int lastPack_ = 0;
   cad::json lastDrawing_;  // tests: the exported drawing's scale and line counts
   int contextBarShown_ = 0;
@@ -249,6 +264,11 @@ private:
   bool drawing3d_ = false;  // Instant3D: the extrude whose end face is selected (its arrow drags its depth)
   QSet<QString> fadedForContext_;
   void setEditDepth(double depth);
+  void setEditRadiusForTest(double value);
+  void showDimensions(const QString& id);
+  void modifyField(const QString& id, const QString& path, const QPoint& anchor);
+  void modify(ModelDimension d, QPoint anchor);
+  Dimensions* dimensions_ = nullptr;
   void closeEditForExternal(const QString& reason);
   void refreshEditSelection(BuildPtr build);
   void toggleEditPick(int index);
@@ -354,4 +374,37 @@ private:
   cad::json editPerfReport_;
   bool demoOpsDone_ = false;  // CAD_MARKUP_DEMO_OPS applied
   cad::json editTestReport_;
+  bool hasSavedGeometry_ = false;
+  // Dragging a part with the mouse (shown, not saved).
+  void partDragged(const QString& part, const P3& grab, const P3& rayPoint, const P3& rayDir, bool finished);
+  void runPartDrag();
+  struct PhysicsSession;
+  std::shared_ptr<PhysicsSession> physics_;
+  void partMaterial(const QString& part);
+  void beginPhysics(const QString& part);
+  void endPhysics();
+  bool dragPlate(const QString& id, const P3& grab, const P3& point, const P3& dir, bool finished);
+  void advancePhysics(const std::map<std::string, cad::Frame>& frames);
+  void showDragFrames(const std::map<std::string, cad::Frame>& frames, bool remember);
+  void solvePhysicsStep();
+  void animatePhysics();
+  void paintPhysics();
+  bool physicsMoving() const;
+  void displayPhysics(bool immediate = true);
+  void setPhysicsDrag(cad::DragRequest& request) const;
+  void physicsDemo(const QString& command);
+  cad::json physicsState() const;
+  std::shared_ptr<cad::Document> dragDoc_;
+  quint64 dragDocVersion_ = ~0ull;
+  bool dragBusy_ = false, dragActive_ = false;
+  gp_Pnt dragGrab0_;      // the point grabbed, where the part was when the drag began
+  cad::Frame dragPress_;  // and that part's datum then
+  std::optional<cad::DragRequest> dragPending_;
+  QHash<QString, cad::Frame> dragFrames_;  // where a drag left each part it moved
+  QString dragNote_;
+  std::vector<double> dragStepMs_;  // scripted drag timings for --shot
+  void highlightParts(const QStringList& parts);  // with everything in them
+  void insertComponent(const QString& path = {});  // Assembly > Insert Component
+  void showIsolation(const QStringList& parts);  // the tree and its Exit isolation button
+  QPushButton* exitIsolate_ = nullptr;
 };

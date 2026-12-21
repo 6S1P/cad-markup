@@ -1,6 +1,8 @@
 #include "docops.h"
 
 #include <set>
+#include "expr.h"
+#include <regex>
 
 namespace cad {
 namespace {
@@ -211,9 +213,9 @@ void applyOne(json& root, const json& op, json& inverse, std::string& line, std:
   } else if (kind == "meta") {
     // Document-level settings the rebuild ignores: material, appearance (colors), configurations,
     // display states, tree folders.
-    static const std::set<std::string> keys = {"material", "appearance", "configurations", "configuration", "display_states", "folders"};
+    static const std::set<std::string> keys = {"material", "appearance", "configurations", "configuration", "display_states", "folders", "design"};
     const std::string key = op.value("key", "");
-    if (!keys.count(key)) throw DocError("meta: \"key\" must be one of material, appearance, configurations, configuration, display_states, folders");
+    if (!keys.count(key)) throw DocError("meta: \"key\" must be one of material, appearance, configurations, configuration, display_states, folders, design");
     json old = root.contains(key) ? root[key] : json();
     json value = op.contains("value") ? op["value"] : json();
     if (value.is_null()) root.erase(key);
@@ -226,6 +228,99 @@ void applyOne(json& root, const json& op, json& inverse, std::string& line, std:
 }
 
 }  // namespace
+
+std::vector<json> renameParameter(const json& root, const std::string& part, const std::string& from, const std::string& to) {
+  static const std::regex identifier("[a-zA-Z_][a-zA-Z_0-9]*");
+  if (!std::regex_match(to,identifier) || !std::regex_match(from,identifier) || to=="pi")
+    throw DocError("Choose a parameter identifier using letters, digits and underscores");
+  if (from==to) return {};
+  const auto doc=parseDocument(root.dump());
+  auto shared=root.value("parameters",json::object());
+  auto parts=root.value("parts",json::array());
+  const auto first=parts.empty() ? "" : parts[0].value("id","");
+  if (shared.contains(to)) throw DocError("Parameter name already in use");
+  const std::regex token("\\b"+from+"\\b");
+  // Names are tokens only inside expressions. Never rewrite feature IDs,
+  // hardware descriptions, geometry selectors' owner IDs or source paths.
+  static const std::set<std::string> literal={"id","name","type","op","kind","file","source","source_part","source_rollback","part",
+    "sketch","sketches","path","features","feature","meets","folder","component","entity","free","size","material",
+    "direction","direction2","axis","plane","vertex","guide","point","parallel","normal","in","instance_of","measure","end","method","about","align","rev","rev_key"};
+  std::function<void(json&,std::string)> rewrite=[&](json& v,std::string key) {
+    if (v.is_object()) {
+      for (auto it=v.begin();it!=v.end();++it) rewrite(it.value(),it.key());
+    } else if (v.is_array()) {
+      if (key!="free" && key!="features" && key!="sketches" && key!="meets")
+        for (auto& element : v) rewrite(element,"");
+    } else if (v.is_string() && !literal.count(key)) {
+      const auto text=v.get<std::string>();
+      auto names=exprNames(text);
+      if (std::find(names.begin(),names.end(),from)!=names.end()) v=std::regex_replace(text,token,to);
+    }
+  };
+  auto update=[&](json& ps,bool rename) {
+    json next=json::object();
+    for (auto it=ps.begin();it!=ps.end();++it) {
+      auto v=it.value();
+      rewrite(v,"");
+      next[rename && it.key()==from?to:it.key()]=v;
+    }
+    ps=next;
+  };
+  std::vector<json> ops;
+  bool found=false;
+  if (part.empty() && shared.contains(from)) {
+    found=true;
+    auto ps=shared;
+    update(ps,true);
+    for (auto it=ps.begin();it!=ps.end();++it) if (!shared.contains(it.key()) || shared[it.key()]!=it.value())
+      ops.push_back({{"op","param"},{"name",it.key()},{"value",it.value()}});
+    ops.push_back({{"op","param"},{"name",from},{"value",nullptr}});
+  }
+  for (auto& p : parts) {
+    if (!part.empty() && p.value("id","")!=part) continue;
+    if (p.contains("parameters")) {
+      auto& ps=p["parameters"];
+      if (ps.contains(to)) throw DocError("Parameter name already in use in a part");
+      if (!part.empty()) found=ps.contains(from);
+      update(ps,!part.empty());
+    }
+    for (const auto* k : {"at","rotate","mates"}) if (p.contains(k)) rewrite(p[k],k);
+  }
+  if (!found) throw DocError("Unknown parameter");
+  if (parts!=root.value("parts",json::array())) ops.push_back({{"op","parts"},{"value",parts}});
+  for (const auto& f : doc.features) {
+    if (!part.empty() && (f.part.empty()?first:f.part)!=part) continue;
+    for (auto it=f.data.begin();it!=f.data.end();++it) {
+      json value=it.value();
+      rewrite(value,it.key()=="size" && f.type=="structural_member" ? "" : it.key());
+      if (value!=it.value()) ops.push_back({{"op","set"},{"id",f.id},{"path",it.key()},{"value",value}});
+    }
+  }
+  if (root.contains("configurations")) {
+    auto configs=root["configurations"];
+    for (auto& c : configs) if (c.contains("parameters")) {
+      if (c["parameters"].contains(to)) throw DocError("Name used by a configuration");
+      if (part.empty()) update(c["parameters"],true);
+    }
+    if (configs!=root["configurations"]) ops.push_back({{"op","meta"},{"key","configurations"},{"value",configs}});
+  }
+  auto design=doc.design;
+  const auto prefix=part.empty()?"":part+".";
+  if (design.contains("parameters") && design["parameters"].contains(prefix+from)) {
+    auto& meta=design["parameters"];
+    if (meta.contains(prefix+to)) throw DocError("Name already used in design settings");
+    const auto old=meta[prefix+from];
+    meta.erase(prefix+from);
+    meta[prefix+to]=old;
+  }
+  if (design.contains("checks")) for (auto& check : design["checks"]) {
+    if (!check.is_object()) continue;
+    for (const auto& f : doc.features) if (check.value("feature","")==f.id &&
+        (part.empty() || (f.part.empty()?first:f.part)==part)) rewrite(check,"");
+  }
+  if (design!=doc.design) ops.push_back({{"op","meta"},{"key","design"},{"value",design}});
+  return ops;
+}
 
 json newDocument() {
   return json{{"version", 1}, {"units", "mm"}, {"parameters", json::object()}, {"features", json::array()}};

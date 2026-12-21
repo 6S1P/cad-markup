@@ -53,39 +53,49 @@ right-click → *Move or turn…*.
 ## The AI: the app is a relay (no API key)
 The app doesn't call a model API. It serves its engine as MCP tools on
 `http://127.0.0.1:4330/mcp` (token required; details in `~/.cad-markup/desktop.json`).
-Choose **GPT** or a Claude model in the sidebar. Switch after a reply to continue
-in the same chat and part. One app chat can send at a time. The next provider
-receives recent conversation text (up to 48,000 characters from this app run),
-the current model summary and any attached markup and screenshots. Earlier
-images aren't replayed. Use **+** for a separate conversation.
+Choose **Provider**, **Model** and **Effort** above the conversation. For example,
+pick **Codex → GPT-6.3-Astra → High** if your installation offers it. Settings
+apply to the next turn. You can change them when the chat is idle.
 
-For **GPT**, put Codex CLI on PATH and run `codex login` with ChatGPT.
-The app runs an ephemeral Codex turn with read-only shell access. The CAD
-tools can still edit the open model. The chat uses the CLI's default GPT.
+- **Start** with **+** or type in an empty sidebar. Send the first message to
+  start a saved provider chat. **+ → New chat in a folder…** sets its working
+  directory. Markup remembers session IDs, folders, names and settings.
+- **Resume** with the folder button next to the chat title. Choose Codex or
+  Claude Code and filter by title, folder or model. The picker shows each
+  chat's last reported model and effort. A dash means the provider omitted
+  the effort. The sidebar shows up to 40 recent text messages. The provider
+  resumes the original thread with its own history. Opening a chat leaves
+  the current CAD part in place. Reopen it to pick up replies from elsewhere.
+- **Continue outside Markup** in the same local profile. The **⋯** menu
+  provides a PowerShell resume command. Finish a turn before switching apps.
+  Older temporary GPT turns have no saved thread to recover. The Claude
+  picker reads local Claude Code sessions only. Web-only chats won't appear.
+- **Switch providers** after a reply to use a different assistant on this part.
+  Each provider saves a separate thread. During this app run, the next provider
+  receives recent text exchanged in Markup with the other provider (up to
+  48,000 characters). Earlier images aren't replayed. Use **+** to start fresh.
 
-- **Claude** starts a Claude Code session for you (`claude -p`, your own Claude login), with
-  the model you pick: **Auto** (plans a new part on your default model with high effort, and
-  does edits on Sonnet with low effort, switching per message), Opus (best, slower), Sonnet
-  (balanced), Haiku (fastest) or your Claude Code default; the last pick is the default for
-  new chats. Each message carries the model's summary (the edited part's full features, the
-  last edit's result and model lint), so Claude can start editing without reading first. It is a full Claude Code session:
-  shell, files, git, web, your own MCP servers (Fusion, KiCad…) and your CLAUDE.md and memory,
-  plus the CAD tools. Anything that needs permission (and isn't already allowed in your Claude
-  Code settings) shows an **Allow / Always allow / Deny** card in the chat; **⋯ → Auto-approve
-  everything** turns the cards off. **+ → New chat in a folder…** starts it in a folder you
-  pick (e.g. a repo), so git and relative paths just work.
-  Claude Code starts as soon as a chat is opened (or you start typing into an empty one), so
-  the first message doesn't wait for it. **⋯** changes the chat's model (it resumes the same
-  conversation) and shows the `claude --resume <id>` command to continue it in a terminal.
-  While Claude works, a bar slides along under the header, and the line under it says what it is doing and to which feature
-  ("Editing #4 "Upright wall"… 6 s · Sonnet"), and each tool call leaves a step in the chat.
-  It follows Claude's thinking ("Thinking: …I will sketch the base plate first.") and says
-  "Preparing an edit…" as soon as Claude starts writing one. After the turn it shows how long it
-  took ("Ready · last turn 42 s, first edit 12 s, 7 tools"); every turn is also logged to
-  `turns.log` next to `updates.log` (model, total, first text / tool / edit in ms, tool count).
-- **A session you already have:** if it has the CAD Markup MCP server (`server.mjs`), it
-  already has the `cad_*` tools while the app is open. Say *"listen to the CAD app"* in it,
-  and it shows up in the sidebar.
+**Codex** uses the Windows desktop app's bundled CLI or a CLI on PATH.
+Sign in with ChatGPT. Markup reads the local Codex model catalog and its
+supported effort levels. The Codex shell runs read-only and the CAD tools
+can edit the open part.
+
+**Claude Code** uses your local login. Choose Opus, Sonnet, Haiku, Default
+or Auto. Auto plans new parts on the default model at high effort and edits
+on Sonnet at low effort. The CLI loads the CAD tools alongside its built-in
+tools. Actions that need permission show an **Allow / Always allow / Deny**
+card. **⋯ → Auto-approve everything** turns off those cards.
+
+While Claude works, the status line shows the current feature and elapsed
+time. After the turn it shows timing and tool counts. Markup also records
+model and timing metrics in `turns.log` next to `updates.log`.
+
+**Connected sessions** can join through the CAD Markup MCP server
+(`server.mjs`). Say *"listen to the CAD app"* in that session to bring it
+into the sidebar. Connected sessions manage their own settings.
+The bridge displays reported values, or **External** for unknown ones. You
+can supply labels with `CAD_MARKUP_PROVIDER`, `CAD_MARKUP_MODEL` and
+`CAD_MARKUP_EFFORT` in the bridge environment.
 
 Tools: `cad_listen`, `cad_reply` (chat), `cad_read` (summary / document / feature /
 playbook), `cad_edit` (document operations; rebuilds and returns errors), `cad_select`
@@ -133,6 +143,23 @@ as a skill and in the MCP server later).
   view lights up its row; right-click a part (in the view or the tree) to *Hide* it, *Make
   transparent* or *Show all parts* (view only, not saved in the file). Claude can build and place
   parts too (see engine/README.md, "Assemblies").
+- **Big assemblies:** the tree follows the assembly structure. Sub-assemblies (`in`) nest, copies
+  of a part fold under one row ("Bushing Hinge ×16", click it to select them all), and each
+  level has a *Mates* folder. An imported part (another .cad.json) opens to show its own
+  feature tree; double-click a row of it or right-click → *Open part* to edit it, and the
+  breadcrumb's *‹ Back to …* returns to the assembly. Double-click a part, sub-assembly or
+  copies row (or right-click → *Open in tree*) to show only what is in it, under a breadcrumb;
+  the 3D view does not change (use *Isolate* for that, which also works on a sub-assembly or a
+  copies group). Right-click parts → *New sub-assembly from these parts…* groups them in place.
+  Selecting a part in the view opens its row. Claude is told what is open in the tree.
+  Clicking a sub-assembly, copies group or folder lights up everything in it on the model.
+  *Isolate* also trims the tree to the isolated parts, with *Exit isolation* on top.
+- **Assembly tab:** *Insert Component* (a .cad.json or STEP file as a new part), *New
+  Sub-assembly*, *Mate*, *Move with Triad*, *Motion Study*, *Display States*, *Exploded View*,
+  *Isolate* and *Interference Detection*. **Drag a part** with the left button to move it as
+  its mates allow (a part on a hinge swivels about it; a part without mates that nothing is
+  mated to moves freely; a fixed or fully defined part stays). Parts mated to it follow. A drag
+  is shown only, not saved: the next rebuild puts everything back where the file says.
 - **Feature links:** "#3" or "feature #3" in Claude's replies is a link: click it to select
   that feature in the tree and on the model ("pin #1", "mark #2" stay plain: those are marks).
 - **Signing in:** if Claude Code isn't signed in (or the sign-in expired), the chat shows a
@@ -141,7 +168,7 @@ as a skill and in the MCP server later).
 - Mouse (like SolidWorks): the left button only selects, it never turns the view. Click
   picks an edge when close to one, else the face (its feature is selected and revealed in the tree,
   expanding collapsed parts/folders as needed);
-  Ctrl/Shift+click adds or removes; double-click a face to edit the feature that owns it;
+  Ctrl/Shift+click adds or removes; double-click a face for its owner's dimensions;
   Alt+double-click selects the whole part/body for moving, hiding or transparency.
   Middle-drag rotates about the point under the cursor, Ctrl+middle or right-drag pans,
   wheel zooms at the cursor. Choose Iso, Front, Top or Right beside the lower-left XYZ
@@ -152,10 +179,9 @@ as a skill and in the MCP server later).
   features → *Move to folder…* ("Bezel/Boss ears" nests); right-click a folder to rename, remove,
   suppress or unsuppress everything in it and its nested folders (one undo step). A folder is a
   feature's `"folder"` field: it never changes the build order. Claude uses folders too.
-- Tree: double-click to edit a feature, F2 to rename, drag to reorder (the engine refuses
-  impossible orders), right-click for edit / rename / suppress / roll back / delete. Numeric properties
-  show their evaluated number and edit the feature's local value. Turn on **Expressions** to see or edit
-  the underlying parameter formula. Errors show the engine's suggestion with an *Apply* button;
+- In the tree, F2 renames a feature and dragging reorders it when dependencies allow.
+  Right-click for editing, dependencies, suppression, rollback and deletion.
+  Errors show the engine's suggestion with an *Apply* button;
   **Ask AI to fix** requests a repair that preserves the values you entered.
 - File: New / Open / Save / Save As / recent files, Export STEP. Autosave every 30 s;
   after a crash the app offers to recover.
@@ -228,20 +254,149 @@ any other edit. The plan and the full item list are in `docs/MANUAL_MODELING_PLA
 - **Configurations:** named sets of parameter values and suppressed features, edited as a
   design table; Equations shows every parameter, its expression, value and where it is used.
 
+## Live plate FEA
+
+Use this preview to study the in-plane motion of one flat assembly part. The other
+parts keep their ordinary assembly mates. To try the controls on a small model,
+open [the test cantilever](tests/plate.cad.json) and use the strip.
+For a snap demonstration, open [the ramp latch](../engine/examples/ramp_latch.cad.json).
+Make the leaf flexible, use Top view and Spring drag, and drag the slider right.
+The ramp should deflect under the rounded post and return past the shoulder.
+On return, hold the beam tip down to clear the flat side of the post.
+
+1. Right-click the part in the tree and choose **Material…**. Set Young’s modulus
+   in MPa and Poisson’s ratio. The carbon preset supplies illustrative values.
+   Material is a document edit and is also used for mass. A part with an explicit
+   appearance keeps its color.
+2. Right-click **Make Flexible**, or select the part and use **Assembly → Live FEA**.
+   **Face on** brings the plate into view. The colored shape is drawn through
+   occluding parts. Orange contours show rigid stops. **Stops** lets you change
+   the set of active midplane sections. Fixed parts and parts locked directly to a
+   fixed base start enabled. Check this list for interference or missing stops.
+   To start directly in a study, use a part ID from the assembly, for example
+   `cadmarkup ramp_latch.cad.json --view top --flexible leaf`. This uses the
+   part's saved material. The view and study do not modify the file.
+3. Drag the plate to deflect it, or drag a rigid arm to move the assembly.
+   **Position** prescribes the grabbed node’s in-plane displacement. **Spring drag**
+   connects the point to the cursor with a 20 N/mm spring. It also rejects an
+   assembly step if stored energy rises above the previous step while total
+   contact force exceeds the displayed limit. This adjustable preview limit
+   starts at 100 N. It is independent of the part's strength.
+   **Friction μ** sets the plate-to-stop coefficient for subsequent motion.
+   It starts at zero. Use a measured value where available and repeat from
+   Reset when comparing coefficients. Hover over the force summary to see
+   each stop's total normal force.
+4. Use **Hold on release** to keep one point displaced while grabbing a second.
+   White crosses show the grips. **Release all** removes grips. **Reset** restores
+   the original assembly pose, clears the grips and stress history, and solves
+   for preload again with the selected stops. With repeated
+   two-pin links, **Match hinge turns** favors a common incremental turn during
+   dragging. The final projection still uses the document's mates.
+5. Select stress, absolute maximum principal strain, or displacement. The stress
+   scale retains the highest nodal value reached in this preview, with a 10 MPa
+   minimum range. Stress colors follow a square-root scale to reveal low stresses.
+   Green marks 25% of the range. The labels and readings remain in MPa.
+   Strain and displacement use linear scales that follow the current maximum. Red is the top of
+   the scale, never a pass/fail indicator. The forces shown are sums of magnitudes.
+6. **Assume latched** is an optional ideal catch. While contact exists, it holds
+   the current assembly pose until you deflect the plate clear of every active
+   stop or turn the catch off. Leave it off to investigate contact and unloading.
+   A held pose with this control on provides no evidence of physical retention.
+7. **Exit** or a rebuild closes the study. Grips and fields are temporary.
+   Ordinary dragged poses last until reset or rebuild.
+
+The worker solves one load increment at a time. The viewport interpolates
+between solved samples while waiting for the next result. Only the solver
+updates contact, peak stress and the accepted assembly pose. The cursor can
+move ahead of the solution at a difficult contact. A failed increment retries
+at smaller steps before the preview returns to the last valid assembly pose.
+
+For a repeatable viewport timing run, use the screenshot commands
+`fea=turn:part_id,pivot_id,degrees,steps;checkpoint=sweep` after starting
+the study. This turns the drag target around the pivot origin in the plate
+plane. In the checkpoint, `fea.timing.paintMs` records paint events with
+new samples. Run with a visible viewport. These timings include interpolated
+frames and do not measure display scanout or solver iterations.
+
+### Scope and limits
+
+The study projects a part aligned to its local XY, YZ or XZ plane into a
+constant-thickness mesh and uses corotational plane-stress triangles. Local patches
+at picked mate mounts are fixed in the moving part frame. Without those picks
+the minimum end of the longer axis is clamped. Check the reported mount count.
+Hover over the material to see mesh pitch, contact allowance and elastic values.
+
+Each step updates element rotations and stiffness while retaining a small-strain,
+isotropic material law. The quasi-static solver follows changes in equilibrium
+through large bends. A drop in elastic energy as the contact crosses a nose
+indicates springback. Test reverse motion with **Assume latched** off.
+This calculation cannot predict snap speed, sound or impact.
+
+Rigid midplane sections act on the plate rim with a numerical allowance of
+0.3 mesh pitches plus a compliant contact penalty weighted by boundary length.
+The solver sweeps trial displacements for crossings. It limits the tangential
+force to μ times the compressive normal force, using the relative movement of
+each node and stop in the current increment. Small slip can accumulate across
+increments. Contact forces and stress peaks depend on mesh and step size.
+A fresh study and Reset infer
+preload from the starting geometry. If initial contact fails to converge,
+the preview tries a finer mesh once before asking you to choose stops.
+If a hook already overlaps a stop, the
+side of contact can be ambiguous. Start from a known pose and drag through
+the engagement to preserve the approach direction. Narrow
+features, close fits, concentrated point loads and support stresses are
+mesh-sensitive. A projected stepped plate can overestimate local thickness.
+There is no self-contact, inertia, hinge friction, out-of-plane bending or
+ply failure model. The preview warns at
+1% nodal strain and rejects a step above 5% or on failed convergence.
+These are numerical guardrails. Validate critical results independently.
+
 ## Editing features
 
-Double-click a feature in the tree, double-click one of its faces, or right-click it → **Edit
-feature**. The Properties area becomes a typed editor for the sketch, extrude, revolve, fillet,
-chamfer, shell, hole, pattern or mirror; unknown fields remain editable as generic rows. Numeric fields
-show evaluated values by default. Editing one writes a local number without guessing which parameter
-to change; enable **Expressions** to work with the raw parameter or formula instead. For a sketch,
-**Edit feature** opens its dependent extrude/revolve and shows that rolled-back 3D result (or the sketch
-itself if no feature uses it).
+| Action | What happens |
+| --- | --- |
+| Click a feature | Highlight the faces it still owns on the completed model. |
+| Double-click a feature or face | Keep the current build and display dimensions. Drag labels to move them. Double-click a value to modify it. Esc hides them. |
+| Right-click → **Edit Feature** | Roll back to the operation, display dimensions and open the PropertyManager. OK accepts the group. Cancel restores the previous state. |
+| Right-click → **Edit Sketch** | Roll back to the profile in its normal, orthographic editing view. Exiting restores the 3D camera. |
 
-**Edit sketch** is a separate 2D mode: the view is orthographic and normal to the sketch, with its origin
-and X/Y axes drawn. Rotation is locked; middle/right-drag pans and the wheel zooms. Leaving sketch mode
-restores the previous 3D camera. Click a displayed width, height, diameter or line length to edit its
-number; **Use expression** in that dialog exposes the raw formula only when wanted. The toolbar draws
+The tree nests a profile used by one feature underneath its owner. Shared sketches stay
+in their own row. The numbers still show rebuild order. Expanding a folder or renaming a
+feature leaves IDs and dependencies intact. Look for free sketch geometry, external
+references and suppressed features. Inspect parents and children in the context menu.
+
+### Changing a dimension
+
+Try [the bracket](../engine/examples/bracket.cad.json). Double-click **Base plate**, then
+its 5 mm depth. The blue Σ label means the number comes from a formula. **Modify** shows
+the current value, unit and equation. Changing driver **t** updates the base and upright.
+For a compound expression the default is **Edit equation**. Choose a specific numeric
+driver to change it, or select **Make independent** and confirm **Unlink** for a local
+number. A plain number can be edited directly or replaced with an equation such as
+`=t+1`. Enter lengths in mm, cm or inches (in) and angles in degrees (deg).
+The 3D preview uses a copy. Dismissing the box discards it. If regeneration fails after
+accepting an edit, inspect **What's Wrong** or undo the change.
+
+The PropertyManager and Properties protect linked numeric fields. Use their Σ or
+equation control to modify them. **Expressions** reveals raw formulas and advanced
+fields. Standard hardware sizes are references on the model. Change them in **Edit
+Feature**. A sketch circle stored as a radius opens its linked radius for editing.
+
+Expand **Design Parameters** and double-click a driver, or use **Evaluate → Equations**
+for all parameters, including derived values and part-local drivers. Right-click there
+to rename parameters, choose which to show, set labels and flex limits or keep an
+interface fixed. Unit labels describe the stored value. They do not rescale it.
+An active configuration override is edited in that configuration.
+
+**Check Model** labels findings by severity. Double-click to find the affected feature.
+**Flex Test** rebuilds independent variations and checks declared
+[design requirements](../engine/README.md#flex-test). A successful rebuild alone cannot
+establish that the design fits its intended use.
+
+### Sketch editing
+
+The origin and axes are drawn. Rotation is locked, middle/right-drag pans and the wheel
+zooms. Double-click a displayed dimension to edit it. The toolbar draws
 rectangles, circles and construction/guide lines. Its relation tools add parallel, perpendicular,
 collinear, touch/tangent and equal relations: click the reference entity, then the entity to move.
 **Symmetry** takes a source, target, then guide line. Rectangle sides and straight path segments can be
@@ -257,12 +412,21 @@ reference or feature impossible to resolve; the app keeps the requested value an
 than silently choosing different geometry. **Ask AI to fix** sends the exact feature JSON and error with
 instructions to repair dependencies, preserve intent, and explain any impossible geometry.
 
-Opening the editor temporarily rolls the model back to that feature, so later features are skipped
-and the tree shows the rollback line. Changes rebuild immediately as one preview. **✓ / Enter**
-restores later features and keeps the whole session as one undo step; **✕ / Esc** restores the
-document and previous dirty state exactly, without leaving a redo entry. Opening another feature
-offers Apply / Discard / Cancel. Opening a file or closing the window cancels the preview. An outside
-edit or toolbar undo/redo closes the session first rather than leaving stale fields.
+Opening **Edit Feature** or **Edit Sketch** temporarily skips later features. The PropertyManager
+replaces the tree for this session. Undo and redo step through changes inside the edit, including
+driver changes. **✓** restores later features and keeps the whole session as one undo step.
+**✕** restores the previous document and dirty state. Enter or Esc first finishes or cancels a
+focused input. Opening another feature offers Apply / Discard / Cancel. Opening a file or closing
+the window cancels the preview. External document changes close the editor.
+
+The 3D labels cover rectangle and circle profiles, valued sketch relations, blind extrusions,
+hole locations and selected feature fields such as pattern spacing, counts, radii and thickness.
+Some features use a leader to an owned face or the body center. A label describes its original
+input, which may differ from an edge length after later cuts or fillets. Use **Edit Feature**
+or **Edit Sketch** for unsupported fields, complex profiles and detailed selectors. Label
+positions are temporary. Previewing a dimension needs a current 3D result and can be unavailable
+during sketch editing or a failed build. Raw structured fields in **Expressions** and direct
+document edits still require care when replacing entire arrays.
 
 Fillet and chamfer editing picks edges, and shell editing picks faces, on the body immediately
 before that feature. Click to add or remove; the list shows the resolved items and ×/Delete
@@ -335,6 +499,7 @@ taking over all JSON files; the app also opens a file passed on the command line
 | `src/appmodel.*` | document + undo history (`engine/src/docops.h`), rebuilds on a worker thread |
 | `src/viewer.*` | OpenCascade view in a Qt widget, picking, highlights, change flashes |
 | `src/panels.*` | feature tree, properties, parameters |
+| `src/dimensions.*` | on-model dimension placement, Modify and preview |
 | `src/editfeature.*` | typed Edit Feature forms (the PropertyManager), live preview controls, resolved pick list |
 | `src/commandbar.*` | the SolidWorks-style command bar (Features / Sketch / Evaluate / Markup tabs) |
 | `src/sketcheditor.*` | on-model sketch geometry, direct dimensions, drawing and relation tools |
@@ -342,7 +507,8 @@ taking over all JSON files; the app also opens a file passed on the command line
 | `src/drawing.*` | 2D drawings: views, hidden lines, sections, details, dimensions, PDF / DXF |
 | `src/mainwindow.*` | window, menus, files, autosave/recovery, theme |
 | `src/relay.*` | the MCP endpoint and the CAD tools |
-| `src/claudeprocess.*` | Claude Code sessions started by the app |
+| `src/claudeprocess.*` | send and resume with the Codex and Claude Code CLIs |
+| `src/providerchats.*`, `src/chatsettings.cpp` | provider history and model, effort and chat pickers |
 | `src/chatpanel.*` | the chat sidebar: marks with notes, change cards, sign-in |
 | `src/viewer_markup.cpp` | markup tools on the view, numbered badges, reference meshes |
 | `src/sheet.*` | Sketchbook sheets: entities in mm, their text for Claude |
@@ -354,6 +520,13 @@ taking over all JSON files; the app also opens a file passed on the command line
 | `ai/modeling-playbook.md` | rules for the AI |
 
 ## Checking the UI without clicking
+
+For assembly motion, `CAD_MARKUP_DEMO_COMMANDS="partdrag=lid:40,0;checkpoint=out;partdrag=lid:-40,0,4"`
+on `engine/examples/box_and_lid.cad.json` sends a burst of moves, then drags back in four steps,
+waiting for each solve. The optional third number enables `dragStepMs` in the shot report. It
+measures time spent waiting for each move and processing queued UI events, excluding the
+initial pick and final release. Display latency needs a separate measurement.
+
 `cadmarkup [file] --shot out.png [--demo] [--light|--dark]` opens the file, optionally draws
 a pin, a stroke, an arrow and a measurement like a user would (`--demo`), saves a
 screenshot of the window and quits. Set `CAD_MARKUP_PROFILE` to a folder to run a second
@@ -371,3 +544,10 @@ checks numeric/advanced feature fields, `CAD_MARKUP_DEMO_MODE_SWITCH=roundtrip` 
 and its dependent feature, and `CAD_MARKUP_DEMO_REPAIR=1` sends an intent-preserving repair request.
 The screenshot report includes the active mode/camera, datum references, dimension/relation counts and
 edited feature JSON.
+
+For the bracket, set `CAD_MARKUP_DEMO_COMMANDS` to
+`treedouble=base;wait=500;modify=depth:default:8;checkpoint=changed;undo;redo;modify=depth:#:7;roundtrip`.
+The last step saves to a new file beside the screenshot and reopens it. Each run needs
+a fresh output name. The middle field of `modify` selects the default mode, an explicit
+driver name, `#` for independence, `cancel` for a cancelled preview or `capture` to
+record the open dialog. Inspect both the normal and Windows screen captures.

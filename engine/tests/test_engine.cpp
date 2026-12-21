@@ -1068,6 +1068,106 @@ TEST_CASE("missing references: a pick whose face is gone says so") {
   CHECK(r.features.at(5).message.find("missing reference") != std::string::npos);  // a feature with no faces
 }
 
+TEST_CASE("dragging a part: it moves only as its mates let it") {
+  Engine e(kernel());
+  // The plate's bottom on the box's top and its pin in the box's hole at (5, 5): it can only turn
+  // about the hole. The plate is 10 x 10, centered on its pin.
+  auto make = [&](const std::string& mates) {
+    return parseDocument(R"({"version": 1, "units": "mm", "parameters": {}, "parts": [
+      {"id": "box", "name": "Box"},
+      {"id": "plate", "name": "Plate", "at": [50, 30, 7], "mates": )" + mates + R"(}],
+      "features": [
+      {"id": "s1", "type": "sketch", "part": "box", "plane": "XY", "entities": [{"type": "rectangle", "width": 20, "height": 20}, {"type": "circle", "center": [5, 5], "r": 2}]},
+      {"id": "b", "type": "extrude", "part": "box", "sketch": "s1", "depth": 10},
+      {"id": "s2", "type": "sketch", "part": "plate", "plane": "XY", "entities": [{"type": "rectangle", "width": 10, "height": 10}]},
+      {"id": "p", "type": "extrude", "part": "plate", "sketch": "s2", "depth": 4},
+      {"id": "s3", "type": "sketch", "part": "plate", "plane": "XY", "entities": [{"type": "circle", "center": [0, 0], "r": 2}]},
+      {"id": "pin", "type": "extrude", "part": "plate", "sketch": "s3", "depth": 6, "direction": "reverse"}]})");
+  };
+  const std::string hinge = R"([{"type": "coincident", "face": {"feature": "p", "normal": "-z"}, "to": {"part": "box", "face": {"normal": "+z"}}},
+                      {"type": "concentric", "face": {"feature": "pin", "type": "cylinder"}, "to": {"part": "box", "face": {"type": "cylinder"}}}])";
+  Document d = make(hinge);
+  RebuildResult r = build(e, d);
+  REQUIRE(r.parts.at(1).error.empty());
+  // Grab the plate's corner (10, 10, 14) and pull it to above (0, 10): a quarter turn about the hole.
+  DragRequest q{"plate", {}, {10, 10, 14}, {0, 10, 0}, {0, 0, 1}};
+  DragResult g = e.dragParts(d, r, q);
+  CHECK(g.mover == "plate");
+  REQUIRE(g.frames.count("plate"));
+  const Frame f = g.frames["plate"];
+  CHECK(f.origin.x == doctest::Approx(5).epsilon(1e-4));
+  CHECK(f.origin.y == doctest::Approx(5).epsilon(1e-4));
+  CHECK(f.origin.z == doctest::Approx(10).epsilon(1e-4));
+  CHECK(f.xdir.y == doctest::Approx(1).epsilon(1e-4));  // turned 90 degrees
+  CHECK(f.normal.z == doctest::Approx(1).epsilon(1e-4));
+  CHECK(g.frames.count("box") == 0);  // the box is fixed
+  // The box has a part mated to it: dragging it moves nothing.
+  DragResult b = e.dragParts(d, r, DragRequest{"box", {}, {0, 0, 10}, {30, 0, 0}, {0, 0, 1}});
+  CHECK(b.frames.empty());
+  CHECK(b.why.find("fixed") != std::string::npos);
+  // Fully defined (its +x side also parallel to the box's +x side): it stays.
+  Document dd = make(R"([{"type": "coincident", "face": {"feature": "p", "normal": "-z"}, "to": {"part": "box", "face": {"normal": "+z"}}},
+                      {"type": "concentric", "face": {"feature": "pin", "type": "cylinder"}, "to": {"part": "box", "face": {"type": "cylinder"}}},
+                      {"type": "parallel", "face": {"feature": "p", "normal": "+x"}, "to": {"part": "box", "face": {"normal": "+x"}}}])");
+  RebuildResult rd = build(e, dd);
+  DragResult s = e.dragParts(dd, rd, q);
+  CHECK(s.frames.empty());
+  CHECK(s.why.find("fully defined") != std::string::npos);
+  // The same with the parallel mate suppressed: it turns again.
+  Document su = make(R"([{"type": "coincident", "face": {"feature": "p", "normal": "-z"}, "to": {"part": "box", "face": {"normal": "+z"}}},
+                      {"type": "concentric", "face": {"feature": "pin", "type": "cylinder"}, "to": {"part": "box", "face": {"type": "cylinder"}}},
+                      {"type": "parallel", "suppressed": true, "face": {"feature": "p", "normal": "+x"}, "to": {"part": "box", "face": {"normal": "+x"}}}])");
+  RebuildResult rs = build(e, su);
+  CHECK(rs.mates.size() == 3);
+  CHECK(rs.parts.at(1).dof == 1);
+  DragResult t = e.dragParts(su, rs, q);
+  REQUIRE(t.frames.count("plate"));
+  CHECK(t.frames["plate"].xdir.y == doctest::Approx(1).epsilon(1e-4));
+  // No mates, nothing mated to it: it follows the mouse, without turning.
+  Document fr = make("[]");
+  RebuildResult rf = build(e, fr);
+  const Vec3 at = rf.parts.at(1).frame.origin;
+  DragResult m = e.dragParts(fr, rf, DragRequest{"plate", {}, at, {at.x + 20, at.y, 0}, {0, 0, 1}});
+  REQUIRE(m.frames.count("plate"));
+  CHECK(m.frames["plate"].origin.x == doctest::Approx(at.x + 20).epsilon(1e-4));
+  CHECK(m.frames["plate"].xdir.x == doctest::Approx(1).epsilon(1e-6));
+}
+
+TEST_CASE("dragging a child through a stop moves the connected assembly and can reverse") {
+  Engine e(kernel());
+  // The slider translates along X. The stop has zero derivative until it engages.
+  // Both sides of the internal mate share the slider, so its columns occur just once.
+  const auto d = parseDocument(R"({"version":1,"units":"mm","parameters":{},"parts":[
+    {"id":"slider","mates":[
+      {"type":"coincident","face":"XY","to":{"part":"world","face":"XY"}},
+      {"type":"coincident","face":"XZ","to":{"part":"world","face":"XZ"}},
+      {"type":"limit_distance","face":"YZ","min":-10,"max":10,"to":{"part":"world","face":"YZ"}},
+      {"type":"parallel","of":"grip","face":"x","to":{"part":"end","face":"x"}}]},
+    {"id":"grip","in":"slider","at":[2,0,0]},
+    {"id":"end","in":"slider","at":[-2,0,0]},
+    {"id":"linked","mates":[{"type":"lock","face":"origin","to":{"part":"end","face":"origin"}}]},
+    {"id":"unrelated","fixed":false}],
+    "features":[
+      {"id":"s","type":"sketch","part":"grip","plane":"XY","entities":[{"type":"circle","r":1}]},
+      {"id":"pad","type":"extrude","part":"grip","sketch":"s","depth":1}]})");
+  const auto r = build(e, d);
+  REQUIRE(r.parts.front().dof == 1);
+  DragRequest q{"grip", {}, {2, 0, 0}, {22, 1, 0}, {0, 0, 1}};
+  for (double expected : {10., -4.}) {
+    const auto moved = e.dragParts(d, r, q);
+    REQUIRE(moved.frames.size() == 4);
+    CHECK(moved.frames.count("unrelated") == 0);
+    CHECK(moved.frames.at("slider").origin.x == doctest::Approx(expected).epsilon(1e-5));
+    CHECK(moved.frames.at("linked").origin.x == doctest::Approx(expected).epsilon(1e-5));
+    CHECK(moved.frames.at("end").origin.x == doctest::Approx(expected - 2).epsilon(1e-5));
+    CHECK(moved.frames.at("grip").origin.x == doctest::Approx(expected + 2).epsilon(1e-5));
+    CHECK(std::abs(moved.frames.at("grip").origin.y) < 1e-6);
+    q.start = moved.frames;
+    q.grab = q.start.at("grip").origin;
+    q.rayPoint = {-2, 0, 0};
+  }
+}
+
 TEST_CASE("assembly mates: coincident, distance, concentric") {
   Engine e(kernel());
   // A 20 x 20 x 10 box and a 10 x 10 x 4 plate with a pin, built off to the side.

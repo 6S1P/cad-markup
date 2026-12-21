@@ -26,7 +26,7 @@ const text = (r) => r.content.filter(c => c.type === 'text').map(c => c.text).jo
 // legacy: configure it with the CAD_SKETCH_* names from before the rename, which must still work.
 function bridge(name, { legacy = false } = {}) {
   const P = legacy ? 'CAD_SKETCH_' : 'CAD_MARKUP_';
-  const env = { ...process.env, [P + 'SESSION_NAME']: name, [P + 'DESKTOP_FILE']: DESKTOP_FILE };
+  const env = { ...process.env, [P + 'SESSION_NAME']: name, [P + 'PROVIDER']: 'Claude', [P + 'MODEL']: 'opus', [P + 'EFFORT']: 'high', [P + 'DESKTOP_FILE']: DESKTOP_FILE };
   for (const k of Object.keys(env)) if (/^CAD_(MARKUP|SKETCH)_/.test(k) && !k.startsWith(P)) delete env[k];
   delete env.CLAUDE_CODE_HOST_SESSION_ID;   // behave like a plain client
   const transport = new StdioClientTransport({ command: process.execPath, args: [path.join(ROOT, 'server.mjs')], env, stderr: 'pipe', cwd: DATA });
@@ -76,6 +76,7 @@ try {
     const c = calls.at(-1);
     assert.equal(c.name, 'Session A', 'the app sees which session is calling');
     assert.match(c.session, /^[0-9a-f]{16}$/);
+    assert.deepEqual([c.provider, c.model, c.effort], ['Claude', 'opus', 'high']);
   });
 
   await step('cad_view returns the image, errors stay errors', async () => {

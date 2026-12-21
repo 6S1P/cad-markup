@@ -270,7 +270,20 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
   if (e->button() == Qt::LeftButton && tool_ != "select") { markupPress(e); return; }
   // Like SolidWorks: the left button only selects (on release, if the mouse hardly moved);
   // it never turns the view. Middle = rotate, right = pan, wheel = zoom.
-  if (e->button() == Qt::LeftButton) { leftFrom_ = e->position(); leftDown_ = true; return; }
+  if (e->button() == Qt::LeftButton) {
+    leftFrom_ = e->position();
+    leftDown_ = true;
+    dragPart_.clear();
+    partDragging_ = false;
+    // On a part of an assembly: a drag moves it (as its mates allow); a click still selects.
+    if (plateView_ && pickMode_.isEmpty() && !pointMode_ && !sketchMode_ && grabPlate(e->position())) return;
+    Hit h;
+    if (partShapes_.size() > 1 && pickMode_.isEmpty() && !pointMode_ && !sketchMode_ && surfaceAt(e->position(), h)) {
+      dragPart_ = partOfFace(h.face);
+      dragGrab_ = h.point;
+    }
+    return;
+  }
   if (e->button() == Qt::RightButton && (e->modifiers() & Qt::ShiftModifier) && !sketchMode_) {  // a mouse gesture
     gesture_ = true;
     gestureFrom_ = e->position();
@@ -382,7 +395,16 @@ void Viewer::mouseReleaseEvent(QMouseEvent* e) {
     return;
   }
   if (e->button() == Qt::LeftButton && tool_ != "select") { markupRelease(e); return; }
+  if (e->button() == Qt::LeftButton && partDragging_) {
+    emitPartDrag(e->position(), true);
+    partDragging_ = false;
+    dragPart_.clear();
+    leftDown_ = false;
+    unsetCursor();
+    return;
+  }
   if (e->button() == Qt::LeftButton) {
+    dragPart_.clear();
     if (leftDown_ && pointMode_ && QLineF(leftFrom_, e->position()).length() < 5) {
       P3 at;
       if (pointAtScreen(e->position(), at)) emit pointPicked(at);
@@ -435,6 +457,13 @@ void Viewer::mouseMoveEvent(QMouseEvent* e) {
       overBadge_ = over;
       setCursor(over ? Qt::OpenHandCursor : tool_ == "select" ? Qt::ArrowCursor : Qt::CrossCursor);
     }
+  }
+  if (leftDown_ && !dragPart_.isEmpty() && (e->buttons() & Qt::LeftButton) && tool_ == "select") {
+    if (!partDragging_ && QLineF(leftFrom_, e->position()).length() < 5) return;
+    if (!partDragging_) setCursor(Qt::ClosedHandCursor);
+    partDragging_ = true;
+    emitPartDrag(e->position(), false);
+    return;
   }
   if (tool_ != "select") {
     markupMove(e);
@@ -1705,6 +1734,50 @@ void Viewer::setXray(bool on) { xray_ = on; restyle(); }
 
 void Viewer::setPartMap(const QHash<QString, QString>& featureToPart) { partMap_ = featureToPart; }
 
+QString Viewer::partOfFace(int face) const {
+  if (!result_ || face < 0) return {};
+  for (const auto& pr : result_->parts)
+    if (face >= pr.faceStart && face < pr.faceStart + pr.faceCount) return QString::fromStdString(pr.id);
+  return size_t(face) < result_->faceOwner.size() ? partMap_.value(QString::fromStdString(result_->faceOwner[size_t(face)])) : QString();
+}
+
+void Viewer::emitPartDrag(const QPointF& at, bool finished) {
+  if (view_.IsNull()) return;
+  const Graphic3d_Vec2i px = pos(at);
+  double o[3], v[3];
+  view_->ConvertWithProj(px.x(), px.y(), o[0], o[1], o[2], v[0], v[1], v[2]);
+  emit partDragged(dragPart_, {dragGrab_.X(), dragGrab_.Y(), dragGrab_.Z()}, {o[0], o[1], o[2]}, {v[0], v[1], v[2]}, finished);
+}
+
+bool Viewer::simulatePartDrag(const QString& part, double dx, double dy, int steps, std::function<void()> afterMove) {
+  if (!result_ || view_.IsNull()) return false;
+  // A visible point of the part: scan the screen around the middle of its box.
+  QPointF from(-1, -1);
+  for (const auto& pr : result_->parts) {
+    if (QString::fromStdString(pr.id) != part) continue;
+    const QPointF c = toScreen({(pr.bounds[0].x + pr.bounds[1].x) / 2, (pr.bounds[0].y + pr.bounds[1].y) / 2, (pr.bounds[0].z + pr.bounds[1].z) / 2});
+    for (int r = 0; r < 200 && from.x() < 0; r += 3)
+      for (int a = 0; a < 16 && from.x() < 0; ++a) {
+        const QPointF q = c + QPointF(r * std::cos(a * M_PI / 8), r * std::sin(a * M_PI / 8));
+        if (partOfFace(faceAt(q)) == part) from = q;
+      }
+  }
+  if (from.x() < 0) return false;
+  auto send = [&](QEvent::Type t, const QPointF& p, Qt::MouseButtons held) {
+    QMouseEvent ev(t, p, mapToGlobal(p), Qt::LeftButton, held, Qt::NoModifier);
+    if (t == QEvent::MouseButtonPress) mousePressEvent(&ev);
+    else if (t == QEvent::MouseMove) mouseMoveEvent(&ev);
+    else mouseReleaseEvent(&ev);
+  };
+  send(QEvent::MouseButtonPress, from, Qt::LeftButton);
+  for (int i = 1; i <= steps; ++i) {
+    send(QEvent::MouseMove, from + QPointF(dx, dy) * (double(i) / steps), Qt::LeftButton);
+    if (afterMove) afterMove();
+  }
+  send(QEvent::MouseButtonRelease, from + QPointF(dx, dy), Qt::NoButton);
+  return true;
+}
+
 QString Viewer::partAt(const QPointF& at) {
   int f = faceAt(at);
   if (f < 0) return {};
@@ -1782,11 +1855,15 @@ void Viewer::applyExplode() {
   if (!triadPart_.isEmpty()) drawTriad();
 }
 
-void Viewer::setPartMotion(const QString& id, const gp_Trsf& t) {
-  motion_[id] = t;
+void Viewer::setPartMotions(const QHash<QString, gp_Trsf>& transforms) {
+  if (transforms.isEmpty()) return;
+  // Install the whole pose before scheduling a paint. UpdateCurrentViewer here
+  // would synchronously draw the assembly once for every individual part.
+  for (auto it = transforms.cbegin(); it != transforms.cend(); ++it) {
+    motion_[it.key()] = it.value();
+    if (!ctx_.IsNull()) locatePart(it.key());
+  }
   if (ctx_.IsNull()) return;
-  locatePart(id);
-  ctx_->UpdateCurrentViewer();
   view_->Invalidate();
   update();
 }
@@ -2070,6 +2147,14 @@ void Viewer::highlightFeatures(const QStringList& ids) {
     }
   }
   highlightFaces(faces);
+}
+
+int Viewer::selectedFaceCount() const {
+  if (ctx_.IsNull()) return 0;
+  int n = 0;
+  for (ctx_->InitSelected(); ctx_->MoreSelected(); ctx_->NextSelected())
+    if (ctx_->HasSelectedShape() && ctx_->SelectedShape().ShapeType() == TopAbs_FACE) ++n;
+  return n;
 }
 
 void Viewer::highlightFaces(const QList<int>& faces, const QList<int>& edges) {

@@ -146,32 +146,20 @@ ChatPanel::ChatPanel(MainWindow* win, Relay* relay, Markup* markup)
   lay->setContentsMargins(14, 12, 14, 14);
   lay->setSpacing(8);
 
-  // Header: Claude · session · new · more
   auto* head = new QHBoxLayout;
   head->setSpacing(6);
-  models_ = new QComboBox(this);
-  models_->setToolTip("Switch model · shares recent conversation text with the selected provider");
-  models_->addItem("GPT", "gpt");
-  models_->addItem("Claude Auto", "auto");
-  models_->addItem("Claude", "");
-  for (QString id : {"opus", "sonnet", "haiku"})
-    models_->addItem(ClaudeProcess::modelLabel(id), id);
-  connect(models_, &QComboBox::activated, this, [this](int i) {
-    if (anyBusy()) return;
-    QString model = models_->itemData(i).toString();
-    QSettings().setValue("defaultModel", model);
-    if (auto* p = app(current())) {
-      p->setModel(model);
-      saveAppSessions();
-    }
-    refreshSessions();
-  });
   statusDot_ = new QLabel(this);
   statusDot_->setFixedSize(8, 8);
   sessions_ = new QComboBox(this);
   sessions_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
   sessions_->setMinimumContentsLength(10);
-  sessions_->setToolTip("Chat session");
+  sessions_->setObjectName("chatSession");
+  sessions_->setToolTip("Recent chats · use the folder to browse provider history");
+  browseBtn_ = new QToolButton(this);
+  browseBtn_->setObjectName("browseChats");
+  browseBtn_->setIcon(theme::icon("open"));
+  browseBtn_->setToolTip("Open an existing Codex or Claude Code chat");
+  connect(browseBtn_, &QToolButton::clicked, this, &ChatPanel::chooseChat);
   newBtn_ = new QToolButton(this);
   newBtn_->setIcon(theme::icon("plus"));
   newBtn_->setToolTip("New chat");
@@ -179,12 +167,12 @@ ChatPanel::ChatPanel(MainWindow* win, Relay* relay, Markup* markup)
   more->setIcon(theme::icon("more"));
   more->setToolTip("Chat settings and connections");
   head->addWidget(statusDot_);
-  head->addWidget(models_);
-  head->addSpacing(4);
   head->addWidget(sessions_, 1);
+  head->addWidget(browseBtn_);
   head->addWidget(newBtn_);
   head->addWidget(more);
   lay->addLayout(head);
+  setupChatOptions(lay);
   busyBar_ = new BusyBar(this);
   lay->addWidget(busyBar_);
   status_ = new QLabel(this);
@@ -238,21 +226,22 @@ ChatPanel::ChatPanel(MainWindow* win, Relay* relay, Markup* markup)
 
   connect(input_->document(), &QTextDocument::contentsChanged, this, [this]() { fitInput(); updateComposer(); });
   connect(sendBtn_, &QToolButton::clicked, this, &ChatPanel::send);
-  // + New: pick the model (speed) for the new chat; the last pick becomes the default.
   auto* newMenu = new QMenu(newBtn_);
-  for (auto [m, label] : std::initializer_list<std::pair<const char*, const char*>>{
-           {"gpt", "GPT · ChatGPT login"}, {"auto", "Claude Auto · fast edits, best model for new parts"},
-           {"", "Default model (your Claude Code setting)"}, {"opus", "Opus · best, slower"},
-           {"sonnet", "Sonnet · balanced"}, {"haiku", "Haiku · fastest"}}) {
-    QString model = m;
-    newMenu->addAction(QString("New chat · %1").arg(label), this, [this, model]() {
-      QSettings().setValue("defaultModel", model);
-      ClaudeProcess* p = newAppSession({}, model);
-      sessions_->setCurrentIndex(sessions_->findData(p->id()));
-      warm(p);
-      input_->setFocus();
-    });
-  }
+  auto create = [this](QString model) {
+    auto* p = newAppSession({},model);
+    sessions_->setCurrentIndex(sessions_->findData(p->id()));
+    input_->setFocus();
+  };
+  newMenu->addAction("New Codex chat",this,[this,create]{
+    QSettings().setValue("defaultModel","gpt");
+    create("gpt");
+  });
+  newMenu->addAction("New Claude Code chat",this,[this,create]{
+    const auto model = QSettings().value("claudeModel","auto").toString();
+    QSettings().setValue("defaultModel",model);
+    create(model);
+  });
+  newMenu->addAction("Open existing chat…",this,&ChatPanel::chooseChat);
   newMenu->addSeparator();
   newMenu->addAction("New chat in a folder… (e.g. a repo)", this, [this]() {
     QString dir = QFileDialog::getExistingDirectory(this, "Folder for the new chat", QSettings().value("chatDir").toString());
@@ -283,7 +272,7 @@ ChatPanel::ChatPanel(MainWindow* win, Relay* relay, Markup* markup)
   connect(sessions_, &QComboBox::currentIndexChanged, this, [this]() {
     QString id = current();
     if (!id.isEmpty()) pages_->setCurrentWidget(page(id).scroll);
-    if (ClaudeProcess* p = app(id)) warm(p);  // opening a chat starts its Claude Code
+    if (ClaudeProcess* p = app(id)) loadMessages(p);
     refreshSessions();
   });
   connect(relay_, &Relay::sessionsChanged, this, &ChatPanel::refreshSessions);
@@ -327,18 +316,21 @@ ChatPanel::ChatPanel(MainWindow* win, Relay* relay, Markup* markup)
     }
   });
 
-  // Sessions started from the app earlier come back (not running until you message them).
+  const QString savedTarget = QSettings().value("chatTarget").toString();
+  // Restore native references, never a private copy of provider transcripts.
   for (const QVariant& v : QSettings().value("appSessions").toList()) {
     QVariantMap m = v.toMap();
+    if (!m["started"].toBool() && !ProviderChats::validId(m["codexId"].toString())) continue;
     auto* p = new ClaudeProcess(m["id"].toString(), m["name"].toString(), m["cwd"].toString(), m["started"].toBool(), this);
-    p->setModel(m["model"].toString());
+    p->setOptions(m["model"].toString(),m["codexModel"].toString(),m["effort"].toString());
+    p->restoreCodexId(m["codexId"].toString());
     p->setAutoApprove(m["auto"].toBool());
     apps_ << p;
     relay_->touch(p->id(), p->name(), "app");
   }
   refreshSessions();
-  // The chat that is open at start starts its Claude Code now (in the background).
-  if (ClaudeProcess* p = app(current())) QTimer::singleShot(500, this, [this, p]() { warm(p); });
+  if (int i = sessions_->findData(savedTarget); i>=0) sessions_->setCurrentIndex(i);
+  if (auto* p = app(current())) loadMessages(p);
   fitInput();
   updateComposer();
 }
@@ -375,7 +367,7 @@ QString ChatPanel::systemPrompt() const {
 
 QString ChatPanel::defaultModel() const {
   if (qEnvironmentVariableIsSet("CAD_MARKUP_MODEL")) return qEnvironmentVariable("CAD_MARKUP_MODEL");
-  if (qEnvironmentVariableIsSet("CAD_MARKUP_CLAUDE")) return "auto";
+  if (!QSettings().contains("defaultModel") && qEnvironmentVariableIsSet("CAD_MARKUP_CLAUDE")) return "auto";
   return QSettings().contains("defaultModel") ? QSettings().value("defaultModel").toString() : QString("gpt");
 }
 
@@ -396,7 +388,7 @@ ClaudeProcess* ChatPanel::newAppSession(const QString& nameIn, const QString& mo
                 : win_->model()->path().isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)
                                                   : QFileInfo(win_->model()->path()).absolutePath();
   auto* p = new ClaudeProcess(QUuid::createUuid().toString(QUuid::WithoutBraces), name, cwd, false, this);
-  p->setModel(model);
+  p->setOptions(model,defaultCodex(),defaultEffort(model));
   p->setAutoApprove(QSettings().value("autoApprove", false).toBool());
   apps_ << p;
   relay_->touch(p->id(), name, "app");
@@ -407,8 +399,12 @@ ClaudeProcess* ChatPanel::newAppSession(const QString& nameIn, const QString& mo
 
 void ChatPanel::saveAppSessions() {
   QVariantList list;
-  for (ClaudeProcess* p : apps_)
-    list << QVariantMap{{"id", p->id()}, {"name", p->name()}, {"cwd", p->cwd()}, {"started", p->started()}, {"model", p->model()}, {"auto", p->autoApprove()}};
+  // A draft belongs to the current window until a provider assigns a session.
+  for (ClaudeProcess* p : apps_) {
+    if (!p->started() && p->codexId().isEmpty()) continue;
+    list << QVariantMap{{"id", p->id()}, {"name", p->name()}, {"cwd", p->cwd()}, {"started", p->started()}, {"model", p->model()}, {"codexModel", p->codexModel()}, {"effort", p->effort()},
+                        {"codexId", p->codexId()}, {"auto", p->autoApprove()}};
+  }
   QSettings().setValue("appSessions", list);
 }
 
@@ -422,6 +418,10 @@ void ChatPanel::refreshSessions() {
     if (ClaudeProcess* p = app(s->id)) label = p->name();
     else label += "  (connected)";
     sessions_->addItem(label, s->id);
+    if (auto* p = app(s->id)) {
+      const auto info = (p->model()=="gpt"?QString("Codex"):QString("Claude Code")) + " · " + p->activeLabel();
+      sessions_->setItemData(sessions_->count()-1, info+"\n"+p->cwd()+"\n"+p->nativeId(), Qt::ToolTipRole);
+    }
   }
   if (sessions_->count() == 0) sessions_->addItem("New chat", QString());
   int i = sessions_->findData(keep);
@@ -431,23 +431,24 @@ void ChatPanel::refreshSessions() {
   QSettings().setValue("chatTarget", id);
   pages_->setCurrentWidget(page(id).scroll);
 
-  models_->setEnabled(!anyBusy() && (id.isEmpty() || app(id)));
-  models_->setCurrentIndex(models_->findData(app(id) ? app(id)->model() : id.isEmpty() ? defaultModel() : QString()));
+  updateChatOptions();
   QString st;
   bool busy = false, live = false;
   if (ClaudeProcess* p = app(id)) {
     busy = p->busy();
     live = p->running();
-    st = busy ? activity_.value(id, "Working…") : p->running() ? "Ready" : "Starts when you open or type";
+    st = busy ? activity_.value(id, "Working…") : p->running() ? "Ready" : "Send to start a saved chat";
     if (!busy && lastTurn_.contains(id)) st += " · " + lastTurn_[id];
-    st += " · " + ClaudeProcess::modelLabel(p->model());
+    if (p->model()=="auto" && busy) st += " · " + p->activeLabel();
+    if (!p->nativeId().isEmpty() && !busy) st = (p->model()=="gpt" ? "Saved in Codex" : "Saved in Claude Code") +
+        (lastTurn_.contains(id) ? " · " + lastTurn_[id] : QString());
   } else if (RelaySession* s = relay_->session(id)) {
     busy = s->working;
     live = s->listening;
     st = s->listening ? "Listening" : s->working ? "Working…" : "Connected, not listening. In that Claude session, say “listen to the CAD app”.";
     if (!s->inbox.empty()) st += QString(" · %1 message(s) waiting").arg(s->inbox.size());
   } else {
-    st = "Starts when you type";
+    st = "Send to start a saved chat";
   }
   if (signIn_->running() || !retry_.isEmpty()) st = "Waiting for you to sign in";
   status_->setText(st);
@@ -851,6 +852,7 @@ void ChatPanel::wire(ClaudeProcess* p) {
       return;
     }
     p->remember(t);
+    if (!p->nativeId().isEmpty()) lastReply_[p->nativeId()] = t.left(16000);
     if (pg.live) pg.live->setText(linkFeatureRefs(t));
     else bubble(p->id(), t, false);
     pg.live = nullptr;
@@ -913,7 +915,7 @@ void ChatPanel::wire(ClaudeProcess* p) {
     emit busyChanged();
     updateProgress();
   });
-  connect(p, &ClaudeProcess::startedChanged, this, [this]() { saveAppSessions(); });
+  connect(p, &ClaudeProcess::startedChanged, this, [this]() { saveAppSessions(); refreshSessions(); });
   connect(p, &ClaudeProcess::permissionRequest, this, [this, p](const QString& rid, const QString& tool, const QJsonObject& input) {
     activity_[p->id()] = "Waiting for your OK…";
     addPermissionCard(p, rid, tool, input);
@@ -1124,13 +1126,13 @@ void ChatPanel::setDark(bool dark) {
 
 void ChatPanel::showConnectHelp() {
   QDialog d(this);
-  d.setWindowTitle("Claude sessions");
+  d.setWindowTitle("Provider sessions");
   auto* lay = new QVBoxLayout(&d);
   lay->setContentsMargins(18, 16, 18, 14);
   QString id = current();
   QString text;
-  if (ClaudeProcess* p = app(id); p && p->started() && p->model() != "gpt") {
-    text += "<b>Continue this chat in Claude Code</b><br>It is a normal Claude Code session:<br><code>" +
+  if (ClaudeProcess* p = app(id); p && !p->nativeId().isEmpty()) {
+    text += "<b>Resume this chat in a terminal</b><br><code>" +
             p->resumeCommand().toHtmlEscaped() + "</code><br>(Don't use it here and there at the same time.)<br><br>";
   }
   QString add = QString("claude mcp add --transport http cad-desktop %1 --header \"Authorization: Bearer %2\"").arg(relay_->mcpUrl(), relay_->token());
@@ -1145,7 +1147,11 @@ void ChatPanel::showConnectHelp() {
   label->setMinimumWidth(520);
   lay->addWidget(label);
   auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close);
-  auto* copy = buttons->addButton("Copy the command", QDialogButtonBox::ActionRole);
+  if (auto* p = app(id); p && !p->nativeId().isEmpty()) {
+    auto* resume = buttons->addButton("Copy resume command", QDialogButtonBox::ActionRole);
+    connect(resume,&QPushButton::clicked,&d,[p] { QApplication::clipboard()->setText(p->resumeCommand()); });
+  }
+  auto* copy = buttons->addButton("Copy MCP setup command", QDialogButtonBox::ActionRole);
   connect(copy, &QPushButton::clicked, &d, [add]() { QApplication::clipboard()->setText(add); });
   connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
   lay->addWidget(buttons);
@@ -1293,6 +1299,7 @@ void ChatPanel::showMoreMenu() {
     m.addAction("Folder: " + QDir::toNativeSeparators(p->cwd()), this, [p]() { QDesktopServices::openUrl(QUrl::fromLocalFile(p->cwd())); });
     m.addSeparator();
   }
+  m.addAction("Open existing Codex or Claude Code chat…",this,&ChatPanel::chooseChat);
   m.addAction("Connect a session · continue in a terminal…", this, &ChatPanel::showConnectHelp);
   m.exec(moreBtn_->mapToGlobal(QPoint(0, moreBtn_->height())));
 }

@@ -101,3 +101,19 @@ TEST_CASE("lint: a hole and the pin that goes in it, sized separately") {
   apart.replace(apart.find("\"d\": 3.2"), 8, "\"d\": 8.0");
   CHECK(count(lintDocument(parseDocument(apart)), "mating-value") == 0);
 }
+
+TEST_CASE("lint separates uncertain intent from definite expression errors") {
+  auto doc=parseDocument(R"({"features":[
+    {"id":"s","type":"sketch","name":"Sketch1","plane":"XY","entities":[{"type":"circle","center":[1,2],"r":4,"free":["center"]}]},
+    {"id":"e","type":"extrude","sketch":"s","name":"Boss","depth":5},
+    {"id":"f","type":"fillet","name":"Finish","edges":{"ids":[0]},"r":1}]})");
+  auto hints=lintDocument(doc);
+  CHECK(count(hints,"generic-name","s")==1);
+  CHECK(count(hints,"underdefined","s")==1);
+  CHECK(count(hints,"fragile-reference","f")==1);
+  for (const auto& h : hints) CHECK(h.severity!="error");
+  doc.parameters={{"w","w+1"}};
+  auto bad=lintDocument(doc);
+  REQUIRE(!bad.empty());
+  CHECK(bad.front().severity=="error");
+}

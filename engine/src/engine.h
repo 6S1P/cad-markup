@@ -76,6 +76,24 @@ Frame placeFrame(const std::vector<PlaceStep>& steps);
 
 struct RebuildResult;
 
+// Dragging a part with the mouse (SolidWorks: drag a component): the parts move only as their
+// mates let them. A part without mates that nothing is mated to moves freely; a fixed part, or
+// one its mates fully define, stays. `start`: where parts are now when that is not where the last
+// rebuild put them (an earlier drag), by id. `grab`: the point of `part` under the mouse (where
+// it is now); it is pulled onto the ray from the eye through the mouse.
+struct DragRequest {
+  std::string part;
+  std::map<std::string, Frame> start;
+  Vec3 grab, rayPoint, rayDir;
+  // Optional branch preference for parallel, repeated linkages near a toggle.
+  std::vector<std::string> synchronizedTurns;
+};
+struct DragResult {
+  std::map<std::string, Frame> frames;  // every part the drag moves (its datum, where it now is)
+  std::string mover;                    // the part (or sub-assembly) that took the drag ("" = none)
+  std::string why;                      // why nothing moves: fixed, fully defined
+};
+
 // Release: every part whose geometry is new or changed since its revision gets the next
 // revision (A, B, ... Z, AA) and remembers its geometry key; the others keep theirs. Returns the
 // new "parts" list; `changes` gets one line per bumped part ("Bezel: C → D").
@@ -119,6 +137,8 @@ public:
     checkEach_.clear();
   }
   Kernel& kernel() { return kernel_; }
+  // One step of a mouse drag on the parts of `last` (a rebuild of `doc`); see DragRequest.
+  DragResult dragParts(const Document& doc, const RebuildResult& last, const DragRequest& req);
   // Rebuild progress and cancel (SolidWorks' rebuild bar; Esc stops it). progress(done, total)
   // runs after each feature (on the building thread); once *cancel is true the features not yet
   // built fail with "rebuild cancelled" and are not cached, so the next rebuild does them.
@@ -142,7 +162,8 @@ private:
   const std::atomic<bool>* cancel_ = nullptr;
   std::atomic<int> done_{0};
   int total_ = 0;
-  void applyMates(const Document& doc, RebuildResult& res, std::map<std::string, State>& states, std::vector<Shape>& bodies);
+  void applyMates(const Document& doc, RebuildResult& res, std::map<std::string, State>& states, std::vector<Shape>& bodies,
+                  const DragRequest* drag = nullptr, DragResult* dragOut = nullptr);
   struct Step {
     State state;  // state after this feature
     FeatureStatus status;

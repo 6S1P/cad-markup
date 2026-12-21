@@ -60,9 +60,16 @@ function findMetaFile() {
   return null;
 }
 function refreshName() {
+  const label = value => typeof value === 'string' && value.trim() ? value.trim().slice(0, 96) : undefined;
+  session.provider = label(env('PROVIDER')) || (HOST_ID || process.env.CLAUDECODE ? 'Claude' : undefined);
+  session.model = label(env('MODEL')) || label(process.env.ANTHROPIC_MODEL);
+  session.effort = label(env('EFFORT')) || label(process.env.CLAUDE_CODE_EFFORT_LEVEL);
   try {
     metaFile = metaFile || findMetaFile();
-    const title = metaFile && JSON.parse(fs.readFileSync(metaFile, 'utf8')).title;
+    const meta = metaFile ? JSON.parse(fs.readFileSync(metaFile, 'utf8')) : {};
+    const title = meta.title;
+    session.model = label(meta.model) || session.model;
+    session.effort = label(meta.effortLevel) || label(meta.effort) || session.effort;
     session.name = (typeof title === 'string' && title.trim()) ? title.trim() : session.fallbackName;
   } catch { session.name = session.fallbackName; }
 }
@@ -80,7 +87,7 @@ async function desktop(tool, args, timeoutMs = 60_000) {
     const r = await fetch(`http://127.0.0.1:${info.port}/api/tool`, {
       method: 'POST', signal: AbortSignal.timeout(timeoutMs),
       headers: { 'content-type': 'application/json', authorization: `Bearer ${info.token}` },
-      body: JSON.stringify({ session: session.id, name: session.name, tool, args }),
+      body: JSON.stringify({ session: session.id, name: session.name, provider: session.provider, model: session.model, effort: session.effort, tool, args }),
     });
     if (!r.ok) return { text: `The desktop app refused the call (HTTP ${r.status}).`, isError: true };
     return await r.json();
@@ -131,11 +138,11 @@ cadTool('cad_save', 'Save the model by name', 'Save the model open in the app un
   { name: z.string().min(1), note: z.string().optional().describe('what it is and where it came from (repo, script, version)') });
 cadTool('cad_open', 'Open a saved model', 'Open a saved model by name (a unique part of the name is enough), or a .cad.json / .step / .stl / .kicad_pcb by path (STEP/STL are imported into the open model; a KiCad board becomes a new part named after it, in KiCad colors with tracks, pads and silkscreen). Refuses if the open model has unsaved changes, unless discard=true.',
   { name: z.string().optional(), path: z.string().optional(), discard: z.boolean().optional() }, 15 * 60_000);
-cadTool('cad_edit', 'Edit the CAD model', 'Change the model with document operations (all or nothing, on the app\'s undo stack, rebuilt right away; returns errors to fix). Ops: {op:"set",id,path,value} (path like "r" or "entities.0.width"; value null removes), {op:"insert",feature:{...},after}, {op:"delete",id}, {op:"move",id,after}, {op:"param",name,value}, {op:"rollback",id}. The file of an import feature may be a KiCad board (.kicad_pcb): KiCad exports it to STEP first.',
+cadTool('cad_edit', 'Edit the CAD model', 'Change the model with document operations (all or nothing, on the app\'s undo stack, rebuilt right away; returns errors to fix). Ops: {op:"set",id,path,value} (path like "r" or "entities.0.width"; value null removes), {op:"insert",feature:{...},after}, {op:"delete",id}, {op:"move",id,after}, {op:"param",name,part?,value}, {op:"meta",key:"design",value}, {op:"rollback",id}. The file of an import feature may be a KiCad board (.kicad_pcb): KiCad exports it to STEP first.',
   { ops: z.array(z.record(z.string(), z.any())).min(1), summary: z.string().optional().describe('Short label for the undo history') }, 15 * 60_000);
 cadTool('cad_select', 'Test a selector', 'List the faces or edges a selector matches on the current model (with their bounding box in mm) and highlight them in the app. {component: "J1"} picks an imported component (a KiCad footprint) by reference.',
   { selector: z.any().describe('selector object or array of them'), kind: z.enum(['faces', 'edges']) });
-cadTool('cad_flex', 'Flex test', 'Push parameters to their ends, rebuild each case, and report what breaks (failing features, parts that start to overlap). Run it after building or changing an assembly. ranges: {name: [low, high]}; default: every plain-number parameter at -20 % and +20 %.',
+cadTool('cad_flex', 'Flex test', 'Push parameters to their ends, rebuild each case, and report what breaks (failing features, parts that start to overlap). Check meaningful changes. ranges: {name: [low, high]} (part.name for local drivers). Defaults honor design ranges, integer counts and fixed exclusions.',
   { ranges: z.record(z.string(), z.array(z.number()).length(2)).optional() }, 15 * 60_000);
 cadTool('cad_view', 'See the 3D view', 'An image of the 3D view (what the user sees, or a standard view).',
   { view: z.enum(['iso', 'front', 'back', 'left', 'right', 'top', 'bottom']).optional(), width: z.number().int().optional(), height: z.number().int().optional() });

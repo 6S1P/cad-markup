@@ -12,12 +12,14 @@
 // "mates": [{"type": "coincident" | "distance" | "concentric" | "parallel" | "perpendicular" |
 //            "angle" | "lock" | "limit_distance" | "limit_angle" | "hinge",
 //            "face": what on this part, "to": {"part": id | "world", "face": what},
-//            "distance", "angle", "min", "max", "align": "aligned" | "anti_aligned"}]
+//            "distance", "angle", "min", "max", "align": "aligned" | "anti_aligned",
+//            "suppressed": true (kept, not solved: a driving mate switched off to drag the part)}]
 // what: a face selector (a flat face is a plane, a round one its axis), {"edge": selector} (a
 // straight edge or a circle's axis), or a datum: "origin", "XY", "XZ", "YZ", "x", "y", "z".
 // hinge: {"type": "hinge", "face": round face, "to": {...round face}, "planes": {"face", "to"}?,
 // "limits": {"face", "to", "min", "max"}?}: concentric, plus coincident planes, plus an angle limit.
 
+#include <Eigen/SparseCholesky>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -53,8 +55,6 @@ struct Ent {
   Vec3 p, d;  // a point (on the plane / axis) and the normal / axis direction
 };
 
-const char* kindName(Ent::Kind k) { return k == Ent::Point ? "a point" : k == Ent::Plane ? "a plane" : "an axis"; }
-
 // A round face's or circle's axis has no preferred sense: point it the way of its largest
 // component, so signed angles about it read the same every rebuild ("y" for a vertical pin).
 Vec3 canonicalAxis(Vec3 d) {
@@ -74,6 +74,7 @@ struct Mate {
   int index = 0;
   std::string type;
   std::string a, b;   // the parts the two sides are on ("world" for the world datum)
+  std::vector<int> chainA, chainB;  // movers carrying each side, inner to outer
   Ent ea, eb;         // as placed, before the solve
   double value = 0, lo = 0, hi = 0;
   double sigma = 1;   // directions: +1 aligned, -1 opposed
@@ -98,7 +99,7 @@ void perp(Vec3 v, Vec3 axis, std::vector<double>& r) {
   r.push_back(e.z);
 }
 
-// Dense helpers: symmetric eigen decomposition (Jacobi) and a linear solve.
+// Symmetric eigen decomposition (Jacobi) for reporting degrees of freedom.
 void jacobiEigen(std::vector<double> A, size_t n, std::vector<double>& values, std::vector<double>& vectors) {
   vectors.assign(n * n, 0);
   for (size_t i = 0; i < n; ++i) vectors[i * n + i] = 1;
@@ -133,32 +134,6 @@ void jacobiEigen(std::vector<double> A, size_t n, std::vector<double>& values, s
   }
   values.resize(n);
   for (size_t i = 0; i < n; ++i) values[i] = A[i * n + i];
-}
-
-bool solveLinear(std::vector<double> A, std::vector<double> b, size_t n, std::vector<double>& x) {
-  for (size_t c = 0; c < n; ++c) {
-    size_t piv = c;
-    for (size_t r = c + 1; r < n; ++r)
-      if (std::abs(A[r * n + c]) > std::abs(A[piv * n + c])) piv = r;
-    if (std::abs(A[piv * n + c]) < 1e-300) return false;
-    if (piv != c) {
-      for (size_t k = 0; k < n; ++k) std::swap(A[c * n + k], A[piv * n + k]);
-      std::swap(b[c], b[piv]);
-    }
-    for (size_t r = c + 1; r < n; ++r) {
-      const double f = A[r * n + c] / A[c * n + c];
-      if (f == 0) continue;
-      for (size_t k = c; k < n; ++k) A[r * n + k] -= f * A[c * n + k];
-      b[r] -= f * b[c];
-    }
-  }
-  x.assign(n, 0);
-  for (size_t i = n; i-- > 0;) {
-    double s = b[i];
-    for (size_t k = i + 1; k < n; ++k) s -= A[i * n + k] * x[k];
-    x[i] = s / A[i * n + i];
-  }
-  return true;
 }
 
 std::string vecText(Vec3 v) {
@@ -217,7 +192,23 @@ Frame placeFrame(const std::vector<PlaceStep>& steps) {
   return f;
 }
 
-void Engine::applyMates(const Document& doc, RebuildResult& res, std::map<std::string, State>& states, std::vector<Shape>& bodies) {
+DragResult Engine::dragParts(const Document& doc, const RebuildResult& last, const DragRequest& req) {
+  RebuildResult res;
+  res.parts = last.parts;
+  res.parameters = last.parameters;
+  res.partParameters = last.partParameters;
+  std::map<std::string, State> states;  // each part's face owners: its slice of the build's faces
+  for (const PartResult& pr : res.parts)
+    if (pr.faceStart >= 0 && size_t(pr.faceStart + pr.faceCount) <= last.faceOwner.size())
+      states[pr.id].faceOwner.assign(last.faceOwner.begin() + pr.faceStart, last.faceOwner.begin() + pr.faceStart + pr.faceCount);
+  std::vector<Shape> bodies;
+  DragResult out;
+  applyMates(doc, res, states, bodies, &req, &out);
+  return out;
+}
+
+void Engine::applyMates(const Document& doc, RebuildResult& res, std::map<std::string, State>& states, std::vector<Shape>& bodies,
+                        const DragRequest* drag, DragResult* dragOut) {
   res.mates.clear();
   size_t bodyIndex = 0;
   std::map<std::string, size_t> bodyOf;
@@ -228,13 +219,17 @@ void Engine::applyMates(const Document& doc, RebuildResult& res, std::map<std::s
   std::map<std::string, const Part*> partOf;
   for (const Part& p : doc.parts) partOf[p.id] = &p;
 
-  // Datums where each part was placed.
+  // Datums where each part was placed (a drag: where the last solve, or the drag so far, put them).
   for (const Part& p : doc.parts) {
+    if (drag) break;
     try {
       result[p.id]->frame = placeFrame(placementChain(doc, res, p));
     } catch (const std::exception&) {
     }
   }
+  if (drag)
+    for (const auto& [id, f] : drag->start)
+      if (result.count(id)) result[id]->frame = f;
   auto hasMates = [](const Part& p) { return p.placement.contains("mates") && p.placement["mates"].is_array() && !p.placement["mates"].empty(); };
   bool any = false;
   for (const Part& p : doc.parts) any = any || hasMates(p);
@@ -251,7 +246,7 @@ void Engine::applyMates(const Document& doc, RebuildResult& res, std::map<std::s
       movers.push_back({p.id, {}});
     }
   }
-  if (!any) return;
+  if (!any && !drag) return;
   // Each part's chain of movers: its own, then its parents' (a sub-assembly moves as one).
   auto chainOf = [&](const std::string& id) {
     std::vector<int> chain;
@@ -262,6 +257,81 @@ void Engine::applyMates(const Document& doc, RebuildResult& res, std::map<std::s
     }
     return chain;
   };
+  // A drag moves the dragged part's movers and every mover mated to them, the rest stay put.
+  auto matedParts = [&](const Part& p, const json& m, std::string& a, std::string& b) {
+    if (!m.is_object() || !m.contains("to") || !m["to"].is_object() || m.value("suppressed", false)) return false;
+    a = m.value("of", p.id);
+    b = m["to"].value("part", "");
+    return true;
+  };
+  if (drag) {
+    if (!partOf.count(drag->part)) { dragOut->why = "no part " + drag->part; return; }
+    std::vector<int> c = chainOf(drag->part);
+    if (c.empty()) {  // no mover: the top of its sub-assembly moves freely, unless it is held
+      const Part* top = partOf[drag->part];
+      while (!top->in.empty() && partOf.count(top->in)) top = partOf[top->in];
+      auto inside = [&](const std::string& id) {
+        for (const Part* q = partOf.count(id) ? partOf[id] : nullptr; q; q = !q->in.empty() && partOf.count(q->in) ? partOf[q->in] : nullptr)
+          if (q == top) return true;
+        return false;
+      };
+      bool held = top->placement.contains("fixed") && top->placement["fixed"].is_boolean() && top->placement["fixed"].get<bool>();
+      for (const Part& p : doc.parts) {
+        if (held || !hasMates(p) || inside(p.id)) continue;
+        for (const json& m : p.placement["mates"]) {
+          std::string a, b;
+          if (matedParts(p, m, a, b) && inside(b)) held = true;
+        }
+      }
+      const std::string name = top->name.empty() ? top->id : top->name;
+      if (held) { dragOut->why = name + " is fixed: other parts are mated to it"; return; }
+      moverOf[top->id] = int(movers.size());
+      movers.push_back({top->id, {}});
+      c = chainOf(drag->part);
+    }
+    dragOut->mover = movers[size_t(c.front())].id;
+    // A part its mates fully define (the last solve found no motion left) cannot move, and
+    // neither can what is only mated through it: those stay out of the solve.
+    auto stuck = [&](int i) { return result[movers[size_t(i)].id]->dof == 0; };
+    bool any = false;
+    for (int i : c) any = any || !stuck(i);
+    if (!any) {
+      const Part* me = partOf[drag->part];
+      dragOut->why = (me->name.empty() ? me->id : me->name) + " is fully defined by its mates";
+      dragOut->mover.clear();
+      return;
+    }
+    std::set<int> keep;
+    for (int i : c)
+      if (!stuck(i)) keep.insert(i);
+    for (bool grew = true; grew;) {
+      grew = false;
+      for (const Part& p : doc.parts) {
+        if (!hasMates(p)) continue;
+        for (const json& m : p.placement["mates"]) {
+          std::string a, b;
+          if (!matedParts(p, m, a, b)) continue;
+          std::vector<int> both = partOf.count(a) ? chainOf(a) : std::vector<int>{};
+          if (b != "world" && partOf.count(b))
+            for (int i : chainOf(b)) both.push_back(i);
+          bool touches = false;
+          for (int i : both) touches = touches || keep.count(i);
+          if (touches)
+            for (int i : both)
+              if (!stuck(i)) grew = keep.insert(i).second || grew;
+        }
+      }
+    }
+    std::vector<Mover> kept;
+    std::map<std::string, int> keptOf;
+    for (size_t i = 0; i < movers.size(); ++i)
+      if (keep.count(int(i))) {
+        keptOf[movers[i].id] = int(kept.size());
+        kept.push_back(movers[i]);
+      }
+    movers = std::move(kept);
+    moverOf = std::move(keptOf);
+  }
   // Pivots: the middle of everything a mover carries.
   double size = 10;
   for (Mover& m : movers) {
@@ -280,6 +350,9 @@ void Engine::applyMates(const Document& doc, RebuildResult& res, std::map<std::s
   // turn of one radian counts like a move of Lp mm: heavy, so what the mates leave free keeps the
   // orientation it was placed in.
   const double L = std::max(10.0, size / 2), Lp = 100 * L;
+  if (drag)  // the dragged mover turns about the point under the mouse
+    for (Mover& m : movers)
+      if (m.id == dragOut->mover) m.pivot = drag->grab;
 
   // ---- the mates, with their two sides as placed ----
   auto entity = [&](const std::string& partId, const json& spec, const Params& params) -> Ent {
@@ -328,6 +401,10 @@ void Engine::applyMates(const Document& doc, RebuildResult& res, std::map<std::s
       ++index;
       const std::string type = m.value("type", "coincident");
       const std::string label = p.id + " mate " + std::to_string(index) + " (" + type + ")";
+      if (m.is_object() && m.value("suppressed", false)) {  // kept in the file, not solved
+        if (!drag) res.mates.push_back({p.id, index, type, true, "suppressed"});
+        continue;
+      }
       try {
         if (!m.contains("face") || !m.contains("to") || !m["to"].is_object())
           throw FeatureError("a mate needs \"face\" and \"to\": {\"part\", \"face\"}");
@@ -335,6 +412,7 @@ void Engine::applyMates(const Document& doc, RebuildResult& res, std::map<std::s
         if (other != "world" && !result.count(other)) throw FeatureError("no part \"" + other + "\" to mate to");
         if (!result.count(mine)) throw FeatureError("no part \"" + mine + "\"");
         if (other == mine) throw FeatureError("a part cannot mate to itself");
+        if (drag && chainOf(mine).empty() && (other == "world" || chainOf(other).empty())) continue;  // neither side moves
         auto make = [&](const std::string& t, const json& fa, const json& fb) {
           Mate x;
           x.label = label;
@@ -343,6 +421,8 @@ void Engine::applyMates(const Document& doc, RebuildResult& res, std::map<std::s
           x.type = t;
           x.a = mine;
           x.b = other;
+          x.chainA = chainOf(mine);
+          if (other != "world") x.chainB = chainOf(other);
           x.ea = entity(mine, fa, params);
           x.eb = entity(other, fb, params);
           return x;
@@ -431,10 +511,12 @@ void Engine::applyMates(const Document& doc, RebuildResult& res, std::map<std::s
   struct Pose {
     Vec3 w, t;
   };
+  auto pose = [&](const std::vector<double>& x, size_t j) {
+    return Pose{Vec3{x[j], x[j + 1], x[j + 2]} * (1 / Lp), Vec3{x[j + 3], x[j + 4], x[j + 5]}};
+  };
   auto poses = [&](const std::vector<double>& x) {
     std::vector<Pose> out(movers.size());
-    for (size_t i = 0; i < movers.size(); ++i)
-      out[i] = {Vec3{x[6 * i], x[6 * i + 1], x[6 * i + 2]} * (1 / Lp), Vec3{x[6 * i + 3], x[6 * i + 4], x[6 * i + 5]}};
+    for (size_t i = 0; i < movers.size(); ++i) out[i] = pose(x, 6 * i);
     return out;
   };
   auto movePoint = [&](Vec3 p, const std::vector<int>& chain, const std::vector<Pose>& ps) {
@@ -451,28 +533,26 @@ void Engine::applyMates(const Document& doc, RebuildResult& res, std::map<std::s
     if (it == chains.end()) it = chains.emplace(id, id == "world" ? std::vector<int>{} : chainOf(id)).first;
     return it->second;
   };
-  auto place = [&](const Ent& e, const std::string& part, const std::vector<Pose>& ps) {
-    const std::vector<int>& c = chainFor(part);
+  auto place = [&](const Ent& e, const std::vector<int>& c, const std::vector<Pose>& ps) {
     return Ent{e.kind, movePoint(e.p, c, ps), e.kind == Ent::Point ? Vec3{} : moveDir(e.d, c, ps)};
   };
   auto angleOf = [](Vec3 a, Vec3 b) { return std::acos(std::max(-1.0, std::min(1.0, dot(a, b)))) * 180 / kPi; };
   auto mateResidual = [&](const Mate& m, const std::vector<Pose>& ps, std::vector<double>& r) {
-    const Ent A = place(m.ea, m.a, ps), B = place(m.eb, m.b, ps);
     if (m.type == "lock") {
-      const std::vector<int>&ca = chainFor(m.a), &cb = chainFor(m.b);
       for (const Vec3& q : m.lockPoints) {
-        const Vec3 e = movePoint(q, ca, ps) - movePoint(q, cb, ps);
+        const Vec3 e = movePoint(q, m.chainA, ps) - movePoint(q, m.chainB, ps);
         r.push_back(e.x);
         r.push_back(e.y);
         r.push_back(e.z);
       }
       return;
     }
+    const Ent A = place(m.ea, m.chainA, ps), B = place(m.eb, m.chainB, ps);
     if (m.type == "parallel") return dirResidual(A.d, B.d, m.sigma, L, r);
     const bool angular = m.type == "perpendicular" || m.type == "angle" || m.type == "limit_angle";
     if (angular && m.about) {
       // Signed, about the axis: from b's direction to a's, both seen along the axis.
-      const Ent X = place(m.ax, m.b, ps);
+      const Ent X = place(m.ax, m.chainB, ps);
       const double v = std::atan2(dot(cross(B.d, A.d), X.d), dot(B.d, A.d)) * 180 / kPi;
       auto wrap = [](double d) { return std::remainder(d, 360.0); };
       double e = 0;
@@ -539,6 +619,28 @@ void Engine::applyMates(const Document& doc, RebuildResult& res, std::map<std::s
       }
     }
   };
+  // A drag: the grabbed point is pulled (lightly, so the mates win) onto the mouse's ray.
+  bool pull = drag != nullptr;
+  const double pullWeight = 0.05;
+  std::vector<std::vector<int>> turns;
+  if (drag) for (const auto& id : drag->synchronizedTurns)
+    if (partOf.count(id) && !chainFor(id).empty()) turns.push_back(chainFor(id));
+  auto pullResidual = [&](const std::vector<Pose>& ps, std::vector<double>& r) {
+    const Vec3 v = movePoint(drag->grab, chainFor(drag->part), ps) - drag->rayPoint;
+    const Vec3 e = v - drag->rayDir * dot(v, drag->rayDir);
+    r.push_back(e.x * pullWeight);
+    r.push_back(e.y * pullWeight);
+    r.push_back(e.z * pullWeight);
+    // Repeated links can take opposite branches at dead center. Prefer the
+    // same incremental rotation during the mouse pull, then project onto the
+    // actual mates alone. Comparing world basis vectors also handles parents.
+    for (size_t i = 1; i < turns.size(); ++i) {
+      for (Vec3 axis : {Vec3{1,0,0}, Vec3{0,1,0}, Vec3{0,0,1}}) {
+        const Vec3 d = (moveDir(axis, turns[i], ps) - moveDir(axis, turns[0], ps)) * (L * pullWeight);
+        r.insert(r.end(), {d.x, d.y, d.z});
+      }
+    }
+  };
   auto residuals = [&](const std::vector<double>& x, std::vector<double>& r, std::vector<size_t>* starts = nullptr) {
     r.clear();
     const std::vector<Pose> ps = poses(x);
@@ -547,6 +649,7 @@ void Engine::applyMates(const Document& doc, RebuildResult& res, std::map<std::s
       mateResidual(m, ps, r);
     }
     if (starts) starts->push_back(r.size());
+    if (pull) pullResidual(ps, r);
   };
   auto norm2 = [](const std::vector<double>& v) {
     double s = 0;
@@ -555,50 +658,82 @@ void Engine::applyMates(const Document& doc, RebuildResult& res, std::map<std::s
   };
 
   // ---- Levenberg-Marquardt from where the parts were placed: the smallest motion that works ----
-  auto jacobian = [&](const std::vector<double>& at, const std::vector<double>& r0) {
-    std::vector<double> J(r0.size() * n);
-    std::vector<double> xp = at, rp;
-    for (size_t j = 0; j < n; ++j) {
-      const double h = 1e-5;
-      xp[j] = at[j] + h;
-      residuals(xp, rp);
-      xp[j] = at[j];
-      for (size_t i = 0; i < r0.size(); ++i) J[i * n + j] = (rp[i] - r0[i]) / h;
+  // Each column affects only mates on the mover or its descendants. Include both
+  // sides, counting a common ancestor just once. The mouse target is the last block.
+  std::vector<std::vector<size_t>> affected(movers.size());
+  auto addSide = [&](const std::vector<int>& chain, size_t i) {
+    for (int mover : chain) {
+      auto& rows = affected[size_t(mover)];
+      if (rows.empty() || rows.back() != i) rows.push_back(i);
     }
+  };
+  for (size_t i = 0; i < mates.size(); ++i) {
+    addSide(mates[i].chainA, i);
+    addSide(mates[i].chainB, i);
+  }
+  if (drag) addSide(chainFor(drag->part), mates.size());
+  for (const auto& chain : turns) addSide(chain, mates.size());
+
+  using Sparse = Eigen::SparseMatrix<double>;
+  auto jacobian = [&](const std::vector<double>& at, const std::vector<double>& r0,
+                      const std::vector<size_t>& starts, bool omitLimits = false) {
+    Sparse J(r0.size(), n);
+    J.reserve(12 * r0.size());  // typically two moving parts per mate, six variables each
+    std::vector<double> xp = at, rp;
+    auto ps = poses(at);
+    for (size_t j = 0; j < n; ++j) {
+      const size_t mover = j / 6;
+      const double h = 1e-5;
+      xp[j] += h;
+      ps[mover] = pose(xp, 6 * mover);
+      J.startVec(j);
+      for (size_t i : affected[mover]) {
+        rp.clear();
+        if (i == mates.size()) {
+          if (!pull) continue;
+          pullResidual(ps, rp);
+        } else {
+          if (omitLimits && (mates[i].type == "limit_angle" || mates[i].type == "limit_distance")) continue;
+          mateResidual(mates[i], ps, rp);
+        }
+        for (size_t k = 0; k < rp.size(); ++k) {
+          const size_t row = starts[i] + k;
+          J.insertBack(row, j) = (rp[k] - r0[row]) / h;
+        }
+      }
+      xp[j] = at[j];
+      ps[mover] = pose(at, 6 * mover);
+    }
+    J.finalize();
     return J;
   };
   auto solve = [&](std::vector<double>& x) {
     std::vector<double> r;
-    residuals(x, r);
+    std::vector<size_t> starts;
+    residuals(x, r, &starts);
     double cost = norm2(r), lambda = 1e-3;
-    for (int iter = 0; iter < 200 && cost > 1e-20 && n > 0; ++iter) {
-      const std::vector<double> J = jacobian(x, r);
-      const size_t m = r.size();
-      std::vector<double> A(n * n, 0), g(n, 0);
-      for (size_t i = 0; i < m; ++i)
-        for (size_t a = 0; a < n; ++a) {
-          const double ja = J[i * n + a];
-          if (ja == 0) continue;
-          g[a] += ja * r[i];
-          for (size_t b = 0; b < n; ++b) A[a * n + b] += ja * J[i * n + b];
-        }
+    Eigen::SimplicialLDLT<Sparse> solver;
+    for (int iter = 0; iter < (drag ? 60 : 200) && cost > 1e-20 && n > 0; ++iter) {
+      const Sparse J = jacobian(x, r, starts);
+      const Sparse A = J.transpose() * J;
+      const Eigen::VectorXd g = J.transpose() * Eigen::Map<const Eigen::VectorXd>(r.data(), r.size());
+      // Keep explicit zeros in J so the pattern stays fixed even when a limit engages.
+      if (iter == 0) solver.analyzePattern(A);
       bool improved = false;
       for (int tries = 0; tries < 30; ++tries) {
-        std::vector<double> M = A, step, minusG(n);
-        for (size_t a = 0; a < n; ++a) {
-          M[a * n + a] += lambda;  // plain damping: steps tend to the smallest motion
-          minusG[a] = -g[a];
-        }
-        if (!solveLinear(M, minusG, n, step)) {
+        solver.setShift(lambda);
+        solver.factorize(A);
+        if (solver.info() != Eigen::Success) {
           lambda *= 10;
           continue;
         }
+        const Eigen::VectorXd step = solver.solve(-g);
         std::vector<double> xn(n), rn;
         for (size_t a = 0; a < n; ++a) xn[a] = x[a] + step[a];
         residuals(xn, rn);
         const double cn = norm2(rn);
         if (cn < cost) {
-          const double moved = norm2(step);
+          const double moved = step.squaredNorm();
           x = xn;
           r = rn;
           cost = cn;
@@ -615,6 +750,23 @@ void Engine::applyMates(const Document& doc, RebuildResult& res, std::map<std::s
   };
   std::vector<double> x(n, 0), r;
   double cost = solve(x);
+  if (drag) {
+    pull = false;
+    solve(x);  // then the mates exactly, by the smallest motion from there
+    const std::vector<Pose> ps = poses(x);
+    for (const PartResult& pr : res.parts) {
+      const std::vector<int>& c = chainFor(pr.id);
+      if (c.empty()) continue;
+      Frame f = pr.frame;
+      f.origin = movePoint(f.origin, c, ps);
+      f.xdir = moveDir(f.xdir, c, ps);
+      f.ydir = moveDir(f.ydir, c, ps);
+      f.normal = moveDir(f.normal, c, ps);
+      const Vec3 d = f.origin - pr.frame.origin, dx = f.xdir - pr.frame.xdir, dn = f.normal - pr.frame.normal;
+      if (dot(d, d) + dot(dx, dx) * L * L + dot(dn, dn) * L * L > 1e-12) dragOut->frames[pr.id] = f;  // only what moved
+    }
+    return;
+  }
   // Stuck (a mate that starts exactly where it cannot tell which way to go, like an angle mate
   // between faces that face each other): start again from small nudges, keep the best.
   unsigned seed = 12345;
@@ -673,17 +825,10 @@ void Engine::applyMates(const Document& doc, RebuildResult& res, std::map<std::s
         }
     }
   } else if (n > 0 && !framesOnly_) {
-    std::vector<double> J = jacobian(x, r);
-    const size_t m = r.size();
     // Limits never take a degree of freedom away (the part can still move off the stop).
-    for (size_t i = 0; i < mates.size(); ++i)
-      if (mates[i].type == "limit_angle" || mates[i].type == "limit_distance")
-        for (size_t k = starts[i]; k < starts[i + 1]; ++k)
-          for (size_t a = 0; a < n; ++a) J[k * n + a] = 0;
-    std::vector<double> A(n * n, 0);
-    for (size_t i = 0; i < m; ++i)
-      for (size_t a = 0; a < n; ++a)
-        for (size_t b = 0; b < n; ++b) A[a * n + b] += J[i * n + a] * J[i * n + b];
+    const Sparse J = jacobian(x, r, starts, true);
+    const Eigen::MatrixXd normal(J.transpose() * J);
+    std::vector<double> A(normal.data(), normal.data() + n * n);
     std::vector<double> values, vectors;
     jacobiEigen(A, n, values, vectors);
     double top = 1;

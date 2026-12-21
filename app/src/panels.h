@@ -28,6 +28,26 @@ public:
   explicit FeatureTree(QWidget* parent = nullptr);
   void refresh(const cad::json& doc, BuildPtr build, const QSet<QString>& aiChanged);
   void collapseParts(const cad::json& doc);
+  // The folder of the open file: reference imports (another .cad.json) open their part's own
+  // feature tree in place, read from there.
+  void setBaseDir(const QString& dir) { baseDir_ = dir; }
+  // The rows shown now, top to bottom (kind, name, depth, type): what UI tests check.
+  cad::json visibleRows() const;
+  // Opens / closes the first row (part, group, folder or imported tree) whose name starts with
+  // this text, as its chevron does. False when there is none. For UI tests.
+  bool toggleRow(const QString& name);
+  // Open a sub-assembly, part or copies group in the tree (SolidWorks' Open / Edit in context,
+  // for the tree only): only its rows show, under a breadcrumb. "" = the whole model. The 3D
+  // view does not change (Isolate does that).
+  // Isolate: only these parts' rows (and the rows they sit in) show; empty = all.
+  void setIsolated(const QStringList& parts);
+  void enterScope(const QString& key);
+  QString scope() const { return scope_; }
+  bool enterRow(const QString& name);  // enterScope on the row named so (UI tests)
+  int depthOffset() const { return scopeDepth_; }
+  // A part's row, shown: its sub-assemblies and copies group open, scrolled to, selected.
+  void revealPart(const QString& id);
+  QStringList scopeParts() const;  // the parts inside the entered scope (empty: none entered)
   void setPartCollapsed(const QString& id, bool collapsed);
   QStringList collapsedParts() const;
   QStringList datumIds() const;
@@ -40,6 +60,7 @@ public:
   void setPartStates(const QSet<QString>& hidden, const QSet<QString>& transparent);
   QStringList selectedIds() const;
   QString selectedDatum() const;  // a selected XY / XZ / YZ row ("" = none)
+  QStringList designDrivers() const;
   QRect rowRect(const QString& id) const;  // that row (feature or reference plane) in viewport coordinates
   QPair<QString, QString> editTargets(const QString& id) const;
   int numberOf(const QString& featureId) const;  // the #number shown in the tree (0 = none)
@@ -47,6 +68,8 @@ public:
 
 signals:
   void selectionIds(const QStringList& ids);
+  void dimensionsRequested(const QString& id);
+  void parameterRequested(const QString& key);
   void editFeatureRequested(const QString& id);
   void editSketchRequested(const QString& id);
   void editOps(const OpList& ops, const QString& label);
@@ -60,6 +83,9 @@ signals:
   void partsSelected(const QStringList& parts);  // Shift / Ctrl click on part rows
   void countChanged(int features, int meshes, int sheets);
   void datumVisibilityChanged(const QString& id, bool visible);
+  // The scope entered: names and keys from the top level down to it (empty = the whole model).
+  void scopeChanged(const QStringList& names, const QStringList& keys);
+  void openPartFile(const QString& path);  // an imported part's own .cad.json
 
 protected:
   void dropEvent(QDropEvent* e) override;
@@ -86,8 +112,17 @@ private:
   QStringList selectedParts() const;  // part rows selected now
  private:
   void applyCollapse();
+  void addSourceTree(QTreeWidgetItem* importRow, const cad::json& f, const QString& dir, QStringList ancestors, int depth,
+                     const QString& key, int nesting);
   void toggleCollapsed(const QString& key);
-  QSet<QString> collapsed_;  // part / folder rows that are closed (kept across refreshes)
+  QSet<QString> collapsed_{"design"};  // part / folder rows that are closed (kept across refreshes)
+  QSet<QString> seenKeys_;   // copies groups and imported trees seen so far: they start closed
+  QString baseDir_;
+  QSet<QString> isolated_;  // isolated parts (with what is inside them)
+  QString scope_;       // the entered row's header key ("" = whole model)
+  int scopeDepth_ = 0;  // its depth: rows inside draw that much further left
+  bool chevronHit(const QTreeWidgetItem* it) const;  // the mouse is on that row's chevron
+  void addMatesFolder(const cad::json& doc, const std::vector<int>& kids, const QString& parentId, int depth, const QStringList& ancestors);
   QString filter_;           // the search box: only rows whose name, type or id has it
   bool partHasBoard(const QString& id) const;
   cad::json lastDoc_;        // the document shown (folder menus need every feature's folder)
@@ -106,6 +141,7 @@ public:
 
 signals:
   void editOps(const OpList& ops, const QString& label);
+  void modifyRequested(QString id, QString path, QPoint at);
   void repairRequested(const QString& id);
 
 private:
@@ -133,8 +169,10 @@ public:
 
 signals:
   void editOps(const OpList& ops, const QString& label);
+  void parameterRequested(const QString& key);
 
 private:
+  cad::json doc_;
   static cad::json paramOp(const QString& label, const cad::json& value);
   QTableWidget* table_;
   bool refreshing_ = false;

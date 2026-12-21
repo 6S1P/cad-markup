@@ -101,12 +101,12 @@ A feature can also carry `"warning"` (it worked, but probably not as meant, e.g.
 that removes nothing). Exit code: `0` all features ok, `1` some feature failed (the body
 is still built from the others), `2` the file could not be used (`{"ok": false, "error": ...}`).
 
-The report also lists `"lint"`: modeling-practice hints read from the document, never
-errors: `{"feature", "rule", "message"}` with rule `unnamed` (no name), `fillet-mid-tree`
-(material added after a fillet/chamfer of the same part), `cosmetic-reference` (a feature that
-refers to a fillet/chamfer, e.g. a sketch on its face), `repeated-value` (the same number typed
-in 3+ features: make it a parameter) and `value-in-parts` (the same number typed in 2+ parts:
-make it a parameter or a skeleton sketch).
+The report lists `lint` findings with feature ID, rule, message and severity. Errors
+indicate invalid expressions or sketches. Warnings flag fragile references, sketch
+freedom or conflicting constraints. Suggestions flag generic names, large sketches,
+possible pattern opportunities, repeated values and feature order. Repeated dimensions
+can be coincidental. Heuristics never reject or modify the model. Rebuild failures
+and invalid dependency order also appear through the normal build and parser errors.
 
 `--mesh` writes `{"positions": [...], "normals": [...], "indices": [...], "faces":
 [{"start", "count", "feature"}]}`: triangle index ranges per B-rep face plus the feature
@@ -396,7 +396,9 @@ A document can hold several parts. List them in `"parts"` and give each feature 
   its parent. The report gives each mated part `dof` and `motion` ("fully defined", "turns about
   [0, 1, 0]", "2 degrees of freedom left") and lists every mate with `ok`. Mates that cannot all
   hold are an error on the parts ("mates conflict (over-defined) ... cannot all hold") and
-  nothing moves.
+  nothing moves. `Engine::dragParts` is a mouse drag on a rebuilt assembly: the grabbed point is
+  pulled onto the mouse's ray while the mates keep holding, so only what they leave free moves
+  (fully defined and fixed parts stay; a part without mates that nothing is mated to is free).
 - Doc op: `{"op": "parts", "value": [...]}` sets the list (a part still used by features
   can't be removed). Move a feature with `{"op": "set", "id", "path": "part", "value": "lid"}`.
 
@@ -452,6 +454,21 @@ addition reports the nearest current midpoint and asks before using that differe
 exclusion is only a warning and is never moved automatically. This keeps manual additions and
 exclusions visible instead of silently changing which edges are rounded.
 
+### Elastic properties of assembly parts
+
+A part can store a material and its in-plane elastic properties independently of
+the geometry. For example, the following part uses illustrative carbon values.
+
+```json
+{"id":"strip", "material":"Carbon fiber (quasi-isotropic)",
+ "elastic":{"youngMPa":50000, "poisson":0.30}}
+```
+
+Density comes from the shared materials table. The desktop plate preview uses
+the per-part modulus and Poisson ratio. It keeps the mesh, current deformation,
+contact choices and grip state outside the document. See
+[Live plate FEA](../app/README.md#live-plate-fea) for assumptions and limitations.
+
 ## How rebuilds work
 
 1. Parameters are evaluated.
@@ -467,11 +484,56 @@ exclusions visible instead of silently changing which edges are rounded.
 
 ### Flex test
 
-`--flex` pushes every plain-number parameter to -20 % and +20 % (`--flex-range name=low:high`,
-repeatable, sets the ranges instead), rebuilds each case and adds `"flex"` to the report:
-`{"ok", "nominal_failed", "nominal_overlaps", "cases": [{"parameter", "value", "ok", "failed"?,
-"overlaps"?: [{"a", "b", "volume"}]}]}`. A case lists only features that fail there but not at
-the nominal values, and part overlaps that are new or bigger (mm³ shared by two placed parts).
+Automatic flex changes each independent numeric driver separately. Use `design.parameters`
+to specify endpoints, mark whole numbers or exclude fixed interfaces. Otherwise a nonzero
+value gets ±20% and an integer gets ±1 (direct pattern counts have a lower limit of 2).
+Repeated `--flex-range name=low:high` arguments explicitly select drivers and override
+automatic exclusions. Qualify part-local names as `part.name`. The nominal case and the
+two endpoints report failures, measured checks and new or increased part overlap in mm³.
+An existing nominal failure also fails the report. An empty case list means no variation
+was tested. A flex run does not change the document.
+
+### Design metadata and measurements
+
+Version 1 files can include an optional `design` object, editable with the `meta` operation
+using key `design`. Merge existing settings first. The engine still takes geometry values
+from `parameters` and feature definitions. For example, a document with a numeric `pitch`,
+a derived `half_pitch`, a fixed `bolt_d` and a feature named by ID `bolts` could include
+
+```json
+{
+  "design": {
+    "parameters": {
+      "pitch": {"label": "Motor bolt spacing", "unit": "mm", "range": [40, 50]},
+      "bolt_d": {"fixed": true},
+      "half_pitch": {"show": false}
+    },
+    "checks": [
+      {"feature": "bolts", "measure": "pitch", "equals": "pitch"},
+      {"feature": "bolts", "measure": "center_x", "equals": 0}
+    ]
+  }
+}
+```
+
+`show` defaults to true for numbers and false for formulas. `integer` requests whole
+flex values. `fixed` only excludes automatic variations. Bounds are test cases, not input
+limits. Check targets (`equals`, `min`, `max`) and `tolerance` (default 0.001) can be
+expressions in the feature's parameter scope. Measurements use final placed geometry.
+
+- `width`, `depth`, `height` measure world X, Y, Z extents of the owning part.
+  `solids` and `volume` measure that entire part too.
+- `cylinders` counts surviving cylindrical faces owned by the feature. `diameter`
+  requires uniform radii. `pitch` requires exactly two parallel cylinder axes.
+  `center_x` and `center_y` average the axis positions of Z-aligned cylinders.
+- A missing feature, unsupported measure or ambiguous diameter or pitch fails the check.
+  Split faces and later features can change ownership. Passing these checks does not
+  establish through depth, wall clearance, manufacturability or fit under all conditions.
+
+See [motor mount](examples/motor_mount.cad.json), [bearing housing](examples/bearing_housing.cad.json)
+and [ribbed support](examples/ribbed_support.cad.json). Regression tests also use the
+existing bracket, enclosure and box-and-lid assembly without converting them.
+
 ### Parallel parts
 
 Parts don't depend on each other, so `Engine::setParallel(makeKernel, threads)` builds them at

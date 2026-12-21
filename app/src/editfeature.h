@@ -35,6 +35,7 @@ public:
   QString pickKind() const;
 
 signals:
+  void modifyRequested(QString id, QString path, QPoint at);
   void editOps(const OpList& ops, const QString& label);
   void accepted();
   void cancelled();
@@ -91,6 +92,7 @@ private:
   QMap<QString, QLineEdit*> edits_;
   QMap<QString, QLabel*> evaluated_;
   QMap<QString, QWidget*> containers_;
+  QSet<QWidget*> inactive_;
   QMap<QString, QString> originals_;
   QSet<QString> pending_, numeric_;
 };
