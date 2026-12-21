@@ -132,8 +132,12 @@ public:
     makeKernel_ = std::move(makeKernel);
     threads_ = std::max(1, threads);
   }
+  // Frames only: mates move each part's frame but not its solid, and free degrees of freedom are
+  // not worked out. For motion sweeps (poses.h), where only where the parts go matters.
+  void setFramesOnly(bool on) { framesOnly_ = on; }
 
 private:
+  bool framesOnly_ = false;
   std::function<void(int, int)> progress_;
   const std::atomic<bool>* cancel_ = nullptr;
   std::atomic<int> done_{0};

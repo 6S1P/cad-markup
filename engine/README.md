@@ -73,7 +73,7 @@ packages are listed. Works with OCCT 7.6 (Ubuntu) and 7.9 (MSYS2).
 ## CLI
 
 ```sh
-cadengine model.cad.json [--step out.step] [--stl out.stl] [--mesh out.json] [--step-cache dir]
+cadengine model.cad.json [--step out.step] [--stl out.stl] [--mesh out.json] [--step-cache dir] [--motion name=from:to[:steps]]
 ```
 
 Prints a JSON report on stdout:
@@ -110,7 +110,19 @@ make it a parameter or a skeleton sketch).
 
 `--mesh` writes `{"positions": [...], "normals": [...], "indices": [...], "faces":
 [{"start", "count", "feature"}]}`: triangle index ranges per B-rep face plus the feature
-that owns each face, so a viewer maps a click to a face and then to the feature to edit.
+that owns each face, so a viewer maps a click to a face and then to the feature to edit. An
+assembly also gets `"parts": [{"id", "name", "face_start", "face_count", "frame"}]`: each part's
+range in `faces` and its datum as placed (`frame` = 12 numbers: origin, then its x, y and z axes
+in world coordinates), so a viewer can move parts on their own.
+
+`--motion name=from:to[:steps]` (with `--mesh`) drives the shared parameter `name` (say the
+angle of an `angle` mate, i.e. a hinge) from `from` to `to` in `steps` steps (default 12),
+solves the mates at each, and adds `"motion": {"parameter", "values", "ok", "errors"?,
+"frames": {part id: [frame per step]}}` to the mesh. Linkages follow (a strut between two arms
+moves as the mates make it). Parts whose features do not use the parameter come from the cache,
+so a step costs about one mate solve. A viewer plays the motion back by blending the frames: a
+part at a step is moved by `frame(step) * frame(placed)^-1`. The phone viewer (`cad-viewer`)
+uses it for its fold slider.
 
 `--step-cache dir` keeps a binary copy of every STEP file it imports in `dir` (keyed by the
 file's path, size and date), so the next import of the same file loads 4-5x faster. The app
