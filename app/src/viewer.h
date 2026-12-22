@@ -176,6 +176,7 @@ public:
   void setPartHidden(const QString& id, bool on);
   void setPartTransparent(const QString& id, bool on);
   void showAllParts();
+  void restorePartStates(const QSet<QString>& hidden, const QSet<QString>& transparent);
   // Exploded view: each part's drawing moved by its offset (display only; empty = collapse).
   void setExplode(const QHash<QString, cad::Vec3>& offsets);
   int explodedParts() const { return int(explode_.size()); }

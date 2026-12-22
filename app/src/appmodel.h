@@ -91,6 +91,7 @@ signals:
   void busyChanged(bool busy);
   void dirtyChanged(bool dirty);
   void historyChanged();
+  void historyBranched();
 
 private:
   void changed(const QString& label);

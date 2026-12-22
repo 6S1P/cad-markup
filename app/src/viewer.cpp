@@ -1995,11 +1995,17 @@ void Viewer::dragTriad(int axis, const QPointF& from, const QPointF& to, bool ro
 }
 
 void Viewer::showAllParts() {
-  if (hiddenParts_.isEmpty() && transparentParts_.isEmpty()) return;
-  QSet<QString> affected = hiddenParts_;
-  affected.unite(transparentParts_);
-  hiddenParts_.clear();
-  transparentParts_.clear();
+  restorePartStates({}, {});
+}
+
+void Viewer::restorePartStates(const QSet<QString>& hidden, const QSet<QString>& transparent) {
+  const auto newlyHidden = hidden - hiddenParts_;
+  const auto affected = newlyHidden | (hiddenParts_ - hidden) |
+                        (transparent - transparentParts_) | (transparentParts_ - transparent);
+  if (affected.isEmpty()) return;
+  if (!newlyHidden.isEmpty() && !ctx_.IsNull()) ctx_->ClearSelected(false);
+  hiddenParts_ = hidden;
+  transparentParts_ = transparent;
   restylePartStates(true, affected);
 }
 

@@ -175,6 +175,7 @@ MainWindow::MainWindow() {
     if (rebuildShowAt_.isValid() && rebuildShowAt_.elapsed() > 400) { rebuildBar_->show(); stopRebuild_->show(); }
   });
   connect(model_, &AppModel::dirtyChanged, this, [this]() { updateTitle(); });
+  connect(model_, &AppModel::historyBranched, this, [this]() { visibilityRedo_.clear(); });
   connect(model_, &AppModel::historyChanged, this, &MainWindow::updateUndo);
   connect(markup_, &Markup::changed, this, &MainWindow::updateUndo);
   connect(&autosaveTimer_, &QTimer::timeout, this, &MainWindow::autosave);
@@ -1168,6 +1169,15 @@ json MainWindow::interactionState() const {
   for (const QString& id : tree_->selectedIds()) selected.push_back(id.toStdString());
   s["selected"] = selected;
   s["treeRows"] = tree_->visibleRows();
+  s["hiddenParts"] = json::array();
+  s["transparentParts"] = json::array();
+  for (const auto& id : viewer_->hiddenParts()) s["hiddenParts"].push_back(id.toStdString());
+  for (const auto& id : viewer_->transparentParts()) s["transparentParts"].push_back(id.toStdString());
+  s["isolated"] = isolated_;
+  s["modelDirty"] = model_->dirty();
+  s["undoEnabled"] = undoAct_->isEnabled();
+  s["redoEnabled"] = redoAct_->isEnabled();
+  s["undoLabel"] = undoAct_->text().toStdString();
   s["dimensionFeature"]=dimensions_->feature.toStdString();
   s["drivers"]=model_->doc().value("parameters",json::object());
   s["dimensions"]=json::array();
@@ -2127,6 +2137,7 @@ QString MainWindow::selectedPart() const {
 // through its own sub-assemblies), by their faces, so copies light up too.
 // Isolate in the tree too: only the isolated parts' rows, and a button to bring the rest back.
 void MainWindow::showIsolation(const QStringList& parts) {
+  isolationParts_ = parts;
   if (tree_) tree_->setIsolated(parts);
   if (exitIsolate_) {
     exitIsolate_->setVisible(!parts.isEmpty());
@@ -2914,12 +2925,12 @@ void MainWindow::buildMenu(QMenu* m) {
       if (viewer_->cancelDrafting()) return;
       if (!markup_->isEmpty()) { markup_->remove(markup_->marks().back().uid); return; }
     }
-    if (editStep(false)) return;
+    if (stepVisibility(false) || editStep(false)) return;
     if (!editId_.isEmpty()) closeEditForExternal("Edit closed before undo");
     model_->undo();
   });
   redoAct_ = add(editM, "Redo", QKeySequence(Qt::CTRL | Qt::Key_Y), [this]() {  // Ctrl+Shift+Z is Previous View
-    if (editStep(true)) return;
+    if (stepVisibility(true) || editStep(true)) return;
     if (!editId_.isEmpty()) closeEditForExternal("Edit closed before redo");
     model_->redo();
   });
@@ -5610,6 +5621,8 @@ void MainWindow::resetModelState() {
   if (dynamic_ || physics_) endPhysics();
   flash_ = {};  // a change flash of the old model must not compare against the new one
   dimensions_->clear();
+  visibilityUndo_.clear();
+  visibilityRedo_.clear();
   viewer_->resetForNewModel();
   exploded_ = false;
   isolated_ = false;
@@ -6410,14 +6423,16 @@ void MainWindow::newSheet() {
 // Undo takes back marks first while a markup tool is on (see the Undo action), so it is
 // available then even when the model has no history.
 void MainWindow::updateUndo() {
+  const auto* back = nextVisibility(false);
+  const auto* forward = nextVisibility(true);
   const cad::History& h = model_->history();
   bool marking = stageStack_ && stageStack_->currentWidget() == viewArea_ && viewer_->tool() != "select" && !markup_->isEmpty();
   const bool inEdit = !editId_.isEmpty();
-  undoAct_->setEnabled(h.canUndo() || marking || (inEdit && !editUndo_.empty()));
-  redoAct_->setEnabled(h.canRedo() || (inEdit && !editRedo_.empty()));
-  undoAct_->setText(marking ? "Undo the last mark" : inEdit && !editUndo_.empty() ? "Undo in this edit"
+  undoAct_->setEnabled(back || h.canUndo() || marking || (inEdit && !editUndo_.empty()));
+  redoAct_->setEnabled(forward || h.canRedo() || (inEdit && !editRedo_.empty()));
+  undoAct_->setText(marking ? "Undo the last mark" : back ? "Undo " + back->label : inEdit && !editUndo_.empty() ? "Undo in this edit"
                     : h.canUndo() ? "Undo " + QString::fromStdString(h.nextUndo()->label) : "Undo");
-  redoAct_->setText(inEdit && !editRedo_.empty() ? "Redo in this edit" : h.canRedo() ? "Redo " + QString::fromStdString(h.nextRedo()->label) : "Redo");
+  redoAct_->setText(forward ? "Redo " + forward->label : inEdit && !editRedo_.empty() ? "Redo in this edit" : h.canRedo() ? "Redo " + QString::fromStdString(h.nextRedo()->label) : "Redo");
 }
 
 // A "#3" link in the chat: select that feature in the tree and highlight it on the model.
@@ -6436,6 +6451,40 @@ bool MainWindow::selectFeatureNumber(int n) {
 }
 
 // ── Assemblies ────────────────────────────────────────────────────────────────────
+
+// Anchor view operations between document steps. They never enter the document,
+// trigger a rebuild, or turn a clean model into an unsaved one.
+MainWindow::Visibility MainWindow::visibility() const {
+  return {viewer_->hiddenParts(), viewer_->transparentParts(), isolationParts_};
+}
+
+void MainWindow::recordVisibility(const Visibility& before, const QString& label) {
+  const auto after = visibility();
+  if (before.hidden == after.hidden && before.transparent == after.transparent && before.isolation == after.isolation) return;
+  visibilityUndo_.push_back({model_->history().size(), label, before, after});
+  visibilityRedo_.clear();
+  updateUndo();
+}
+
+const MainWindow::VisibilityStep* MainWindow::nextVisibility(bool redo) const {
+  const auto& stack = redo ? visibilityRedo_ : visibilityUndo_;
+  return !stack.empty() && stack.back().depth == model_->history().size() ? &stack.back() : nullptr;
+}
+
+bool MainWindow::stepVisibility(bool redo) {
+  const auto* step = nextVisibility(redo);
+  if (!step) return false;
+  const auto state = redo ? step->after : step->before;
+  (redo ? visibilityUndo_ : visibilityRedo_).push_back(*step);
+  (redo ? visibilityRedo_ : visibilityUndo_).pop_back();
+  if (physics_) endPhysics();
+  viewer_->restorePartStates(state.hidden, state.transparent);
+  tree_->setPartStates(state.hidden, state.transparent);
+  isolated_ = !state.isolation.isEmpty();
+  showIsolation(state.isolation);
+  updateUndo();
+  return true;
+}
 
 void MainWindow::partAction(const QString& id, const QString& action) {
   if (action == "bambu") { openInBambu(id); return; }
@@ -6514,6 +6563,7 @@ void MainWindow::partAction(const QString& id, const QString& action) {
     return;
   }
   if (action == "isolate") {  // SolidWorks Isolate: only this part shown (Show all parts / Exit Isolate brings the rest back)
+    const auto before = visibility();
     // Several parts (a copies group: "a,b,c"), and everything inside a sub-assembly.
     QSet<QString> keep;
     for (const QString& one : id.split(',', Qt::SkipEmptyParts)) keep.insert(one);
@@ -6531,13 +6581,17 @@ void MainWindow::partAction(const QString& id, const QString& action) {
     tree_->setPartStates(viewer_->hiddenParts(), viewer_->transparentParts());
     isolated_ = true;
     showIsolation(QStringList(keep.begin(), keep.end()));
+    recordVisibility(before, "Isolate");
     noteStatus("Isolated " + id + ": Esc, or right-click > Exit Isolate, brings the others back");
     return;
   }
   if (action == "hide" || action == "show" || action == "transparent" || action == "opaque" || action == "showall") {
+    const auto before = visibility();
     if (action == "showall") { viewer_->showAllParts(); isolated_ = false; showIsolation({}); }
     else if (action == "hide" || action == "show") viewer_->setPartHidden(id, action == "hide");
     else viewer_->setPartTransparent(id, action == "transparent");
+    recordVisibility(before, action == "hide" ? "Hide part" : action == "show" ? "Show part" :
+                     action == "showall" ? "Show all parts" : action == "transparent" ? "Make transparent" : "Make opaque");
     tree_->setPartStates(viewer_->hiddenParts(), viewer_->transparentParts());
     return;
   }

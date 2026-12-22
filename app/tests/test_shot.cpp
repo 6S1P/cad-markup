@@ -1063,6 +1063,26 @@ int main(int argc, char** argv) {
             "view cube shown; Previous View goes back from Front to Top");
       check(commandRun("select-other", bracket, "view=front")["underCenter"].toArray().size() >= 2, "Select Other lists the faces behind the front one");
       check(commandRun("isolate", pf, "partaction=isolate:lid")["hiddenParts"].toArray() == QJsonArray({"box"}), "Isolate hides every other part");
+      const auto vis = commandRun("visibility-history", pf,
+          "partaction=transparent:lid;partaction=hide:box;partaction=hide:lid;partaction=hide:lid;"
+          "undo;checkpoint=one;redo;checkpoint=both;partaction=showall:;undo;checkpoint=restored;"
+          "undo;partaction=isolate:box;undo;checkpoint=branch;reload");
+      auto visibilityState = [&](const QString& name) {
+        QFile f(tmp.filePath("command-visibility-history-" + name + ".json"));
+        return f.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(f.readAll()).object() : QJsonObject();
+      };
+      for (const QString& name : {QString("one"), QString("branch")}) {
+        const auto state = visibilityState(name);
+        check(state["hiddenParts"].toArray() == QJsonArray({"box"}) &&
+              state["transparentParts"].toArray() == QJsonArray({"lid"}) &&
+              !state["isolated"].toBool() && !state["modelDirty"].toBool(),
+              "Undo restores earlier hidden and transparent parts without editing the model");
+      }
+      check(visibilityState("both")["hiddenParts"].toArray().size() == 2 &&
+            visibilityState("restored")["hiddenParts"].toArray().size() == 2,
+            "Redo hide and undo Show all parts");
+      check(vis["undoEnabled"] == false && vis["redoEnabled"] == false &&
+            vis["hiddenParts"].toArray().isEmpty(), "Reload resets visibility history");
       QJsonObject ctx = commandRun("edit-in-context", pf, "partaction=editpart:lid;select=box_sketch;fillet");
       const QJsonArray df = ctx["docFeatures"].toArray();
       check(ctx["activePart"].toString() == "lid" && ctx["transparentParts"].toArray() == QJsonArray({"box"}) &&

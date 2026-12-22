@@ -157,6 +157,21 @@ private:
   void setAppearance(const QColor& c);  // the selected features (or the picked faces' features, or the active part)  // configurations as a design table: rows = configurations, columns = parameters  // SolidWorks' Mass Properties: material, mass, center of gravity, moments
   cad::json lastMass_;
   bool isolated_ = false;
+  QStringList isolationParts_;
+  struct Visibility {
+    QSet<QString> hidden, transparent;
+    QStringList isolation;
+  };
+  struct VisibilityStep {
+    size_t depth;
+    QString label;
+    Visibility before, after;
+  };
+  std::vector<VisibilityStep> visibilityUndo_, visibilityRedo_;
+  Visibility visibility() const;
+  void recordVisibility(const Visibility& before, const QString& label);
+  const VisibilityStep* nextVisibility(bool redo) const;
+  bool stepVisibility(bool redo);
   void resetModelState();  // before another model loads: nothing of the last one carries over
   class QLineEdit* treeFilter_ = nullptr;
   // Tree breadcrumb: the scope entered in the tree, and the assemblies an "Open part" came from.
