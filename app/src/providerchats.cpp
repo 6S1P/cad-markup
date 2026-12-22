@@ -1,7 +1,11 @@
 #include "providerchats.h"
+#include <QImageReader>
+#include <QUrl>
 #include "claudeprocess.h"
 
 #include <QDateTime>
+#include <QBuffer>
+#include <QThread>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -96,11 +100,59 @@ QString visiblePrompt(QString text) {
   return text.trimmed();
 }
 
-static void append(Chat& c, bool mine, QString text) {
+static void append(Chat& c, bool mine, QString text, const QJsonObject& item = {}) {
   if (mine) text = visiblePrompt(text);
-  if (text.isEmpty()) return;
-  c.messages.append(Message{mine, text.left(16000)});
-  if (c.messages.size() > 40) c.messages.removeFirst();
+  Message m{mine, text, item["id"].toString()};
+  // Decode embedded attachments locally without requesting new images.
+  for (const auto& part : item["content"].toArray()) {
+    const auto obj = part.toObject();
+    if (obj["type"] != "image") continue;
+    auto url = obj["url"].toString();
+    const auto source=obj["source"].toObject();
+    if (url.isEmpty() && source["type"]=="base64")
+      url="data:"+source["media_type"].toString()+";base64,"+source["data"].toString();
+    static const QRegularExpression prefix("^data:image/(png|jpeg|webp);base64,");
+    auto match = prefix.match(url);
+    if (!match.hasMatch() || url.size()>12000000) continue;
+    QBuffer bytes;
+    bytes.setData(QByteArray::fromBase64(url.mid(match.capturedEnd()).toLatin1()));
+    bytes.open(QIODevice::ReadOnly);
+    QImageReader reader(&bytes, match.captured(1).toLatin1());
+    const auto size=reader.size();
+    if (size.isEmpty() || qint64(size.width())*size.height()>20000000) continue;
+    reader.setScaledSize(size.scaled(480,360,Qt::KeepAspectRatio));
+    m.preview=reader.read();
+    break;
+  }
+  if (!mine && !c.cwd.isEmpty()) {
+    // Show an existing local render, never fetch a URL or look outside
+    // the conversation's workspace. Keep the original markdown as text.
+    static const QRegularExpression image(R"(!\[[^\]]*\]\(([^)\n]+)\))");
+    const auto match=image.match(text);
+    auto path=QDir::fromNativeSeparators(QUrl::fromPercentEncoding(match.captured(1).toUtf8()));
+    if (match.hasMatch() && !path.startsWith("//") && !path.contains("://") && !c.cwd.startsWith("//") &&
+        !c.cwd.startsWith("\\\\")) {
+      const auto root=QDir(c.cwd).canonicalPath();
+      const auto file=QFileInfo(QDir(root),path).canonicalFilePath();
+      auto ext=QFileInfo(file).suffix().toLower();
+      if (!root.isEmpty() && file.startsWith(root+"/") && (ext=="jpg" || ext=="jpeg" || ext=="png" || ext=="webp") &&
+          QFileInfo(file).size()<=16000000) {
+        QImageReader reader(file,ext.toLatin1());
+        const auto size=reader.size();
+        if (!size.isEmpty() && qint64(size.width())*size.height()<=24000000) {
+          reader.setScaledSize(size.scaled(560,400,Qt::KeepAspectRatio));
+          m.preview=reader.read();
+        }
+      }
+    }
+  }
+  if (!text.isEmpty() || !m.preview.isNull()) c.messages.append(m);
+}
+
+// A reader in a separate process sees an unfinished turn as interrupted
+// until the owner persists its completion time.
+static bool unfinished(const QJsonObject& row) {
+  return row["status"]=="inProgress" || (row["status"]=="interrupted" && row["completedAt"].isNull());
 }
 
 Chat codexThread(const QJsonObject& t) {
@@ -115,24 +167,24 @@ Chat codexThread(const QJsonObject& t) {
   c.effort = t["reasoningEffort"].toString();
   c.updated = t["updatedAt"].toInteger();
   if (!validId(c.id)) c.error = "Codex returned an invalid thread ID.";
-  if (t["status"].toObject()["type"] == "active") c.error = "This chat is busy in Codex. Wait until it finishes.";
   for (const auto& turn : t["turns"].toArray()) {
-    for (const auto& item : turn.toObject()["items"].toArray()) {
+    const auto row = turn.toObject();
+    c.awaitingReply = unfinished(row);
+    for (const auto& item : row["items"].toArray()) {
       auto o = item.toObject();
-      if (o["type"] == "agentMessage") append(c, false, o["text"].toString());
+      if (o["type"] == "agentMessage") append(c, false, o["text"].toString(),o);
       if (o["type"] != "userMessage") continue;
       QStringList texts;
       for (const auto& part : o["content"].toArray())
         if (part.toObject()["type"] == "text") texts << part.toObject()["text"].toString();
-      append(c, true, texts.join("\n"));
+      append(c, true, texts.join("\n"),o);
     }
   }
   return c;
 }
 
-// Short-lived official app-server stdio connection for the provider's
-// user-visible thread list, history and initial thread creation. No turn runs
-// here. The existing isolated exec path handles every actual CAD request.
+// A local app-server connection can also enqueue input for a thread owned
+// by Desktop. Never resume or interrupt that owner's turn here.
 class Codex {
   QProcess process;
   int sequence = 0;
@@ -145,6 +197,7 @@ public:
     auto env = ClaudeProcess::cleanEnvironment();
     env.remove("OPENAI_API_KEY");
     env.remove("CODEX_API_KEY");
+    env.remove("CAD_MARKUP_AUTH");
     process.setProcessEnvironment(env);
     process.setStandardErrorFile(QProcess::nullDevice());
     QString exe = executable();
@@ -177,10 +230,86 @@ public:
       if (process.state() == QProcess::NotRunning) break;
       process.waitForReadyRead(400);
     }
-    error = "Codex did not answer " + method + ". Check the CLI version and login.";
+    error = "Codex did not answer " + method + ".";
     return {};
   }
 };
+
+QJsonArray codexInput(const QString& prompt, const QList<QImage>& images) {
+  QJsonArray input{QJsonObject{{"type","text"},{"text",prompt},{"text_elements",QJsonArray{}}}};
+  for (const auto& image : images) {
+    QBuffer png;
+    if (!png.open(QIODevice::WriteOnly) || !image.save(&png,"PNG")) return {};
+    input.append(QJsonObject{{"type","image"},{"url","data:image/png;base64," + QString::fromLatin1(png.data().toBase64())}});
+  }
+  return input;
+}
+
+void queueCodex(QPromise<Chat>& updates, QString id, QString clientId, QString prompt, QList<QImage> images) {
+  Chat result;
+  result.id = id;
+  result.codex = true;
+  auto fail = [&](QString message) {
+    result.error = message;
+    updates.addResult(result);
+  };
+  if (!validId(id) || !validId(clientId)) return fail("Invalid Codex chat or message ID.");
+  const auto input = codexInput(prompt,images);
+  if (input.isEmpty()) return fail("Could not prepare the markup screenshot.");
+  Codex server;
+  if (updates.isCanceled()) return;
+  const auto receipt = server.request("thread/queue/add",{{"threadId",id},{"input",input},{"clientUserMessageId",clientId}})
+                           ["queuedSubmission"].toObject();
+  const auto queueId = receipt["id"].toString();
+  if (queueId.isEmpty() || receipt["clientUserMessageId"]!=clientId)
+    return fail("Codex has this chat open. Delivery could not be confirmed. Check its queue before resending. " + server.error);
+
+  QElapsedTimer clock;
+  clock.start();
+  bool pickedUp = false;
+  QSet<QString> delivered;
+  updates.setProgressRange(0,2);
+  updates.setProgressValueAndText(1,"Queued in Codex…");
+  while (!updates.isCanceled()) {
+    const auto page = server.request("thread/turns/list",{{"threadId",id},{"limit",12},{"itemsView","summary"},{"deferImages",true}});
+    if (!server.error.isEmpty() || !page["data"].isArray())
+      return fail("Message queued. Check Codex for the reply. " + server.error);
+    for (const auto& turn : page["data"].toArray()) {
+      const auto row = turn.toObject();
+      // Match the persisted input, even if another turn finishes while
+      // this message waits. Only deliver new items after that input.
+      const auto items = row["items"].toArray();
+      qsizetype first = 0;
+      while (first<items.size()) {
+        const auto item = items[first].toObject();
+        if (item["type"]=="userMessage" && item["clientId"]==clientId) break;
+        ++first;
+      }
+      if (first==items.size()) continue;
+      if (!pickedUp) updates.setProgressValueAndText(2,"Working in Codex…");
+      pickedUp = true;
+      result.messages.clear();
+      for (auto i=first+1; i<items.size(); ++i) {
+        const auto item = items[i].toObject();
+        const auto key = item["id"].toString();
+        if (item["type"]!="agentMessage" || delivered.contains(key) || item["text"].toString().isEmpty()) continue;
+        delivered.insert(key);
+        result.messages.append({false,item["text"].toString(),key});
+      }
+      if (!result.messages.isEmpty()) updates.addResult(result);
+      if (!unfinished(row)) {
+        if (row["status"]=="failed") fail("Codex failed. " + row["error"].toObject()["message"].toString());
+        else if (row["status"]=="interrupted") fail("Stopped in Codex.");
+        return;
+      }
+      break;
+    }
+    if (clock.elapsed() > (pickedUp ? 1800000 : 90000))
+      return fail(pickedUp ? "Check Codex for progress on this turn." : "Still queued. Check the message in Codex before resending.");
+    for (int i=0; i<20 && !updates.isCanceled(); ++i) QThread::msleep(100);
+  }
+  if (!pickedUp) server.request("thread/queue/delete",{{"threadId",id},{"queuedSubmissionId",queueId}});
+}
 
 Chat createCodex(const QString& cwd, const QString& title, const QString& model, const QString& effort) {
   Codex server;
@@ -218,14 +347,14 @@ Chat claudeLog(const QString& file, bool includeMessages) {
   c.updated = info.lastModified().toSecsSinceEpoch();
   QFile f(file);
   if (!validId(c.id) || !f.open(QIODevice::ReadOnly)) { c.error = "Cannot open this Claude Code chat."; return c; }
-  const qint64 tail = includeMessages ? 2*1024*1024 : 65536;
+  const qint64 tail = includeMessages ? f.size() : 65536;
   QString first;
   while (!f.atEnd()) {
     if (f.pos() > 32768 && f.size() - f.pos() > tail) {
       f.seek(f.size() - tail);
       f.readLine();
     }
-    const auto row = QJsonDocument::fromJson(f.readLine(4*1024*1024)).object();
+    const auto row = QJsonDocument::fromJson(f.readLine()).object();
     if (row["isSidechain"].toBool() || row["isMeta"].toBool()) continue;
     if (row.contains("sessionId") && row["sessionId"].toString() != c.id) continue;
     if (c.cwd.isEmpty()) c.cwd = row["cwd"].toString();
@@ -241,7 +370,7 @@ Chat claudeLog(const QString& file, bool includeMessages) {
     for (const auto& part : msg["content"].toArray())
       if (part.toObject()["type"] == "text") text += part.toObject()["text"].toString();
     if (mine && first.isEmpty()) first = visiblePrompt(text).simplified().left(90);
-    if (includeMessages) append(c, mine, text);
+    if (includeMessages) append(c, mine, text, {{"id",row["uuid"]},{"content",msg["content"]}});
   }
   if (c.title.isEmpty()) c.title = first.isEmpty() ? "Claude " + c.id.left(8) : first;
   if (c.cwd.isEmpty()) c.error = "Claude Code did not record this chat's working folder.";

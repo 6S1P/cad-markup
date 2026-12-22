@@ -1,5 +1,6 @@
 #include "viewer.h"
 #include "platefea.h"
+#include "transient.h"
 
 #include <Graphic3d_ArrayOfTriangles.hxx>
 #include <Graphic3d_ArrayOfSegments.hxx>
@@ -55,6 +56,65 @@ class PlateOverlay final : public AIS_InteractiveObject {
   void ComputeSelection(const Handle(SelectMgr_Selection) &, int) override {}
 };
 }  // namespace
+
+struct Viewer::DynamicView {
+  struct Body {
+    QString id;
+    bool hidden=false, transparent=false;
+    Handle(PlateOverlay) overlay=new PlateOverlay;
+  };
+  std::vector<Body> bodies;
+  std::vector<std::vector<std::array<int,3>>> faces;
+  std::vector<std::vector<cad::Vec3>> points;
+};
+
+void Viewer::showTransient(const Replay& replay, size_t index, double scale) {
+  if (ctx_.IsNull() || view_.IsNull() || index>=replay.samples.size()) return;
+  if(!dynamicView_) {
+    dynamicView_=std::make_shared<DynamicView>();
+    for (const auto& b:replay.bodies) {
+      auto id=QString::fromStdString(b.id);
+      dynamicView_->bodies.push_back({id,hiddenParts_.contains(id),transparentParts_.contains(id)});
+      dynamicView_->faces.push_back(b.triangles);
+      setPartHidden(id,true);
+    }
+  }
+  const auto& frame=replay.samples[index];
+  dynamicView_->points=frame.points;
+  for (size_t i=0;i<replay.bodies.size();++i) {
+    auto& overlay=dynamicView_->bodies.at(i).overlay;
+    const auto& surface=replay.bodies[i];
+    auto& mesh=overlay->faces;
+    bool fresh=mesh.IsNull();
+    if(fresh) mesh=new Graphic3d_ArrayOfTriangles(int(surface.rest.size()),int(surface.triangles.size()*3),
+        Graphic3d_ArrayFlags_VertexColor|Graphic3d_ArrayFlags_AttribsMutable|Graphic3d_ArrayFlags_IndexesMutable);
+    for(int j=0;j<int(surface.rest.size());++j) {
+      mesh->SetVertice(j+1,point(frame.points[i][j]));
+      mesh->SetVertexColor(j+1,ramp(std::sqrt(frame.stress[i][j]/scale)));
+    }
+    if(fresh) {
+      for(const auto& t:surface.triangles) for(int j:t) mesh->AddEdge(j+1);
+      ctx_->Display(overlay,0,-1,false);
+    } else {
+      mesh->Attributes()->Invalidate();
+      ctx_->Redisplay(overlay,false);
+    }
+  }
+  view_->Invalidate();
+  update();
+}
+
+void Viewer::clearTransient() {
+  auto session=std::move(dynamicView_);
+  if(!session || ctx_.IsNull()) return;
+  for(auto& body:session->bodies) {
+    ctx_->Remove(body.overlay,false);
+    setPartHidden(body.id,body.hidden);
+    if(body.transparent) setPartTransparent(body.id,true);
+  }
+  view_->Invalidate();
+  update();
+}
 
 struct Viewer::PlateView {
   QString part;
@@ -167,6 +227,31 @@ void Viewer::clearPlate() {
 }
 
 bool Viewer::grabPlate(const QPointF& p) {
+  if(dynamicView_ && !view_.IsNull()) {
+    const auto px=pos(p);
+    cad::Vec3 o,d;
+    view_->ConvertWithProj(px.x(),px.y(),o.x,o.y,o.z,d.x,d.y,d.z);
+    double nearest=1e30;
+    // ConvertWithProj supplies a direction toward the eye.
+    for(size_t body=0;body<dynamicView_->points.size();++body) {
+      const auto& pts=dynamicView_->points[body];
+      for(auto tri:dynamicView_->faces[body]) {
+        auto a=pts[tri[0]],u=pts[tri[1]]-a,v=pts[tri[2]]-a;
+        auto n=cad::cross(u,v);
+        double den=cad::dot(n,d);
+        if(std::abs(den)<1e-12) continue;
+        double t=cad::dot(o-a,n)/den;
+        if(t>=nearest) continue;
+        auto hit=o-d*t;
+        double s=cad::dot(cad::cross(hit-a,v),n),r=cad::dot(cad::cross(u,hit-a),n);
+        if(s<0 || r<0 || s+r>cad::dot(n,n)) continue;
+        nearest=t;
+        dragGrab_=point(hit);
+        dragPart_=dynamicView_->bodies[body].id;
+      }
+    }
+    return !dragPart_.isEmpty();
+  }
   if (!plateView_ || view_.IsNull()) return false;
   const auto& v = *plateView_;
   const auto px = pos(p);

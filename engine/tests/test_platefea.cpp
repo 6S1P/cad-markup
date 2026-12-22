@@ -2,6 +2,60 @@
 #include <cmath>
 #include <fstream>
 #include "plateassembly.h"
+#include "transient.h"
+
+TEST_CASE("3D transient: transfer impact to a clamped part, rebound and respond to a rigid stop") {
+  auto k=cad::makeOcctKernel();
+  std::ifstream file(std::string(CADENGINE_APP_TESTS_DIR)+"/impact.cad.json");
+  cad::json doc;
+  file>>doc;
+  cad::Engine engine(*k);
+  auto result=engine.rebuild(cad::parseDocument(doc.dump()));
+  REQUIRE(result.ok());
+  const auto cfg=doc["design"]["fea"];
+  auto bodies=cad::fea::inputs(*k,result.parts,doc);
+  std::atomic<bool> cancel{false};
+  auto run=simulate(bodies,cfg,cancel);
+  INFO(run.error);
+  REQUIRE(run.error.empty());
+  REQUIRE(run.samples.size()==80);
+  double peak=0,travel=0;
+  for(auto& s:run.samples) {
+    for(double v:s.stress.at(1)) peak=std::max(v,peak);
+    for(size_t i=0;i<s.points[1].size();++i) {
+      auto p=run.bodies[1].rest[i];
+      if(p.x<-5.9) CHECK(s.points[1][i].z==p.z);
+      travel=std::max(travel,s.points[1][i].z-p.z);
+    }
+  }
+  CHECK(peak>0);
+  CHECK(travel>0);
+  CHECK(run.samples.back().points[0][0].z < run.bodies[0].rest[0].z);
+  bodies.pop_back();
+  auto free=simulate(bodies,cfg,cancel);
+  REQUIRE(free.error.empty());
+  double freeTravel=0;
+  for(auto& s:free.samples)
+    for(size_t i=0;i<s.points[1].size();++i)
+      freeTravel=std::max(freeTravel,s.points[1][i].z-free.bodies[1].rest[i].z);
+  CHECK(freeTravel>travel+1e-5);
+  auto leaf=bodies.at(1);
+  leaf.options["velocity"]={0,0,20};
+  auto ring=cfg;
+  ring["durationMs"]=2.;
+  ring["probe"]={{"part","leaf"},{"at",{6,0,4}},{"axis",{0,0,1}},{"startMs",.1}};
+  auto vibration=cad::fea::simulate({leaf},ring,cancel);
+  REQUIRE(vibration.error.empty());
+  CHECK(vibration.cycles>=2);
+  CHECK(vibration.probeHz>0);
+  auto half=ring;
+  half["maxStepUs"]=vibration.dt*5e5;
+  auto fine=cad::fea::simulate({leaf},half,cancel);
+  REQUIRE(fine.error.empty());
+  CHECK(fine.probeHz==doctest::Approx(vibration.probeHz).epsilon(.02));
+  cancel=true;
+  CHECK(!simulate(bodies,cfg,cancel).error.empty());
+}
 
 using namespace cad::fea;
 namespace {

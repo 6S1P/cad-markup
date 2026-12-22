@@ -66,6 +66,7 @@ AppModel::~AppModel() { pool_.waitForDone(); }
 
 const cad::Change& AppModel::apply(const std::vector<cad::json>& ops, const QString& label, const QString& group) {
   const cad::Change& c = history_.apply(ops, label.toStdString(), group.toStdString());
+  emit historyBranched();
   changed(label);
   return c;
 }
@@ -101,6 +102,7 @@ void AppModel::cancelPreview(const QString& group, bool dirtyBefore) {
 void AppModel::revertOne(const cad::Change& change, size_t opIndex) {
   cad::Change copy = change;  // `change` may live in the history we are about to modify
   history_.revertOne(copy, opIndex);
+  emit historyBranched();
   changed("Undo one change");
 }
 
@@ -111,6 +113,20 @@ void AppModel::load(cad::json doc, const QString& path) {
   changed("Open");
   dirty_ = false;
   emit dirtyChanged(false);
+}
+
+void AppModel::adopt(const AppModel& prepared) {
+  Q_ASSERT(!busy_ && !prepared.busy_ && prepared.last_ && prepared.last_->version == prepared.version_);
+  auto result=std::make_shared<BuildResult>(*prepared.last_);
+  history_.reset(prepared.doc());
+  path_=prepared.path_;
+  dirty_=false;
+  result->version=++version_;
+  last_=result;
+  emit docChanged("Open");
+  emit historyChanged();
+  emit dirtyChanged(false);
+  emit rebuilt(last_);
 }
 
 void AppModel::changed(const QString& label) {

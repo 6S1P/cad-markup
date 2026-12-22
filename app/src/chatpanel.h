@@ -50,6 +50,7 @@ signals:
 
 public:
   QString statusText() const;          // the line under the header (checks)
+  void rememberEditor(const QString& sid, const QString& desktopId = {});
 
 protected:
   bool eventFilter(QObject* o, QEvent* e) override;
@@ -66,7 +67,20 @@ private:
   struct Sent {
     QString text;
     QList<QImage> images;
+    std::map<std::string, std::string> sheets;
   };
+  struct FollowUp {
+    Sent message;
+    QPushButton* cancel;
+    bool steer;
+    QString request;
+  };
+  QMap<QString,QList<FollowUp>> followUps_;
+  void cancelFollowUps(const QString& sid);
+  void sendNext(ClaudeProcess* p);
+  bool wantsSteer() const;
+  void steerPending(ClaudeProcess* p);
+  bool canSubmit() const;
   Page& page(const QString& sessionId);
   QWidget* makeEmptyState();
   void addRow(const QString& sid, QWidget* w, Qt::Alignment align = {});
@@ -76,7 +90,7 @@ private:
   void addNote(const QString& sessionId, const QString& text);
   void updateCard(const QString& sessionId, const QString& group);
   void scrollDown(const QString& sessionId);
-  void send();
+  void send(bool queueOnly = false);
   void deliver(const QString& sid, const Sent& msg);
   ClaudeProcess* newAppSession(const QString& name = {}, const QString& model = QString("default"), const QString& cwd = {});
   void warm(ClaudeProcess* p);         // start Claude Code for a chat that was opened
@@ -85,12 +99,17 @@ private:
   void updateChatOptions();
   void chooseChat();
   void openProviderChat(const ProviderChats::Chat& chat);
-  void loadMessages(ClaudeProcess* p);
+  void loadMessages(ClaudeProcess* p, bool refresh = false);
+  void restoreEditor();
+  QString editor_;
+  QString editorKey() const;
   void showMessages(const QString& sid, const ProviderChats::Chat& chat);
   QString defaultEffort(const QString& model) const;
   QString defaultCodex() const;
   QList<ProviderChats::Model> catalog_;
   QSet<QString> historyRequested_;
+  QSet<QString> loading_;
+  QHash<QString,QString> lastItem_;
   QHash<QString,QString> lastReply_;  // per native thread, for explicit refresh without losing edit cards
   QComboBox *providers_, *efforts_;
   QToolButton* browseBtn_;

@@ -3,6 +3,7 @@
 #include <QButtonGroup>
 #include <QHBoxLayout>
 #include <QMenu>
+#include <QSet>
 #include <QStackedWidget>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -134,8 +135,25 @@ void CommandBar::addSeparator(const QString& tab) {
   row->insertSpacing(row->count() - 1, 4);
 }
 
+void CommandBar::setFullTools(bool full, bool sketchEditing) {
+  // Keep commands registered for shortcuts and the full ribbon. Sketch edits
+  // still need their tools and Exit even when started from the tree.
+  tabButtons_["Features"]->setVisible(full);
+  tabButtons_["Sketch"]->setVisible(full || sketchEditing);
+  static const QSet<QString> review = {"motion", "explode", "isolate", "interference",
+                                       "measure", "section", "xray", "live-fea", "mass-properties", "whats-wrong"};
+  for (const auto& tab : {QString("Assembly"), QString("Evaluate")}) {
+    auto* page = pageOf_[tab];
+    for (auto it = buttons_.cbegin(); it != buttons_.cend(); ++it)
+      if (page->isAncestorOf(it.value())) it.value()->setVisible(full || review.contains(it.key()));
+    for (auto* sep : page->findChildren<QFrame*>("cmdSep")) sep->setVisible(full);
+  }
+  if (tabButtons_[currentTab()]->isHidden()) setCurrentTab("Markup");
+}
+
 void CommandBar::setCurrentTab(const QString& name) {
   if (!pageOf_.contains(name)) return;
+  if (tabButtons_[name]->isHidden()) return;
   const bool changed = pages_->currentWidget() != pageOf_[name];
   pages_->setCurrentWidget(pageOf_[name]);
   tabButtons_[name]->setChecked(true);

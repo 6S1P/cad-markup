@@ -1,4 +1,6 @@
 #include "features.h"
+#include "referencecache.h"
+#include <mutex>
 
 #include <algorithm>
 #include <cctype>
@@ -1390,8 +1392,9 @@ std::string shell(Kernel& k, const Feature& f, const Params& p, State& st) {
 // "source_rollback": "f3" takes the source as it is after feature f3 (a variant without its
 // last details); "mirror": a plane (like a sketch plane) takes its mirror image. Together they
 // are SolidWorks' derived mirrored part: the left-hand part stays linked to the right-hand one.
-std::string importModel(Kernel& k, const Feature& f, const Params& p, State& st, const std::string& file) {
-  static thread_local int depth = 0;
+thread_local int referenceDepth=0;
+Shape resolveSource(Kernel& k, const Feature& f, const std::string& file, std::vector<FaceLookPtr>& looks) {
+  auto& depth=referenceDepth;
   if (depth >= 8) throw FeatureError("referenced models nest too deep (a model that references itself?)");
   Document src;
   try {
@@ -1425,7 +1428,6 @@ std::string importModel(Kernel& k, const Feature& f, const Params& p, State& st,
       throw FeatureError("the referenced model has an error in " + fs.id + ": " + fs.message, "fix it at its source, " + file);
   const std::string want = str(f.data, "source_part", "");
   Shape s;
-  std::vector<FaceLookPtr> looks;
   if (src.parts.empty()) {
     if (!want.empty()) throw FeatureError("the referenced model has no parts; leave out \"source_part\"");
     s = r.body;
@@ -1442,6 +1444,26 @@ std::string importModel(Kernel& k, const Feature& f, const Params& p, State& st,
     if (!s) throw FeatureError("the referenced model has no part \"" + want + "\" with a solid (its parts: " + names + ")");
   }
   if (!s) throw FeatureError("the referenced model has no solid");
+  return s;
+}
+
+std::string importModel(Kernel& k, const Feature& f, const Params& p, State& st, const std::string& file) {
+  Shape s;
+  std::vector<FaceLookPtr> looks;
+  if (referenceDepth) s=resolveSource(k,f,file,looks);
+  else {
+    // Each worker reads its own shape. Never share mutable topology caches
+    // across workers or hold nested locks while resolving subassemblies.
+    const auto key=referenceKey(f);
+    static std::mutex locks[64];
+    std::lock_guard<std::mutex> lock(locks[std::hash<std::string>{}(key)%64]);
+    s=readReferenceCache(k,key,looks);
+    if(!s) {
+      looks.clear();
+      s=resolveSource(k,f,file,looks);
+      if(key==referenceKey(f)) writeReferenceCache(k,key,s,looks);
+    }
+  }
   if (f.data.contains("mirror")) {
     const json& spec = f.data["mirror"];
     if (spec.is_object() && spec.contains("face")) throw FeatureError("an import mirrors across a plane, not a face", "give \"mirror\" as \"XY\" or {origin, normal}");

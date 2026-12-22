@@ -28,7 +28,7 @@
 
 #include "appmodel.h"
 #include "markup.h"
-namespace cad::fea { struct Section; struct Plane; struct Field; struct Stop; }
+namespace cad::fea { struct Section; struct Plane; struct Field; struct Stop; struct Replay; }
 
 struct Pick {
   QString kind;     // "face" | "edge" | "mesh" | "body" (feature = the part id)
@@ -53,6 +53,8 @@ public:
                  const std::vector<int>& grips, int quantity, double scale);
   void focusPlate();
   void clearPlate();
+  void showTransient(const cad::fea::Replay& replay, size_t sample, double scale);
+  void clearTransient();
   // Shows these meshes (loaded once per file). Returns the files that could not be read.
   QStringList showMeshes(const QList<MeshRef>& meshes);
   void setView(const QString& name);  // front back left right top bottom iso normal
@@ -174,6 +176,7 @@ public:
   void setPartHidden(const QString& id, bool on);
   void setPartTransparent(const QString& id, bool on);
   void showAllParts();
+  void restorePartStates(const QSet<QString>& hidden, const QSet<QString>& transparent);
   // Exploded view: each part's drawing moved by its offset (display only; empty = collapse).
   void setExplode(const QHash<QString, cad::Vec3>& offsets);
   int explodedParts() const { return int(explode_.size()); }
@@ -429,6 +432,8 @@ private:
   QString dragPart_;          // left button down on this part: a drag may follow
   struct PlateView;
   std::shared_ptr<PlateView> plateView_;
+  struct DynamicView;
+  std::shared_ptr<DynamicView> dynamicView_;
   bool grabPlate(const QPointF& p);
   bool partDragging_ = false;
   gp_Pnt dragGrab_;

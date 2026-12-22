@@ -124,9 +124,15 @@ so a step costs about one mate solve. A viewer plays the motion back by blending
 part at a step is moved by `frame(step) * frame(placed)^-1`. The phone viewer (`cad-viewer`)
 uses it for its fold slider.
 
+`--step-cache dir` also caches resolved CAD references before placement,
+using the linked document contents, nested dependencies, chosen source part,
+rollback and OpenCascade version. STEP dependencies use file size and modification
+time. Keep the cache local. Delete it after changing modeling semantics or
+replacing a STEP with a file that preserves both size and timestamp.
+
 `--step-cache dir` keeps a binary copy of every STEP file it imports in `dir` (keyed by the
 file's path, size and date), so the next import of the same file loads 4-5x faster. The app
-uses `<cache folder>/step`; it keeps the 30 most recently used files and is safe to delete.
+uses `<cache folder>/step`; it keeps up to 128 recent entries and is safe to delete.
 
 ## The `.cad.json` format
 

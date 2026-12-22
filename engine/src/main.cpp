@@ -223,7 +223,7 @@ int main(int argc, char** argv) {
       }
     }
     report["outputs"] = outputs;
-    report["timings"] = {{"parse_ms", round3(parseMs)}, {"rebuild_ms", round3(res.ms)},
+    report["timings"] = {{"parse_ms", round3(parseMs)}, {"rebuild_ms", round3(res.ms)}, {"mates_ms", round3(res.mateMs)},
                          {"export_ms", round3(msSince(t1))}, {"total_ms", round3(msSince(t0))}};
     std::cout << report.dump(2) << "\n";
     return res.ok() ? 0 : 1;

@@ -40,6 +40,7 @@ add_library(cadengine STATIC
   src/engine.cpp
   src/mates.cpp
   src/platefea.cpp
+  src/transient.cpp
   src/plateassembly.cpp
   src/platesection.cpp
   src/docops.cpp

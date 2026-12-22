@@ -63,11 +63,32 @@ apply to the next turn. You can change them when the chat is idle.
 - **Resume** with the folder button next to the chat title. Choose Codex or
   Claude Code and filter by title, folder or model. The picker shows each
   chat's last reported model and effort. A dash means the provider omitted
-  the effort. The sidebar shows up to 40 recent text messages. The provider
+  the effort. The sidebar loads the available saved dialogue, including earlier
+  turns and long messages. The provider
   resumes the original thread with its own history. Opening a chat leaves
-  the current CAD part in place. Reopen it to pick up replies from elsewhere.
+  the current CAD part in place. Markup checks for new Codex messages when
+  you switch back to the window or select the chat.
+- **Steer an active Codex turn.** When Markup is running the turn, press
+  **Enter** or click **Send** to give Codex more direction as it works.
+  **Shift+Enter** adds a line. To queue by default, uncheck **⋯ → Steer
+  active Codex turns with Enter**.
+- **Queue a follow-up.** Press **Ctrl+Enter** to wait for the current turn
+  to finish. Claude and chats owned by Codex Desktop always queue follow-ups.
+  Each message keeps its marks, images and selection. Markup sends locally
+  queued messages in order with an updated model summary. Click **Queued · Cancel**
+  to remove one. Stop, a failed turn, opening another model or closing Markup
+  clears the local queue. If you see **Delivery unconfirmed**, check the chat
+  before resending. Markup will not retry that message automatically.
+- **Keep Codex Desktop open.** If Codex already owns the chat, Markup queues
+  the message and any markup images on that same thread. The status line shows
+  when Codex picks it up. The open Codex session controls the model, effort
+  and permissions. Approve any requested actions there. Stop in Markup
+  tries to remove a pending message. Stop a running shared turn in Codex.
+  If delivery is uncertain, check the Codex queue before sending again.
+  Sharing requires a Codex version with the native thread queue.
 - **Continue outside Markup** in the same local profile. The **⋯** menu
-  provides a PowerShell resume command. Finish a turn before switching apps.
+  provides a PowerShell resume command. Let Markup finish a local turn before
+  opening it in a second app.
   Older temporary GPT turns have no saved thread to recover. The Claude
   picker reads local Claude Code sessions only. Web-only chats won't appear.
 - **Switch providers** after a reply to use a different assistant on this part.
@@ -77,8 +98,11 @@ apply to the next turn. You can change them when the chat is idle.
 
 **Codex** uses the Windows desktop app's bundled CLI or a CLI on PATH.
 Sign in with ChatGPT. Markup reads the local Codex model catalog and its
-supported effort levels. The Codex shell runs read-only and the CAD tools
-can edit the open part.
+supported effort levels. Markup's local Codex process runs with a read-only
+shell and can edit the open part through CAD tools. A shared Desktop turn
+can use Markup's `--cad-call` client to call those tools under Desktop's
+permissions. This client checks the original window's process ID and reads
+the relay token locally. No token is sent in the chat.
 
 **Claude Code** uses your local login. Choose Opus, Sonnet, Haiku, Default
 or Auto. Auto plans new parts on the default model at high effort and edits
@@ -186,6 +210,73 @@ as a skill and in the MCP server later).
 - File: New / Open / Save / Save As / recent files, Export STEP. Autosave every 30 s;
   after a crash the app offers to recover.
 
+## Open in Bambu Studio
+
+Right-click a part in the assembly tree or the 3D view and choose **Open in
+Bambu Studio**. **File → Open in Bambu Studio** uses the selected part or the
+current standalone solid. You can also ask the agent to open a named part.
+The tool is `cad_open_bambu` with an optional exact `part` ID.
+
+Markup creates a separate temporary STL in millimetres from the current
+rebuilt geometry in part coordinates. Saved changes are not required. Each
+handoff creates a new snapshot. Bambu Studio receives only the file. Choose
+orientation, settings, slicing and printing there. Launch success does not
+confirm Studio has finished importing. Set `CAD_MARKUP_BAMBU_STUDIO` to the
+absolute executable path for a custom install.
+
+## Desktop assembly workflow
+
+The default ribbon opens on Markup. Assembly has motion, exploded view,
+isolation and interference. Evaluate has Measure, Section, X-ray, Live FEA,
+Mass Properties and What's Wrong. **View → Show all modeling tools** restores
+the full ribbon. Sketch controls appear during sketch editing. The filename
+token R23 appears at the start of the title. Saving iterations does not advance it.
+
+After a successful agent edit or revision switch, Markup remembers the editing
+session per file in local settings. Reopening the file selects that chat if
+available. An active turn or unsent draft takes precedence. A standalone Desktop
+editor should supply its own thread ID on stage or edit. An anonymous bridge
+cannot recover a Desktop conversation by filename. Markup reads provider
+history locally on return and refreshes an ongoing Codex turn while active.
+It can preview embedded Codex and Claude images and a local PNG, JPEG or WebP referenced
+in a Markdown image within the thread folder. No extra inference is requested
+for display. Sending marks still transmits the associated images. Very long
+histories can take time to load. Large assemblies send a shorter context.
+
+Use the authenticated CAD tools from Desktop. Start with `cad_status`.
+Write an iteration under a separate path, keeping all the current links
+intact. Send `cad_stage` with the candidate path, the current file as
+`base`, its `version` and, when needed, `threadId`. Wait once using
+`cad_validate` with the returned job. The candidate builds on another
+worker. Markup checks geometry, mates, measured design checks and the
+configured validation below. On success it switches in the same window
+without fitting the camera, retaining visibility, isolation and selections
+where IDs survive. Opening a revision resets document undo. An edit, an
+active study, unsent marks or changed inputs hold the switch. Use
+`publish:false` to review a prepared build, then `cad_publish` with its job.
+Restage after a change. Jobs belong to their original relay session.
+The ordinary Open command still opens files directly.
+
+For example, put this inside `design` for a rigid assembly with a numeric
+driver named fold and two parts named arm and case.
+
+```json
+{
+  "requirements": ["Preserve the mounting pattern"],
+  "validation": {
+    "clearances": [{"a": "arm", "b": "case", "min": 1}],
+    "sweep": {"parameter": "fold", "from": 0, "to": 90, "samples": 31}
+  }
+}
+```
+
+The sweep checks sampled placements with exact distances for listed pairs.
+Use **Assembly → Motion Study** after publishing to replay the saved frames.
+Descriptive requirements are notes. Only explicit checks are evaluated.
+External project scripts, arbitrary gauges, unlisted collisions and motion
+between samples are outside this check. Running the same sweep again requires
+staging. The app never executes scripts embedded in a CAD file.
+
 ## Modeling by hand (SolidWorks-style)
 
 The layout and workflow follow SolidWorks conventions (the icons are our own). Everything made
@@ -254,6 +345,46 @@ any other edit. The plan and the full item list are in `docs/MANUAL_MODELING_PLA
 - **Configurations:** named sets of parameter values and suppressed features, edited as a
   design table; Equations shows every parameter, its expression, value and where it is used.
 
+## Coupled 3D impact preview
+
+Open [the synthetic striker](tests/impact.cad.json) and click **Evaluate →
+Live FEA** without selecting a part. Pause, scrub or replay the calculated
+samples. Exit restores the original display. Only parts in `design.fea.bodies`
+deform and only the listed `stops` act as fixed obstacles. An agent can set up
+the study in advance using a design metadata edit.
+
+* Set mesh `pitch` in mm, `durationMs`, output `samples` (2–500), optional
+  `maxStepUs` and mass-proportional `dampingPerSecond`. Each flexible body
+  needs `part`, `densityKgM3`, `youngMPa` and `poisson`. Elastic values can
+  come from the assembly part. All coordinates are in the saved assembly pose.
+* `supports` is a list of fixed boxes, each [[xmin,ymin,zmin],[xmax,ymax,zmax]].
+  Without supports the body is free. Set initial `velocity` in mm/s or
+  `forceN` as an XYZ vector distributed over free nodes inside `loadBox` for
+  `pulseMs`. The configuration defines the excitation. Dragging the rigid
+  mechanism is disabled during the transient replay. Drag a colored body
+  and release to run a temporary pulse from rest. The pull setting converts
+  screen-plane displacement in mm to force in N. The force acts for 15% of
+  the configured duration and replaces earlier loads and velocities in that
+  replay only. Exit and reopen to restore the original excitation.
+* Optional `probe` fields are `part`, `at`, `axis` and `startMs`. The display
+  estimates an oscillation rate from positive zero crossings of projected
+  displacement at the nearest free target node. It requires two regular cycles.
+  Multiple modes or drift can obscure the result. A mechanical oscillation
+  estimate cannot establish perceived sound or acoustic decay.
+
+This experimental small-deformation model fills a regular grid by triangle
+scanlines, splits cells into linear tetrahedra, and advances lumped masses
+with explicit time steps. Stress colors show the largest adjacent element
+von Mises stress at each node using a common scale across the replay. The
+contact count represents active node contacts sampled within a frame interval,
+not separate impacts. Contact is frictionless with a penalty force. Thin
+details can disappear, coarse grids can stiffen bending, and sharp edges,
+deep initial penetration, grazing and fast contact can be missed. There is
+no self-contact, sliding friction, yielding, fracture, joint compliance or
+acoustic solver. Check convergence with smaller mesh and time steps, verify
+clearances separately and compare to physical measurements before relying on
+timing, stress, rebound or vibration estimates.
+
 ## Live plate FEA
 
 Use this preview to study the in-plane motion of one flat assembly part. The other
@@ -268,7 +399,7 @@ On return, hold the beam tip down to clear the flat side of the post.
    in MPa and Poisson’s ratio. The carbon preset supplies illustrative values.
    Material is a document edit and is also used for mass. A part with an explicit
    appearance keeps its color.
-2. Right-click **Make Flexible**, or select the part and use **Assembly → Live FEA**.
+2. In a model without a 3D study, select the part and use **Evaluate → Live FEA**.
    **Face on** brings the plate into view. The colored shape is drawn through
    occluding parts. Orange contours show rigid stops. **Stops** lets you change
    the set of active midplane sections. Fixed parts and parts locked directly to a

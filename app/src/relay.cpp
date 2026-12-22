@@ -8,6 +8,10 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QEventLoop>
+#include <QNetworkAccessManager>
+#include <QNetworkProxy>
+#include <QNetworkReply>
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QTcpServer>
@@ -84,6 +88,49 @@ QString Relay::playbook() {
 
 QString Relay::mcpUrl(const QString& chatId) const {
   return QString("http://127.0.0.1:%1/mcp%2").arg(port_).arg(chatId.isEmpty() ? "" : "?chat=" + chatId);
+}
+
+// A Desktop-owned Codex thread cannot inherit Markup's per-process MCP
+// configuration. This one-shot client uses the same authenticated MCP route.
+// Usage: echo '{}' | cadmarkup --cad-call PID CHAT_UUID cad_read
+int Relay::runClient(const QStringList& args) {
+  auto fail = [](const char* message) { fprintf(stderr,"%s\n",message); return 1; };
+  if (args.size()!=3 || QUuid(args[1]).isNull()) return fail("Expected PID, chat UUID and tool.");
+  const auto dir = qEnvironmentVariable("CAD_MARKUP_PROFILE",QDir::homePath()+"/.cad-markup");
+  QFile file(dir+"/desktop.json");
+  if (!file.open(QIODevice::ReadOnly)) return fail("Open CAD Markup first.");
+  const auto info = QJsonDocument::fromJson(file.readAll()).object();
+  const int port = info["port"].toInt();
+  const auto token = info["token"].toString();
+  if (port<4330 || port>=4340 || token.size()!=64 || args[0].toLongLong()<=0 ||
+      args[0].toLongLong()!=info["pid"].toInteger())
+    return fail("The original CAD Markup window is unavailable. Send a new message from Markup.");
+  QFile input;
+  if (!input.open(stdin,QIODevice::ReadOnly)) return fail("Provide JSON on stdin.");
+  const auto params = QJsonDocument::fromJson(input.readAll());
+  if (!params.isObject()) return fail("Expected a JSON object on stdin.");
+  const bool list = args[2]=="tools";
+  QJsonObject rpc{{"jsonrpc","2.0"},{"id",1},{"method",list?"tools/list":"tools/call"}};
+  auto arguments=params.object();
+  auto native=qEnvironmentVariable("CODEX_THREAD_ID");
+  if ((args[2]=="cad_stage" || args[2]=="cad_edit") && !QUuid(native).isNull()) arguments["threadId"]=native;
+  if (!list) rpc["params"] = QJsonObject{{"name",args[2]},{"arguments",arguments}};
+  QNetworkAccessManager client;
+  client.setProxy(QNetworkProxy::NoProxy);
+  QNetworkRequest request(QUrl(QString("http://127.0.0.1:%1/mcp?chat=%2").arg(port).arg(QUuid(args[1]).toString(QUuid::WithoutBraces))));
+  request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::ManualRedirectPolicy);
+  request.setHeader(QNetworkRequest::ContentTypeHeader,"application/json");
+  request.setRawHeader("Authorization","Bearer "+token.toUtf8());
+  request.setTransferTimeout(600000);
+  auto* reply = client.post(request,QJsonDocument(rpc).toJson(QJsonDocument::Compact));
+  QEventLoop loop;
+  connect(reply,&QNetworkReply::finished,&loop,&QEventLoop::quit);
+  loop.exec();
+  const auto result = QJsonDocument::fromJson(reply->readAll()).object()["result"].toObject();
+  if (reply->error() || result.isEmpty()) return fail("The CAD Markup window did not confirm the call.");
+  const auto output = QJsonDocument(result).toJson(QJsonDocument::Compact);
+  fwrite(output.constData(),1,output.size(),stdout);
+  return result["isError"].toBool() ? 1 : 0;
 }
 
 bool Relay::start() {
@@ -251,6 +298,18 @@ json Relay::toolList() {
   }
  },
  {
+  "name":"cad_status","description":"Compact open file, version, unsaved state, readiness and background progress.","inputSchema":{"type":"object","properties":{}}
+ },
+ {
+  "name":"cad_stage","description":"Prepare a related .cad.json in the background. Pass version and file from cad_status as version and base. Auto-publish after checks unless publish=false. Pass the actual Desktop threadId when editing from Desktop.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"base":{"type":"string"},"version":{"type":"integer"},"publish":{"type":"boolean"},"threadId":{"type":"string"}},"required":["path","base","version"]}
+ },
+ {
+  "name":"cad_validate","description":"Wait for a staged job and return its compact validation result.","inputSchema":{"type":"object","properties":{"job":{"type":"string"}},"required":["job"]}
+ },
+ {
+  "name":"cad_publish","description":"Switch to the checked model if still current and clean.","inputSchema":{"type":"object","properties":{"job":{"type":"string"}},"required":["job"]}
+ },
+ {
   "name": "cad_read",
   "description": "Read the model. what=summary (default: features in order with status and errors, parameters, volume, selection), document (the full .cad.json), feature (one feature's JSON + status; give id), playbook (modeling rules and the feature format), saved (the models the user saved, by name, with notes; open one with cad_open).",
   "inputSchema": {
@@ -278,6 +337,7 @@ json Relay::toolList() {
   "inputSchema": {
    "type": "object",
    "properties": {
+    "threadId": {"type":"string","description":"Editing Desktop thread ID, if available"},
     "ops": {
      "type": "array",
      "items": {
@@ -341,6 +401,11 @@ json Relay::toolList() {
   "description": "Open a saved model in the app by name (from cad_read what=saved; a unique part of the name is enough), or any .cad.json / .step / .stl / .kicad_pcb by path (a STEP or STL is imported into the model open now; a KiCad board becomes a new part named after it, in KiCad's colors, with tracks, pads and silkscreen). Refuses if the open model has unsaved changes, unless discard=true.",
   "inputSchema": {"type": "object", "properties": {
    "name": {"type": "string"}, "path": {"type": "string"}, "discard": {"type": "boolean"}}}
+ },
+ {
+  "name":"cad_open_bambu",
+  "description":"On request open one part in Bambu Studio for manual slicing. Use an exact assembly part ID or omit part for the current selection or standalone model. Never slices or prints.",
+  "inputSchema":{"type":"object","properties":{"part":{"type":"string","minLength":1}},"additionalProperties":false}
  },
  {
   "name": "cad_export_step",
@@ -428,6 +493,16 @@ QString Relay::focusPart() const {
 
 QString Relay::messageContext() const {
   const QString focus = focusPart();
+  const auto& doc = win_->model()->doc();
+  if (doc.contains("parts") && doc["parts"].size()>40) {
+    QString out = QString("Large assembly %1 · %2 parts · version %3. Use cad_status for readiness, cad_read for details.")
+        .arg(QFileInfo(win_->model()->path()).fileName()).arg(doc["parts"].size()).arg(win_->model()->version());
+    if (!focus.isEmpty()) out += "\nFocus part: "+focus;
+    out += "\nSelection: "+win_->selectionContext()+"\nTree: "+win_->treeScopePath();
+    for (const auto& f : doc.at("features"))
+      if (!focus.isEmpty() && f.value("part","")==focus.toStdString() && out.size()<3000) out+="\n"+s(f.dump()).left(800);
+    return out;
+  }
   QString out = summaryFor(focus, true);
   if (!lastEditReport_.isEmpty()) out += "\nLast edit's result: " + lastEditReport_;
   return out;
@@ -686,6 +761,8 @@ QFuture<json> Relay::callTool(const QString& sid, const QString& name, const jso
   AppModel* model = win_->model();
   auto ready = [](json j) { return QtFuture::makeReadyValueFuture(std::move(j)); };
   try {
+    if (name=="cad_status" || name=="cad_stage" || name=="cad_validate" || name=="cad_publish")
+      return revisionTool(sid,name,args);
     if (name == "cad_listen") return listen(sess, std::clamp(args.value("timeout_seconds", 300), 5, 600));
     if (name == "cad_reply") {
       emit reply(sid, s(args.value("text", "")));
@@ -785,7 +862,7 @@ QFuture<json> Relay::callTool(const QString& sid, const QString& name, const jso
       const cad::Change* change = model->history().nextUndo();
       win_->showAiChange(*change, before);
       emit edited(sid, group);
-      return model->built().then(this, [this, lintBefore](BuildPtr r) {
+      return model->built().then(this, [this, lintBefore, sid, version=model->version(), desktop=s(args.value("threadId",""))](BuildPtr r) {
         QStringList out;
         int errors = 0;
         for (const auto& f : r->features) {
@@ -818,6 +895,8 @@ QFuture<json> Relay::callTool(const QString& sid, const QString& name, const jso
         if (!hints.isEmpty()) out << "New model lint (modeling-practice hints):" << hints;
         const QString report = head + (out.isEmpty() ? "" : "\n" + out.join("\n"));
         lastEditReport_ = report.left(2000);
+        if (!errors && r->error.isEmpty() && r->version==version && version==win_->model()->version())
+          emit editorChanged(sid,desktop);
         return done(report, errors > 0 || !r->error.isEmpty());
       });
     }
@@ -982,6 +1061,15 @@ QFuture<json> Relay::callTool(const QString& sid, const QString& name, const jso
       QString head = "Opened " + QDir::toNativeSeparators(path) + ".\n";
       if (QStringList w = win_->importWarnings(); !w.isEmpty()) head += "Warning: " + w.join("\n") + "\n";
       return model->built().then(this, [this, head](BuildPtr) { return done(head + "\n" + summary()); });  // after the rebuild
+    }
+    if (name == "cad_open_bambu") {
+      const auto part=s(args.value("part",""));
+      if (args.size() > (args.contains("part") ? 1u : 0u) || (args.contains("part") && part.trimmed().isEmpty()))
+        return ready(done("Pass only an exact part ID, or omit part for the selection.",true));
+      return win_->openInBambu(part).then(this,[this,sid](const MainWindow::BambuResult& result){
+        emit step(sid,result.message,!result.ok);
+        return done(result.message,!result.ok);
+      });
     }
     if (name == "cad_export_step") {
       QString path = s(args.value("path", ""));

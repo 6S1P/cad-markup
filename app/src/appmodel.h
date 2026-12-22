@@ -68,6 +68,7 @@ public:
   void cancelPreview(const QString& group, bool dirtyBefore);
   void revertOne(const cad::Change& change, size_t opIndex);
   void load(cad::json doc, const QString& path);  // new/open: clears history
+  void adopt(const AppModel& prepared);
 
   QString path() const { return path_; }
   void setPath(const QString& p) { path_ = p; }
@@ -90,6 +91,7 @@ signals:
   void busyChanged(bool busy);
   void dirtyChanged(bool dirty);
   void historyChanged();
+  void historyBranched();
 
 private:
   void changed(const QString& label);

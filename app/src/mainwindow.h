@@ -46,6 +46,10 @@ public:
   void fitToScreen();  // the saved size if it fits this screen, else most of the screen
   MainWindow();
   bool openFile(const QString& path);
+  QString switchBlocker() const;
+  void adoptRevision(const AppModel& prepared);
+  struct BambuResult { bool ok; QString message; };
+  QFuture<BambuResult> openInBambu(const QString& part = {});
   bool saveTo(const QString& path);
   // Why STEP imports were refused or suppressed by the last open / import (empty: none).
   QStringList importWarnings() const { return importWarnings_; }
@@ -104,6 +108,8 @@ protected:
   void dropEvent(QDropEvent* e) override;
 
 private:
+  friend class Relay;
+  std::vector<std::map<std::string,cad::Frame>> studyFrames_;
   void buildUi();
   QWidget* buildTopBar();
   QWidget* buildCommandBar();
@@ -151,6 +157,21 @@ private:
   void setAppearance(const QColor& c);  // the selected features (or the picked faces' features, or the active part)  // configurations as a design table: rows = configurations, columns = parameters  // SolidWorks' Mass Properties: material, mass, center of gravity, moments
   cad::json lastMass_;
   bool isolated_ = false;
+  QStringList isolationParts_;
+  struct Visibility {
+    QSet<QString> hidden, transparent;
+    QStringList isolation;
+  };
+  struct VisibilityStep {
+    size_t depth;
+    QString label;
+    Visibility before, after;
+  };
+  std::vector<VisibilityStep> visibilityUndo_, visibilityRedo_;
+  Visibility visibility() const;
+  void recordVisibility(const Visibility& before, const QString& label);
+  const VisibilityStep* nextVisibility(bool redo) const;
+  bool stepVisibility(bool redo);
   void resetModelState();  // before another model loads: nothing of the last one carries over
   class QLineEdit* treeFilter_ = nullptr;
   // Tree breadcrumb: the scope entered in the tree, and the assemblies an "Open part" came from.
@@ -282,6 +303,7 @@ private:
   void quitForUpdate();
 
   CommandBar* commands_ = nullptr;
+  QAction* fullToolsAct_ = nullptr;
   QWidget *sketchCorner_ = nullptr, *markupRail_ = nullptr, *treeBox_ = nullptr;
   QWidget* corner_ = nullptr;   // confirmation corner: OK / Cancel over the 3D view
   QString lastCommand_;         // Enter repeats it
@@ -380,6 +402,11 @@ private:
   void runPartDrag();
   struct PhysicsSession;
   std::shared_ptr<PhysicsSession> physics_;
+  struct DynamicSession;
+  std::shared_ptr<DynamicSession> dynamic_;
+  void beginDynamic();
+  void closeDynamic();
+  void replayDynamic(int index);
   void partMaterial(const QString& part);
   void beginPhysics(const QString& part);
   void endPhysics();

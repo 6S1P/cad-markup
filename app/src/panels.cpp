@@ -1515,7 +1515,6 @@ void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
     m.addAction(clear ? "Make opaque" : "Make transparent", [this, id, clear]() { emit partAction(id, clear ? "opaque" : "transparent"); });
     m.addAction("Isolate", [this, id]() { emit partAction(id, "isolate"); });
     m.addAction("Material…", [this, id]() { emit partAction(id, "material"); });
-    m.addAction("Make Flexible", [this, id]() { emit partAction(id, "flexible"); });
     const QString key = it->data(0, HeaderKeyRole).toString();
     m.addAction("Open in tree (only this)", [this, key]() { enterScope(key); });
     m.addAction("Edit Part (in context)", [this, id]() { emit partAction(id, "editpart"); });
@@ -1524,6 +1523,7 @@ void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
     if (partHasBoard(id)) m.addAction("Refresh from KiCad", [this, id]() { emit partAction(id, "kicad"); });
     m.addAction("Move or turn…", [this, id]() { emit partAction(id, "move"); });
     m.addAction("Export this part as STEP…", [this, id]() { emit partAction(id, "export"); });
+    m.addAction("Open in Bambu Studio", [this, id]() { emit partAction(id, "bambu"); });
     m.addAction("Release parts (bump changed revisions)", [this]() { emit partAction({}, "release"); });
     m.addAction("Rename", [this, it]() { editItem(it, 0); });
     m.addAction("New part", [this]() { emit partAction({}, "new"); });

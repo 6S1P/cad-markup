@@ -36,12 +36,14 @@ TEST_CASE("model and effort survive native session switches without replaying pr
   chat.restoreCodexId(id);
   CHECK(chat.nativeId()==id);
   auto args=chat.codexArguments();
-  CHECK(args.contains("resume"));
+  CHECK(args.first()=="app-server");
   CHECK_FALSE(args.contains("--ephemeral"));
-  CHECK(args.contains("--ignore-user-config"));
-  CHECK(args.contains("read-only"));
-  CHECK(args.contains("model_reasoning_effort=\"high\""));
-  CHECK(args.at(args.indexOf("--model")+1)=="gpt-6.3-astra");
+  CHECK(args.contains("hooks"));
+  CHECK(args.contains("plugins"));
+  CHECK(args.contains("shell_environment_policy.exclude=[\"CAD_MARKUP_AUTH\"]"));
+  CHECK(args.join(" ").contains("bearer_token_env_var=\"CAD_MARKUP_AUTH\""));
+  CHECK(chat.codexModel()=="gpt-6.3-astra");
+  CHECK(chat.effort()=="high");
   CHECK(chat.withHistory("First")=="First");
   chat.remember("Done");
   CHECK(chat.withHistory("Second")=="Second");
@@ -61,6 +63,21 @@ TEST_CASE("model and effort survive native session switches without replaying pr
 }
 
 TEST_CASE("Codex history shows only the dialogue for the selected thread") {
+  QJsonArray messages;
+  QString full(18000,'a');
+  messages.append(QJsonObject{{"type","agentMessage"},{"text",full}});
+  for (int i=0;i<45;++i) messages.append(QJsonObject{{"type","agentMessage"},{"text",QString::number(i)}});
+  auto longChat=ProviderChats::codexThread({{"id","01999999-1111-7000-8000-222222222222"},
+    {"turns",QJsonArray{QJsonObject{{"items",messages}}}}});
+  REQUIRE(longChat.messages.size()==46);
+  CHECK(longChat.messages.front().text==full);
+  QImage tile(8,6,QImage::Format_RGB32);
+  tile.fill(Qt::red);
+  auto input=ProviderChats::codexInput("Here",{tile});
+  auto images=ProviderChats::codexThread({{"id","01999999-1111-7000-8000-222222222222"},
+    {"turns",QJsonArray{QJsonObject{{"items",QJsonArray{QJsonObject{{"type","userMessage"},{"content",input}}}}}}}});
+  REQUIRE(images.messages.size()==1);
+  CHECK(!images.messages[0].preview.isNull());
   const auto data=QJsonDocument::fromJson(R"json({
     "id":"01999999-1111-7000-8000-222222222222","name":"Mount","cwd":"C:/work",
     "model":"gpt-6.3-astra","reasoningEffort":"high","turns":[{"items":[
