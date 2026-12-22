@@ -35,6 +35,10 @@ Markup detects the Windows Codex desktop package and CLI installations on PATH.
 
 ## Using the chat
 
+Markup starts on **Markup**. Use **Evaluate → Live FEA** to run a configured
+study and **View → Show all modeling tools** to reveal the manual modeling
+ribbon. For large assemblies, see the [Desktop workflow](app/README.md#desktop-assembly-workflow).
+
 1. Open a part or start a new model.
 2. Choose **Provider**, **Model** and **Effort**. Use **+** for a new chat or
    the folder next to the chat title to reopen an existing Codex or Claude Code chat.
