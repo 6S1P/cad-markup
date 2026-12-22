@@ -1,5 +1,8 @@
 # SolidWorks gaps: the full list (Charlie, 2026-12-07: "do all in this list")
 
+> Historical comparison. For current controls see [manual modeling](../app/README.md#modeling-by-hand-solidworks-style).
+> Native CAD reconstruction is a separate [roadmap](EXPORT_PLAN.md).
+
 Status: every item below is on `main` (the stacked PRs were merged together in #85, 2026-12-08).
 
 ## Critical

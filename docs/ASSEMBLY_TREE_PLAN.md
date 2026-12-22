@@ -1,5 +1,9 @@
 # Assembly tree plan
 
+> Historical design notes. See the [current workflow](HANDOFF.md) and [app guide](../app/README.md)
+> before using this list to plan changes. Linked imports also work. Visibility undo is local
+> to the active document and resets on a revision switch.
+
 Goal: big assemblies stay findable. The tree follows the assembly structure, copies of a part are
 grouped, you can step into one sub-assembly, and a part's own features open in place.
 
@@ -47,7 +51,7 @@ So most of the work is in the tree UI plus a couple of file and tool changes.
 - App UI scripts (`CAD_MARKUP_DEMO_COMMANDS`): fold, enter and exit through the breadcrumb, Isolate
   an assembly, filter, click in the view to reveal a row. Check that the 3D view is unchanged after
   entering.
-- Try it on the Octo55 assembly: group it into arms and a hinge, and check the tree is short.
+- Use a synthetic nested hinge with repeated arms to measure tree size and check grouping.
 
 ## Order and PRs
 - PR 1: steps 1–3 (tree structure, grouping, features in place).

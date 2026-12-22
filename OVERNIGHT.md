@@ -1,5 +1,8 @@
 # Overnight run (2026-12-01)
 
+> Archived implementation log. The branch and tasks below describe an earlier release.
+> Start with [the current handoff](docs/HANDOFF.md) for development and installation.
+
 All nine items have a merged PR into `m2-desktop`. Each was built and tested with engine
 ctest, app ctest and `npm test`, and checked in `-screen.png` screenshots. Nothing was
 committed or pushed to `main`, and #7 (`m2-desktop` into `main`) is still open for you.

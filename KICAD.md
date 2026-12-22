@@ -1,5 +1,8 @@
 # KiCad boards in CAD Markup: progress
 
+> Archived implementation log. Use the [current KiCad guide](app/README.md#kicad-boards)
+> for setup and live refresh, and [the handoff](docs/HANDOFF.md) for current development.
+
 Goal: import KiCad PCBAs (any `.kicad_pcb`, KiCad 8+, one or many boards) as colored bodies with
 a live link to KiCad. One PR per step. Tested on this machine with the dive computer boards
 (ChargeBoard, DepthBoard, MainBoard); none of them, nor anything made from them, is in the repo.
