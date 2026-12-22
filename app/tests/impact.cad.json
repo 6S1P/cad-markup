@@ -1,0 +1,23 @@
+{
+  "version": 1, "units": "mm",
+  "parts": [
+    {"id":"hammer","name":"Sliding striker","elastic":{"youngMPa":1200,"poisson":0.3}},
+    {"id":"leaf","name":"Cantilever","elastic":{"youngMPa":1200,"poisson":0.3}},
+    {"id":"stop","name":"Fixed stop","at":[0,0,4.015]}
+  ],
+  "features": [
+    {"id":"hs","part":"hammer","type":"sketch","plane":"XY","entities":[{"type":"rectangle","width":2,"height":2,"center":[4,0]}]},
+    {"id":"h","part":"hammer","type":"extrude","sketch":"hs","depth":2},
+    {"id":"ls","part":"leaf","type":"sketch","plane":"XY","offset":2.01,"entities":[{"type":"rectangle","width":12,"height":4}]},
+    {"id":"l","part":"leaf","type":"extrude","sketch":"ls","depth":2},
+    {"id":"rs","part":"stop","type":"sketch","plane":"XY","entities":[{"type":"rectangle","width":3,"height":5,"center":[5,0]}]},
+    {"id":"r","part":"stop","type":"extrude","sketch":"rs","depth":2}
+  ],
+  "design":{"fea":{
+    "pitch":1,"durationMs":0.14,"samples":80,"dampingPerSecond":100,
+    "bodies":[
+      {"part":"hammer","densityKgM3":1100,"velocity":[0,0,2000]},
+      {"part":"leaf","densityKgM3":1100,"supports":[[[-6.1,-3,2],[-5.9,3,4.1]]]}
+    ],"stops":["stop"]
+  }}
+}
