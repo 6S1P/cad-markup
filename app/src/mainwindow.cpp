@@ -576,6 +576,7 @@ void MainWindow::buildUi() {
       const bool clear = viewer_->transparentParts().contains(id);
       m.addAction(clear ? "Make opaque" : "Make transparent", this, [this, id, clear]() { partAction(id, clear ? "opaque" : "transparent"); });
       m.addAction("Select this part", this, [this, id]() { partAction(id, "select"); });
+      m.addAction("Open in Bambu Studio", this, [this, id]() { openInBambu(id); });
       m.addAction("Isolate", this, [this, id]() { partAction(id, "isolate"); });
       m.addAction("Material…", this, [this, id]() { partAction(id, "material"); });
       m.addAction(activePart_ == id ? "Exit Edit Part" : "Edit Part (in context)", this, [this, id]() { partAction(id, "editpart"); });
@@ -584,6 +585,8 @@ void MainWindow::buildUi() {
         m.addAction("Refresh from KiCad", this, [this, id]() { partAction(id, "kicad"); });
       }
     }
+    if (id.isEmpty() && !under.isEmpty() && model_->last() && model_->last()->parts.empty())
+      m.addAction("Open in Bambu Studio", this, [this]() { openInBambu(); });
     if (anyChanged) {
       if (!id.isEmpty()) m.addSeparator();
       m.addAction("Show all parts (Exit Isolate)", this, [this]() { partAction({}, "showall"); });
@@ -2898,6 +2901,7 @@ void MainWindow::buildMenu(QMenu* m) {
   add(file, "Save", QKeySequence::Save, [this]() { save(); });
   add(file, "Save as…", QKeySequence::SaveAs, [this]() { saveAs(); });
   add(file, "Export STEP…", QKeySequence(), [this]() { exportStep(); });
+  add(file, "Open in Bambu Studio", {}, [this]() { openInBambu(); });
   file->addSeparator();
   add(file, "Exit", QKeySequence::Quit, [this]() { close(); });
   refreshRecent();
@@ -6434,6 +6438,7 @@ bool MainWindow::selectFeatureNumber(int n) {
 // ── Assemblies ────────────────────────────────────────────────────────────────────
 
 void MainWindow::partAction(const QString& id, const QString& action) {
+  if (action == "bambu") { openInBambu(id); return; }
   if (action == "material") { partMaterial(id); return; }
   if (action == "flexible") { beginPhysics(id); return; }
   if ((physics_ || dynamic_) && (action == "hide" || action == "show" || action == "showall" || action == "isolate" ||

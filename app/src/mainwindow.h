@@ -48,6 +48,8 @@ public:
   bool openFile(const QString& path);
   QString switchBlocker() const;
   void adoptRevision(const AppModel& prepared);
+  struct BambuResult { bool ok; QString message; };
+  QFuture<BambuResult> openInBambu(const QString& part = {});
   bool saveTo(const QString& path);
   // Why STEP imports were refused or suppressed by the last open / import (empty: none).
   QStringList importWarnings() const { return importWarnings_; }

@@ -18,6 +18,7 @@ find_package(OpenCASCADE REQUIRED)
 add_executable(cadmarkup WIN32
   src/main.cpp
   src/appmodel.cpp
+  src/bambu.cpp
   src/revision.cpp
   src/viewer.cpp
   src/viewer_markup.cpp
@@ -65,6 +66,8 @@ endif()
 option(CADMARKUP_TESTS "Build the app tests" ON)
 if(CADMARKUP_TESTS)
   enable_testing()
+  add_executable(fake_bambu tests/fake_bambu.cpp)
+  target_link_libraries(fake_bambu PRIVATE Qt6::Core)
   find_package(Qt6 REQUIRED COMPONENTS Test)
   find_package(doctest REQUIRED)
   add_executable(test_markup tests/test_markup.cpp tests/test_sheet.cpp tests/test_featurelinks.cpp tests/test_kicad.cpp
