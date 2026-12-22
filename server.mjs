@@ -78,6 +78,8 @@ refreshName();
 // ─────────────────────────── Forwarding ───────────────────────────
 
 async function desktop(tool, args, timeoutMs = 60_000) {
+  if ((tool === 'cad_edit' || tool === 'cad_stage') && process.env.CODEX_THREAD_ID)
+    args = { ...args, threadId: process.env.CODEX_THREAD_ID };
   let info;
   try { info = JSON.parse(await fsp.readFile(DESKTOP_FILE, 'utf8')); } catch { info = null; }
   const down = { text: 'The CAD Markup desktop app is not running. Ask the user to open it (Start menu: CAD Markup), then try again.', isError: true };
@@ -132,6 +134,11 @@ mcp.registerTool('cad_listen', {
 });
 cadTool('cad_reply', 'Reply in the desktop app', 'Say something to the user in the CAD Markup desktop app\'s chat sidebar (markdown). Use it for your answer and short progress notes.',
   { text: z.string().min(1) });
+cadTool('cad_status', 'Current model', 'Compact file, version, unsaved state and revision progress.', {});
+cadTool('cad_stage', 'Prepare revision', 'Prepare a related .cad.json in the background using file and version from cad_status. Switch automatically after validation unless publish=false.',
+  { path:z.string(), base:z.string(), version:z.number().int(), publish:z.boolean().optional(), threadId:z.string().uuid().optional() });
+cadTool('cad_validate', 'Wait for checks', 'Wait once for a staged revision.', {job:z.string()}, 15*60_000);
+cadTool('cad_publish', 'Switch revisions', 'Adopt the prepared model if current and clean.', {job:z.string()});
 cadTool('cad_read', 'Read the CAD model', 'Read the model open in the desktop app. what=summary (default: features in order with status/errors, parameters, volume, selection), document (full .cad.json), feature (one feature + status; give id), playbook (modeling rules and the feature format: read it before your first edit), saved (models the user saved by name; open one with cad_open).',
   { what: z.enum(['summary', 'document', 'feature', 'playbook', 'saved']).optional(), id: z.string().optional() });
 cadTool('cad_save', 'Save the model by name', 'Save the model open in the app under a name when the user asks (saving again under the same name updates it). Any later chat finds it with cad_read what=saved and opens it with cad_open.',
@@ -139,7 +146,7 @@ cadTool('cad_save', 'Save the model by name', 'Save the model open in the app un
 cadTool('cad_open', 'Open a saved model', 'Open a saved model by name (a unique part of the name is enough), or a .cad.json / .step / .stl / .kicad_pcb by path (STEP/STL are imported into the open model; a KiCad board becomes a new part named after it, in KiCad colors with tracks, pads and silkscreen). Refuses if the open model has unsaved changes, unless discard=true.',
   { name: z.string().optional(), path: z.string().optional(), discard: z.boolean().optional() }, 15 * 60_000);
 cadTool('cad_edit', 'Edit the CAD model', 'Change the model with document operations (all or nothing, on the app\'s undo stack, rebuilt right away; returns errors to fix). Ops: {op:"set",id,path,value} (path like "r" or "entities.0.width"; value null removes), {op:"insert",feature:{...},after}, {op:"delete",id}, {op:"move",id,after}, {op:"param",name,part?,value}, {op:"meta",key:"design",value}, {op:"rollback",id}. The file of an import feature may be a KiCad board (.kicad_pcb): KiCad exports it to STEP first.',
-  { ops: z.array(z.record(z.string(), z.any())).min(1), summary: z.string().optional().describe('Short label for the undo history') }, 15 * 60_000);
+  { ops: z.array(z.record(z.string(), z.any())).min(1), summary: z.string().optional().describe('Short label for the undo history'), threadId:z.string().uuid().optional() }, 15 * 60_000);
 cadTool('cad_select', 'Test a selector', 'List the faces or edges a selector matches on the current model (with their bounding box in mm) and highlight them in the app. {component: "J1"} picks an imported component (a KiCad footprint) by reference.',
   { selector: z.any().describe('selector object or array of them'), kind: z.enum(['faces', 'edges']) });
 cadTool('cad_flex', 'Flex test', 'Push parameters to their ends, rebuild each case, and report what breaks (failing features, parts that start to overlap). Check meaningful changes. ranges: {name: [low, high]} (part.name for local drivers). Defaults honor design ranges, integer counts and fixed exclusions.',
@@ -147,6 +154,7 @@ cadTool('cad_flex', 'Flex test', 'Push parameters to their ends, rebuild each ca
 cadTool('cad_view', 'See the 3D view', 'An image of the 3D view (what the user sees, or a standard view).',
   { view: z.enum(['iso', 'front', 'back', 'left', 'right', 'top', 'bottom']).optional(), width: z.number().int().optional(), height: z.number().int().optional() });
 cadTool('cad_export_step', 'Export STEP', 'Export the current solid to a STEP file (mm).', { path: z.string() });
+cadTool('cad_open_bambu', 'Open in Bambu Studio', 'On request open a single part for manual slicing. Use its exact assembly part ID, or omit part for the selection or standalone model. Never slices or prints.', { part: z.string().trim().min(1).optional() });
 
 await mcp.connect(new StdioServerTransport());
 // The agent closed its end (session ended, or the client was killed): exit instead of lingering.

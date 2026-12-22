@@ -316,6 +316,39 @@ TEST_CASE("reference import: a part of another .cad.json, rebuilt when its sourc
   fs::remove_all(dir);
 }
 
+TEST_CASE("nested references invalidate both the rebuild cache and the local solid cache") {
+  namespace fs = std::filesystem;
+  auto dir=fs::temp_directory_path()/"cadengine_ref_nested_cache";
+  fs::create_directories(dir);
+  auto k=cad::makeOcctKernel();
+  k->setStepCache((dir/"cache").generic_string());
+  auto plate=[&](int depth) {
+    std::ofstream(dir/"part.cad.json") << R"({"version":1,"features":[
+      {"id":"s","type":"sketch","plane":"XY","entities":[{"type":"rectangle","width":3,"height":4}]},
+      {"id":"e","type":"extrude","sketch":"s","depth":)" << depth << "}]}";
+  };
+  plate(2);
+  std::ofstream(dir/"sub.cad.json") << R"({"version":1,"features":[{"id":"a","type":"import","file":"part.cad.json"}]})";
+  std::ofstream(dir/"root.cad.json") << R"({"version":1,"features":[{"id":"b","type":"import","file":"sub.cad.json"}]})";
+  auto d=loadDocument((dir/"root.cad.json").generic_string());
+  Engine e(*k);
+  auto a=e.rebuild(d);
+  REQUIRE(a.ok());
+  CHECK(k->volume(a.body)==doctest::Approx(24));
+  CHECK(e.rebuild(d).reused==1);
+  REQUIRE(fs::exists(dir/"cache"));
+  Engine warm(*k);
+  auto cached=warm.rebuild(d);
+  REQUIRE(cached.ok());
+  CHECK(cached.faceOwner==a.faceOwner);
+  CHECK(k->volume(cached.body)==doctest::Approx(24));
+  plate(4);
+  auto b=e.rebuild(d);
+  REQUIRE(b.ok());
+  CHECK(b.reused==0);
+  CHECK(k->volume(b.body)==doctest::Approx(48));
+}
+
 TEST_CASE("reference import: relative to its document, stopped early, mirrored") {
   namespace fs = std::filesystem;
   const fs::path dir = fs::temp_directory_path() / "cadengine_ref_mirror_test";

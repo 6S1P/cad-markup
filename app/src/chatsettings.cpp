@@ -9,6 +9,7 @@
 #include <QMessageBox>
 #include <QSettings>
 #include <QTreeWidget>
+#include <QTimer>
 #include <QUuid>
 #include <QtConcurrent/QtConcurrentRun>
 
@@ -90,7 +91,7 @@ void ChatPanel::setupChatOptions(QVBoxLayout* layout) {
     settings.setValue(key,effort);
     if (p) {
       p->setOptions(model,gpt,effort);
-      if (providerChanged) loadMessages(p);
+      if (providerChanged) loadMessages(p,true);
       saveAppSessions();
     }
     refreshSessions();
@@ -161,28 +162,40 @@ void ChatPanel::showMessages(const QString& sid, const ProviderChats::Chat& chat
   // Include replies added in the provider since the last displayed exchange.
   int first = 0;
   const auto previous = lastReply_.value(chat.id);
-  if (!previous.isEmpty()) {
+  const auto cursor = lastItem_.value(chat.id);
+  if (!cursor.isEmpty() || !previous.isEmpty()) {
     for (int i=chat.messages.size()-1; i>=0; --i) {
       const auto& msg = chat.messages[i];
-      if (!msg.mine && msg.text==previous) { first=i+1; break; }
+      if (!cursor.isEmpty() ? msg.id==cursor : (!msg.mine && msg.text==previous)) { first=i+1; break; }
     }
     if (!first && !chat.messages.isEmpty()) addNote(sid,"Recent messages from the saved chat");
   }
+  if (!chat.messages.isEmpty()) lastItem_[chat.id] = chat.messages.last().id;
   for (int i=first; i<chat.messages.size(); ++i) {
     const auto& msg = chat.messages[i];
-    bubble(sid,msg.text,msg.mine);
+    bubble(sid,msg.text,msg.mine,msg.preview);
     if (!msg.mine) lastReply_[chat.id] = msg.text;
   }
 }
 
-void ChatPanel::loadMessages(ClaudeProcess* p) {
-  if (!p || p->nativeId().isEmpty() || historyRequested_.contains(p->nativeId()) || p->busy()) return;
+void ChatPanel::loadMessages(ClaudeProcess* p, bool refresh) {
+  if (!p || p->nativeId().isEmpty() || p->busy()) return;
   const auto sid = p->id(), id = p->nativeId();
+  if (loading_.contains(id) || (historyRequested_.contains(id) && !refresh)) return;
+  loading_.insert(id);
   historyRequested_.insert(id);
-  QtConcurrent::run(ProviderChats::read,p->model()=="gpt",id).then(this,[this,sid,id](const ProviderChats::Chat& chat) {
+  const auto cursor = lastItem_.value(id), reply = lastReply_.value(id);
+  QtConcurrent::run(ProviderChats::read,p->model()=="gpt",id).then(this,[this,sid,id,cursor,reply,refresh](const ProviderChats::Chat& chat) {
+    loading_.remove(id);
     auto* target=app(sid);
     if (!target || target->nativeId()!=id || target->busy() || !chat.error.isEmpty()) historyRequested_.remove(id);
-    if (target && target->nativeId()==id && !target->busy()) showMessages(sid,chat);
+    if (!target || target->nativeId()!=id || target->busy() || (refresh && !chat.error.isEmpty())) return;
+    if (cursor!=lastItem_.value(id) || reply!=lastReply_.value(id)) return;
+    showMessages(sid,chat);
+    if (chat.awaitingReply) QTimer::singleShot(3500,this,[this,sid,id] {
+      auto* p = app(sid);
+      if (current()==sid && p && p->nativeId()==id && isActiveWindow()) loadMessages(p,true);
+    });
   });
 }
 
@@ -193,6 +206,7 @@ void ChatPanel::openProviderChat(const ProviderChats::Chat& chat) {
     if (chat.codex ? p->codexId()==chat.id : p->id()==chat.id) { target=p; break; }
   if (!target && !chat.codex && relay_->session(chat.id)) {
     sessions_->setCurrentIndex(sessions_->findData(chat.id));
+    showMessages(chat.id,chat);
     return;
   }
   if (!target) {
@@ -283,7 +297,8 @@ void ChatPanel::chooseChat() {
           chats.append(c);
         }
         status->setText(!result.error.isEmpty() ? result.error : chats.isEmpty() ? "No saved chats found in this local profile." :
-          "Resume the same conversation. Finish any active turn in the other app first.");
+          provider->currentIndex()==0 ? "Keep the chat open in Codex. Shared messages use its model and permissions."
+                                      : "Finish any active turn in Claude Code first.");
         filter();
       });
   };

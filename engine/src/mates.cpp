@@ -20,6 +20,7 @@
 // "limits": {"face", "to", "min", "max"}?}: concentric, plus coincident planes, plus an angle limit.
 
 #include <Eigen/SparseCholesky>
+#include <Eigen/Eigenvalues>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -828,11 +829,13 @@ void Engine::applyMates(const Document& doc, RebuildResult& res, std::map<std::s
     // Limits never take a degree of freedom away (the part can still move off the stop).
     const Sparse J = jacobian(x, r, starts, true);
     const Eigen::MatrixXd normal(J.transpose() * J);
-    std::vector<double> A(normal.data(), normal.data() + n * n);
-    std::vector<double> values, vectors;
-    jacobiEigen(A, n, values, vectors);
-    double top = 1;
-    for (double v : values) top = std::max(top, v);
+    // One column per free direction. Avoid up to 60 dense Jacobi sweeps
+    // over all moving parts just to label the tree after each rebuild.
+    Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> spectrum(normal);
+    if (spectrum.info() != Eigen::Success) throw std::runtime_error("Cannot determine assembly degrees of freedom");
+    const auto& values = spectrum.eigenvalues();
+    const auto& vectors = spectrum.eigenvectors();
+    const double top = std::max(1., values.maxCoeff());
     std::vector<size_t> nulls;
     for (size_t k = 0; k < n; ++k)
       if (values[k] < 1e-9 * top) nulls.push_back(k);
@@ -841,7 +844,7 @@ void Engine::applyMates(const Document& doc, RebuildResult& res, std::map<std::s
       std::vector<double> G(36, 0);
       for (int a = 0; a < 6; ++a)
         for (int b = 0; b < 6; ++b)
-          for (size_t k : nulls) G[size_t(a * 6 + b)] += vectors[(6 * mi + size_t(a)) * n + k] * vectors[(6 * mi + size_t(b)) * n + k];
+          for (size_t k : nulls) G[size_t(a * 6 + b)] += vectors(6 * mi + a, k) * vectors(6 * mi + b, k);
       std::vector<double> gv, gvec;
       jacobiEigen(G, 6, gv, gvec);
       int dof = 0;

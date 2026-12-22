@@ -1,8 +1,23 @@
-# Plan: native CAD export with feature tree (build later)
+# Native CAD reconstruction roadmap
 
-Goal: export a part to NX (.prt), SolidWorks (.sldprt) and Fusion as a native part with an
-editable feature tree and live parameters, not a dumb STEP solid. STEP AP242 stays the
-always-available fallback.
+## Available today
+
+- [Open in Bambu Studio](../app/README.md#open-in-bambu-studio) hands off a single
+  part as a local STL in millimetres. Orientation, slicing and printing stay in Studio.
+- STEP carries geometry. The editable source remains the Markup design and its dependencies.
+- Native CAD reconstruction is a proposal. There is no shipping NX writer or NX test result.
+
+## First target for native reconstruction
+
+Prioritize NX 2606. An agent should plan and verify the rebuild. An NX Open journal
+(a script run inside NX) would create native features and constraints. Confirm access
+to an authorized NX installation and the site's automation policy before testing.
+Use a synthetic assembly first. Reopen it in NX, change one controlling dimension
+and one mate driver, regenerate, then compare the geometry and placements. Keep the
+expressions, datums, constrained sketches, named features, instances and assembly
+constraints editable. Simulation transfer is outside this milestone.
+
+The later targets are SolidWorks and Fusion. The architecture below is proposed.
 
 ## Architecture
 - **The app writes a neutral package**: `part.json` (parameters, datums, sketches with
@@ -17,17 +32,17 @@ always-available fallback.
   - SolidWorks and NX share one .NET library (JSON, reference resolution, checks).
 - **Shared feature vocabulary** that all three support: sketch, extrude, revolve, hole, thread,
   fillet, chamfer, shell, draft, linear/circular pattern, mirror, sweep, loft, datums. A
-  mapping table per target. A stage that can't be mapped comes over as an imported body.
+  mapping table per target. Report unsupported stages explicitly. A geometry fallback needs user agreement and must be marked as such.
 - Parameters become NX expressions / SolidWorks global variables / Fusion user parameters.
 
-## Models that export cleanly (enforced in the app)
+## Design guidelines for reconstruction
 - Agent modeling rules (see `app/ai/modeling-playbook.md`): reference the origin, base planes
   and parameter-driven datums; fully constrained sketches; intent features (Hole, Pattern,
   Mirror); fillets and chamfers last; never reference fillet-made topology; name everything.
 - Reference linter: score every reference after each edit and flag fragile ones.
 - Rebuild stress test: wiggle key parameters (±20 %) and check the model still rebuilds.
 
-## Validation is a loop, not a line
+## Proposed validation cycle
 1. Plugin builds one feature, compares with that feature's fingerprint from `part.json`.
 2. Mismatch: try code fixes (other edge-matching rule, rebuild the feature).
 3. Still failing: stop and write `report.json` (which feature, why) back to the app.
@@ -47,6 +62,6 @@ constrained), and a flex test (change a few parameters in both, compare again).
 
 ## Order
 1. Shared core: schema, vocabulary, linter, stress test, verification harness.
-2. Fusion replayer (easiest to test).
-3. SolidWorks replayer + shared .NET library.
-4. NX replayer (needs NX access).
+2. NX 2606 journal for one part, then a constrained assembly and regeneration checks.
+3. SolidWorks replayer and shared .NET library.
+4. Fusion replayer.

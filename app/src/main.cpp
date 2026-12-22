@@ -7,6 +7,7 @@
 #include <QTimer>
 
 #include "mainwindow.h"
+#include "relay.h"
 #include "updater.h"
 #include "viewer.h"
 
@@ -20,6 +21,10 @@
 //   --edit-sketch open sketch id's 2D editor before the screenshot
 //   --edit-pick toggle zero-based edge n in that feature's pre-feature body
 int main(int argc, char** argv) {
+  if (argc>1 && QByteArray(argv[1])=="--cad-call") {
+    QCoreApplication app(argc,argv);
+    return Relay::runClient(app.arguments().mid(2));
+  }
   Updater::startup();  // first: Velopack's install / update hooks run here and exit
 
   QApplication app(argc, argv);

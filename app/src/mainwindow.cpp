@@ -45,6 +45,8 @@
 #include <QPainter>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QPlainTextEdit>
+#include <QKeyEvent>
 #include <QTableWidget>
 #include <QStyle>
 #include <QRegularExpression>
@@ -173,6 +175,7 @@ MainWindow::MainWindow() {
     if (rebuildShowAt_.isValid() && rebuildShowAt_.elapsed() > 400) { rebuildBar_->show(); stopRebuild_->show(); }
   });
   connect(model_, &AppModel::dirtyChanged, this, [this]() { updateTitle(); });
+  connect(model_, &AppModel::historyBranched, this, [this]() { visibilityRedo_.clear(); });
   connect(model_, &AppModel::historyChanged, this, &MainWindow::updateUndo);
   connect(markup_, &Markup::changed, this, &MainWindow::updateUndo);
   connect(&autosaveTimer_, &QTimer::timeout, this, &MainWindow::autosave);
@@ -574,15 +577,17 @@ void MainWindow::buildUi() {
       const bool clear = viewer_->transparentParts().contains(id);
       m.addAction(clear ? "Make opaque" : "Make transparent", this, [this, id, clear]() { partAction(id, clear ? "opaque" : "transparent"); });
       m.addAction("Select this part", this, [this, id]() { partAction(id, "select"); });
+      m.addAction("Open in Bambu Studio", this, [this, id]() { openInBambu(id); });
       m.addAction("Isolate", this, [this, id]() { partAction(id, "isolate"); });
       m.addAction("Material…", this, [this, id]() { partAction(id, "material"); });
-      m.addAction("Make Flexible", this, [this, id]() { partAction(id, "flexible"); });
       m.addAction(activePart_ == id ? "Exit Edit Part" : "Edit Part (in context)", this, [this, id]() { partAction(id, "editpart"); });
       if (!boardSources(id).isEmpty()) {
         m.addSeparator();
         m.addAction("Refresh from KiCad", this, [this, id]() { partAction(id, "kicad"); });
       }
     }
+    if (id.isEmpty() && !under.isEmpty() && model_->last() && model_->last()->parts.empty())
+      m.addAction("Open in Bambu Studio", this, [this]() { openInBambu(); });
     if (anyChanged) {
       if (!id.isEmpty()) m.addSeparator();
       m.addAction("Show all parts (Exit Isolate)", this, [this]() { partAction({}, "showall"); });
@@ -637,7 +642,6 @@ QWidget* MainWindow::buildCommandBar() {
   // Assembly (SolidWorks' Assembly tab). Left-drag a part in the view to move it as its mates allow.
   commands_->addCommand(A, C{"insert-component", "import", "Insert\nComponent", "Add a part from a .cad.json or STEP file (as a new part, at its own origin)"});
   commands_->addCommand(A, C{"new-subassembly", "layers", "New\nSub-assembly", "Group the selected parts (Ctrl-click them in the tree) into a sub-assembly"});
-  commands_->addCommand(A, C{"live-fea", "draft", "Live\nFEA", "Make the selected plate flexible, or close the active preview"});
   commands_->addSeparator(A);
   commands_->addMenu(A, C{"mate-menu", "mate", "Mate", "Assembly mates: pick a face on the part to move, then a face on the part to mate it to"},
                      {C{"mate", "mate", "Mate (coincident / concentric)", "Flat faces: coincident; round faces: concentric"},
@@ -695,6 +699,7 @@ QWidget* MainWindow::buildCommandBar() {
   commands_->addCommand(E, C{"measure", "measure", "Measure", "Measure distances on the model (M)"});
   commands_->addCommand(E, C{"section", "section", "Section\nView", "Cut the view open"});
   commands_->addCommand(E, C{"xray", "xray", "X-ray", "See through the model"});
+  commands_->addCommand(E, C{"live-fea", "draft", "Live\nFEA", "Run the configured flexible bodies together, preview a selected plate, or exit the active study"});
   commands_->addSeparator(E);
   commands_->addCommand(E, C{"appearance", "appearance", "Appearance", "Color the selected features (or the faces' features, or the part)"});
   commands_->addMenu(E, C{"texture", "appearance", "Texture", "A texture on the selected part (or the whole model)"},
@@ -719,7 +724,8 @@ QWidget* MainWindow::buildCommandBar() {
   commands_->addCommand(M, C{"arrow", "arrow", "Arrow", "Point at something (A)"});
   commands_->addCommand(M, C{"erase", "erase", "Erase", "Erase a mark (E)"});
   commands_->addCommand(M, C{"clear-marks", "trash", "Clear\nMarks", "Remove all marks"});
-  commands_->setCurrentTab(F);
+  commands_->setFullTools(fullToolsAct_->isChecked(), false);
+  commands_->setCurrentTab(fullToolsAct_->isChecked() ? F : M);
   connect(commands_, &CommandBar::triggered, this, &MainWindow::runCommand);
   return commands_;
 }
@@ -796,13 +802,35 @@ void MainWindow::runCommand(const QString& id) {
   if (id == "mate") { addMate({}); return; }
   if (id.startsWith("mate-")) { addMate(id.mid(5)); return; }
   if (id == "move-part") { toggleTriad(selectedPart()); return; }
-  if (id == "live-fea") { if (physics_) endPhysics(); else beginPhysics(selectedPart()); return; }
+  if (id == "live-fea") {
+    if (dynamic_ || physics_) endPhysics();
+    else if (model_->doc().contains("design") && model_->doc().at("design").contains("fea")) beginDynamic();
+    else if (!selectedPart().isEmpty()) beginPhysics(selectedPart());
+    else noteStatus("Ask the agent to configure design.fea, or select a plate for a single-part preview.");
+    return;
+  }
   if (id == "insert-component") { insertComponent(); return; }
   if (id == "new-subassembly" || id == "isolate") {
     QStringList chosen = tree_->selectedParts();
     if (chosen.isEmpty() && !selectedPart().isEmpty()) chosen = {selectedPart()};
     if (chosen.isEmpty()) { noteStatus(id == "isolate" ? "Isolate: select parts first (in the tree or the view)" : "New Sub-assembly: Ctrl-click the parts in the tree first"); return; }
     partAction(chosen.join(','), id == "isolate" ? "isolate" : "subassembly");
+    return;
+  }
+  if (id == "motion" && !studyFrames_.empty()) {
+    if (motionTimer_ || physics_ || dynamic_ || dragBusy_) { noteStatus("Finish the active study first."); return; }
+    motionTimer_=new QTimer(this);
+    connect(motionTimer_,&QTimer::timeout,this,[this,index=size_t(0),v=model_->version()]() mutable {
+      if (v!=model_->version() || index>=studyFrames_.size()) {
+        motionTimer_->stop();
+        motionTimer_->deleteLater();
+        motionTimer_=nullptr;
+        viewer_->clearPartMotion();
+        return;
+      }
+      showDragFrames(studyFrames_[index++],false);
+    });
+    motionTimer_->start(33);
     return;
   }
   if (id == "motion") { runMotion(selectedPart(), true); return; }
@@ -1141,6 +1169,15 @@ json MainWindow::interactionState() const {
   for (const QString& id : tree_->selectedIds()) selected.push_back(id.toStdString());
   s["selected"] = selected;
   s["treeRows"] = tree_->visibleRows();
+  s["hiddenParts"] = json::array();
+  s["transparentParts"] = json::array();
+  for (const auto& id : viewer_->hiddenParts()) s["hiddenParts"].push_back(id.toStdString());
+  for (const auto& id : viewer_->transparentParts()) s["transparentParts"].push_back(id.toStdString());
+  s["isolated"] = isolated_;
+  s["modelDirty"] = model_->dirty();
+  s["undoEnabled"] = undoAct_->isEnabled();
+  s["redoEnabled"] = redoAct_->isEnabled();
+  s["undoLabel"] = undoAct_->text().toStdString();
   s["dimensionFeature"]=dimensions_->feature.toStdString();
   s["drivers"]=model_->doc().value("parameters",json::object());
   s["dimensions"]=json::array();
@@ -1355,7 +1392,7 @@ QString MainWindow::featureTip(const QString& featureId) const {
 }
 
 void MainWindow::escapeStep() {
-  if (physics_) { endPhysics(); return; }
+  if (physics_ || dynamic_) { endPhysics(); return; }
   if (editId_.isEmpty() && !dimensions_->feature.isEmpty()) { dimensions_->clear(); return; }
   if (!planePick_.isEmpty()) {
     endPlanePick();
@@ -2100,6 +2137,7 @@ QString MainWindow::selectedPart() const {
 // through its own sub-assemblies), by their faces, so copies light up too.
 // Isolate in the tree too: only the isolated parts' rows, and a button to bring the rest back.
 void MainWindow::showIsolation(const QStringList& parts) {
+  isolationParts_ = parts;
   if (tree_) tree_->setIsolated(parts);
   if (exitIsolate_) {
     exitIsolate_->setVisible(!parts.isEmpty());
@@ -2130,6 +2168,7 @@ static gp_Ax3 dragAxes(const cad::Frame& fr) {
 }
 
 void MainWindow::partDragged(const QString& part, const P3& grab, const P3& rayPoint, const P3& rayDir, bool finished) {
+  if (dynamic_) return;  // the replay panel accepts temporary loads, never permanent assembly edits
   if (physics_ && dragPlate(part, grab, rayPoint, rayDir, finished)) return;
   const BuildPtr b = model_->last();
   if (!b || b->version != model_->version() || b->parts.size() < 2 || part.isEmpty()) return;
@@ -2873,6 +2912,7 @@ void MainWindow::buildMenu(QMenu* m) {
   add(file, "Save", QKeySequence::Save, [this]() { save(); });
   add(file, "Save as…", QKeySequence::SaveAs, [this]() { saveAs(); });
   add(file, "Export STEP…", QKeySequence(), [this]() { exportStep(); });
+  add(file, "Open in Bambu Studio", {}, [this]() { openInBambu(); });
   file->addSeparator();
   add(file, "Exit", QKeySequence::Quit, [this]() { close(); });
   refreshRecent();
@@ -2885,12 +2925,12 @@ void MainWindow::buildMenu(QMenu* m) {
       if (viewer_->cancelDrafting()) return;
       if (!markup_->isEmpty()) { markup_->remove(markup_->marks().back().uid); return; }
     }
-    if (editStep(false)) return;
+    if (stepVisibility(false) || editStep(false)) return;
     if (!editId_.isEmpty()) closeEditForExternal("Edit closed before undo");
     model_->undo();
   });
   redoAct_ = add(editM, "Redo", QKeySequence(Qt::CTRL | Qt::Key_Y), [this]() {  // Ctrl+Shift+Z is Previous View
-    if (editStep(true)) return;
+    if (stepVisibility(true) || editStep(true)) return;
     if (!editId_.isEmpty()) closeEditForExternal("Edit closed before redo");
     model_->redo();
   });
@@ -2944,6 +2984,10 @@ void MainWindow::buildMenu(QMenu* m) {
     }
   });
   edgesAct_ = toggle("Edges", QKeySequence(), true, [this](bool b) { viewer_->setEdges(b); });
+  fullToolsAct_ = toggle("Show all modeling tools", {}, QSettings().value("fullModelingTools", false).toBool(), [this](bool full) {
+    QSettings().setValue("fullModelingTools", full);
+    commands_->setFullTools(full, !commands_->button("sketch")->isEnabled());
+  });
   view->addSeparator();
   detailsAct_ = toggle("Feature details", QKeySequence(), false, [this](bool b) { details_->setVisible(b); QSettings().setValue("details", b); });
   detailsAct_->setToolTip("Feature details: properties and parameters (normally Claude does the building)");
@@ -3534,7 +3578,8 @@ void MainWindow::updateStage(bool toModel) {
 }
 
 void MainWindow::onRebuilt(BuildPtr r) {
-  if (physics_) endPhysics();
+  studyFrames_.clear();
+  if (physics_ || dynamic_) endPhysics();
   dragActive_ = false;
   dragPending_.reset();
   dragDoc_.reset();
@@ -3749,6 +3794,7 @@ void MainWindow::showEditTarget(const json& feature, bool sketch, int pick) {
   sketchCorner_->setVisible(sketch);
   commands_->button("sketch")->setEnabled(!sketch);
   commands_->button("sketch-extrude")->setVisible(sketch);
+  commands_->setFullTools(fullToolsAct_->isChecked(), sketch);
   placeCorner();
   if (commands_) commands_->setCurrentTab(sketch ? "Sketch" : "Features");
   detailsAct_->setChecked(true);
@@ -4109,6 +4155,7 @@ void MainWindow::finishEditUi() {
   placeCorner();
   commands_->button("sketch")->setEnabled(true);
   commands_->button("sketch-extrude")->hide();
+  commands_->setFullTools(fullToolsAct_->isChecked(), false);
   leftSplit_->restoreState(editLeftState_);
   detailsAct_->setChecked(editDetailsBefore_);
   setTool(editToolBefore_.isEmpty() ? "select" : editToolBefore_);
@@ -4810,6 +4857,23 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
           poll.start(100);
           chat_->findChild<QToolButton*>("browseChats")->click();
         }
+        else if ((item.startsWith("chatclick=") || item.startsWith("chatenter=") || item.startsWith("chatqueue=") || item=="chatcancel") &&
+                 qEnvironmentVariableIsSet("CAD_MARKUP_CODEX") && qEnvironmentVariableIsSet("CAD_MARKUP_CLAUDE")) {
+          if (item=="chatcancel") {
+            auto* b=chat_->findChild<QPushButton*>("cancelFollowUp");
+            if (b && b->isEnabled()) b->click();
+            else demoProblems_<<"No queued message to cancel";
+          } else {
+            auto* editor=chat_->findChild<QPlainTextEdit*>();
+            auto* button=chat_->findChild<QToolButton*>("sendBtn");
+            editor->setPlainText(item.mid(10));
+            if (!item.startsWith("chatclick=")) {
+              QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,item.startsWith("chatqueue=")?Qt::ControlModifier:Qt::NoModifier);
+              QApplication::sendEvent(editor,&enter);
+            } else button->click();
+            if (!editor->toPlainText().isEmpty()) demoProblems_<<"Follow-up was not accepted";
+          }
+        }
         else if (item.startsWith("chatsend=") && qEnvironmentVariableIsSet("CAD_MARKUP_CODEX") &&
                  qEnvironmentVariableIsSet("CAD_MARKUP_CLAUDE")) {
           chat_->sendText(item.mid(9));
@@ -4837,6 +4901,7 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
           const QStringList c = item.mid(10).split(',');
           if (c.size() == 3) humanClick(viewer_, viewer_->toScreenPublic(P3{c[0].toDouble(), c[1].toDouble(), c[2].toDouble()}).toPoint());
         }
+        else if (item == "fulltools" || item == "reviewtools") fullToolsAct_->setChecked(item == "fulltools");
         else if (item.startsWith("click=")) {  // click=extrude: its tab (if not shown), then its button
           const QString id = item.mid(6);
           QToolButton* tab = commands_->tabButtonFor(id);
@@ -5553,8 +5618,11 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
 // ── Files ─────────────────────────────────────────────────────────────────────────
 
 void MainWindow::resetModelState() {
+  if (dynamic_ || physics_) endPhysics();
   flash_ = {};  // a change flash of the old model must not compare against the new one
   dimensions_->clear();
+  visibilityUndo_.clear();
+  visibilityRedo_.clear();
   viewer_->resetForNewModel();
   exploded_ = false;
   isolated_ = false;
@@ -5596,6 +5664,64 @@ void MainWindow::open() {
   if (path.isEmpty()) return;
   if (isModelFile(path)) importPath(path);
   else openFile(path);
+}
+
+QString MainWindow::switchBlocker() const {
+  if (model_->dirty()) return "unsaved changes";
+  if (model_->busy() || dragBusy_ || checkingSteps_) return "model busy";
+  if (!editId_.isEmpty() || !pendingFeature_.isEmpty() || dragActive_ || physics_ || dynamic_ || exploded_ || motionTimer_ ||
+      !activePart_.isEmpty() || !backStack_.isEmpty() || QApplication::activeModalWidget()) return "active edit or study";
+  if (!markup_->isEmpty()) return "unsent marks";
+  return {};
+}
+
+void MainWindow::adoptRevision(const AppModel& prepared) {
+  // Refresh like a normal parameter edit, without opening a blank model,
+  // fitting the camera or clearing the user's part display states.
+  auto selected=tree_->selectedIds();
+  const auto parts=tree_->selectedParts();
+  QStringList keep;
+  if (isolated_ && model_->last()) {
+    for (const auto& part:model_->last()->parts) {
+      auto id=QString::fromStdString(part.id);
+      if (!viewer_->hiddenParts().contains(id)) keep<<id;
+    }
+  }
+  flash_={};
+  aiChanged_.clear();
+  dimensions_->clear();
+  viewer_->clearPicks();
+  lastInterference_={};
+  lastMass_={};
+  importWarnings_.clear();
+  model_->adopt(prepared);
+  QSet<QString> remaining;
+  for (const auto& part:model_->last()->parts) remaining.insert(QString::fromStdString(part.id));
+  keep.removeIf([&](const QString& id){return !remaining.contains(id);});
+  if (isolated_) {
+    if (keep.isEmpty()) partAction("", "showall");
+    else partAction(keep.join(','),"isolate");
+  }
+  // The carried view is the starting state of the new document. Undo
+  // must never restore a visibility snapshot belonging to another revision.
+  visibilityUndo_.clear();
+  visibilityRedo_.clear();
+  updateUndo();
+  tree_->setPartStates(viewer_->hiddenParts(),viewer_->transparentParts());
+  selected.removeIf([this](const QString& id){return !model_->last()->status(id.toStdString());});
+  if (!selected.isEmpty()) {
+    tree_->selectIds(selected);
+    viewer_->highlightFeatures(selected);
+  } else {
+    bool more=false;
+    for(const auto& id:parts) if(remaining.contains(id)) {
+      tree_->clickPart(id,more ? Qt::ControlModifier : Qt::NoModifier);
+      more=true;
+    }
+  }
+  addRecent(model_->path());
+  updateTitle();
+  noteStatus("Ready · " + QFileInfo(model_->path()).fileName());
 }
 
 bool MainWindow::openFile(const QString& path) {
@@ -6042,6 +6168,15 @@ void MainWindow::updateTitle() {
                  : !windowFilePath().isEmpty() ? QFileInfo(windowFilePath()).completeBaseName() : "Untitled";
   QString shown = name;
   shown.remove(".cad.json");
+  // Show the assembly revision separately from its name and pose. Only use
+  // explicit filename tokens, never guess from part revision labels.
+  static const QRegularExpression rev(R"((?:^|\s)(R\d+)(?=\s|$))");
+  const auto match = rev.match(shown);
+  if (match.hasMatch()) {
+    const QString label = match.captured(1);
+    shown.remove(match.capturedStart(), match.capturedLength());
+    shown = "Rev " + label + (shown.trimmed().isEmpty() ? QString() : " · " + shown.trimmed());
+  }
   setWindowTitle(QString("%1%2 — CAD Markup").arg(shown, model_->dirty() ? " •" : ""));
   if (docTitle_) docTitle_->setText(shown);
   if (docSub_) docSub_->setText(model_->path().isEmpty() ? (model_->dirty() ? "Not saved yet" : "New part") : model_->dirty() ? "Edited" : "Saved");
@@ -6293,14 +6428,16 @@ void MainWindow::newSheet() {
 // Undo takes back marks first while a markup tool is on (see the Undo action), so it is
 // available then even when the model has no history.
 void MainWindow::updateUndo() {
+  const auto* back = nextVisibility(false);
+  const auto* forward = nextVisibility(true);
   const cad::History& h = model_->history();
   bool marking = stageStack_ && stageStack_->currentWidget() == viewArea_ && viewer_->tool() != "select" && !markup_->isEmpty();
   const bool inEdit = !editId_.isEmpty();
-  undoAct_->setEnabled(h.canUndo() || marking || (inEdit && !editUndo_.empty()));
-  redoAct_->setEnabled(h.canRedo() || (inEdit && !editRedo_.empty()));
-  undoAct_->setText(marking ? "Undo the last mark" : inEdit && !editUndo_.empty() ? "Undo in this edit"
+  undoAct_->setEnabled(back || h.canUndo() || marking || (inEdit && !editUndo_.empty()));
+  redoAct_->setEnabled(forward || h.canRedo() || (inEdit && !editRedo_.empty()));
+  undoAct_->setText(marking ? "Undo the last mark" : back ? "Undo " + back->label : inEdit && !editUndo_.empty() ? "Undo in this edit"
                     : h.canUndo() ? "Undo " + QString::fromStdString(h.nextUndo()->label) : "Undo");
-  redoAct_->setText(inEdit && !editRedo_.empty() ? "Redo in this edit" : h.canRedo() ? "Redo " + QString::fromStdString(h.nextRedo()->label) : "Redo");
+  redoAct_->setText(forward ? "Redo " + forward->label : inEdit && !editRedo_.empty() ? "Redo in this edit" : h.canRedo() ? "Redo " + QString::fromStdString(h.nextRedo()->label) : "Redo");
 }
 
 // A "#3" link in the chat: select that feature in the tree and highlight it on the model.
@@ -6320,10 +6457,45 @@ bool MainWindow::selectFeatureNumber(int n) {
 
 // ── Assemblies ────────────────────────────────────────────────────────────────────
 
+// Anchor view operations between document steps. They never enter the document,
+// trigger a rebuild, or turn a clean model into an unsaved one.
+MainWindow::Visibility MainWindow::visibility() const {
+  return {viewer_->hiddenParts(), viewer_->transparentParts(), isolationParts_};
+}
+
+void MainWindow::recordVisibility(const Visibility& before, const QString& label) {
+  const auto after = visibility();
+  if (before.hidden == after.hidden && before.transparent == after.transparent && before.isolation == after.isolation) return;
+  visibilityUndo_.push_back({model_->history().size(), label, before, after});
+  visibilityRedo_.clear();
+  updateUndo();
+}
+
+const MainWindow::VisibilityStep* MainWindow::nextVisibility(bool redo) const {
+  const auto& stack = redo ? visibilityRedo_ : visibilityUndo_;
+  return !stack.empty() && stack.back().depth == model_->history().size() ? &stack.back() : nullptr;
+}
+
+bool MainWindow::stepVisibility(bool redo) {
+  const auto* step = nextVisibility(redo);
+  if (!step) return false;
+  const auto state = redo ? step->after : step->before;
+  (redo ? visibilityUndo_ : visibilityRedo_).push_back(*step);
+  (redo ? visibilityRedo_ : visibilityUndo_).pop_back();
+  if (physics_ || dynamic_) endPhysics();
+  viewer_->restorePartStates(state.hidden, state.transparent);
+  tree_->setPartStates(state.hidden, state.transparent);
+  isolated_ = !state.isolation.isEmpty();
+  showIsolation(state.isolation);
+  updateUndo();
+  return true;
+}
+
 void MainWindow::partAction(const QString& id, const QString& action) {
+  if (action == "bambu") { openInBambu(id); return; }
   if (action == "material") { partMaterial(id); return; }
   if (action == "flexible") { beginPhysics(id); return; }
-  if (physics_ && (action == "hide" || action == "show" || action == "showall" || action == "isolate" ||
+  if ((physics_ || dynamic_) && (action == "hide" || action == "show" || action == "showall" || action == "isolate" ||
                    action == "transparent" || action == "opaque" || action == "editpart")) endPhysics();
   const json& doc = model_->doc();
   json parts = doc.contains("parts") && doc["parts"].is_array() ? doc["parts"] : json::array();
@@ -6396,6 +6568,7 @@ void MainWindow::partAction(const QString& id, const QString& action) {
     return;
   }
   if (action == "isolate") {  // SolidWorks Isolate: only this part shown (Show all parts / Exit Isolate brings the rest back)
+    const auto before = visibility();
     // Several parts (a copies group: "a,b,c"), and everything inside a sub-assembly.
     QSet<QString> keep;
     for (const QString& one : id.split(',', Qt::SkipEmptyParts)) keep.insert(one);
@@ -6413,13 +6586,17 @@ void MainWindow::partAction(const QString& id, const QString& action) {
     tree_->setPartStates(viewer_->hiddenParts(), viewer_->transparentParts());
     isolated_ = true;
     showIsolation(QStringList(keep.begin(), keep.end()));
+    recordVisibility(before, "Isolate");
     noteStatus("Isolated " + id + ": Esc, or right-click > Exit Isolate, brings the others back");
     return;
   }
   if (action == "hide" || action == "show" || action == "transparent" || action == "opaque" || action == "showall") {
+    const auto before = visibility();
     if (action == "showall") { viewer_->showAllParts(); isolated_ = false; showIsolation({}); }
     else if (action == "hide" || action == "show") viewer_->setPartHidden(id, action == "hide");
     else viewer_->setPartTransparent(id, action == "transparent");
+    recordVisibility(before, action == "hide" ? "Hide part" : action == "show" ? "Show part" :
+                     action == "showall" ? "Show all parts" : action == "transparent" ? "Make transparent" : "Make opaque");
     tree_->setPartStates(viewer_->hiddenParts(), viewer_->transparentParts());
     return;
   }

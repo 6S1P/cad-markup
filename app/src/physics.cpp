@@ -1,6 +1,8 @@
 #include "mainwindow.h"
 #include "viewer.h"
 #include "plateassembly.h"
+#include "transient.h"
+#include <QSlider>
 
 #include <QApplication>
 #include <QCheckBox>
@@ -428,7 +430,163 @@ void MainWindow::beginPhysics(const QString& part) {
       });
 }
 
+struct MainWindow::DynamicSession {
+  std::atomic<bool> cancel{false};
+  QFrame* panel=nullptr;
+  QTimer* timer=nullptr;
+  QSlider* slider=nullptr;
+  QLabel* readout=nullptr;
+  QPushButton* play=nullptr;
+  std::shared_ptr<Replay> replay;
+  json excitation;
+  double scale=0.001;
+};
+
+void MainWindow::beginDynamic() {
+  auto b=model_->last();
+  if(!b || model_->busy() || !b->ok() || b->version!=model_->version() || motionTimer_ || dragBusy_ || !dragFrames_.isEmpty()) {
+    noteStatus("Start from a rebuilt assembly at its saved pose.");
+    return;
+  }
+  auto doc=model_->doc();
+  if(dynamic_) {
+    if(!dynamic_->excitation.is_object()) return;
+    doc["design"]["fea"]=dynamic_->excitation;
+    closeDynamic();
+  }
+  auto s=dynamic_=std::make_shared<DynamicSession>();
+  setTool("select");
+  viewer_->clearPicks();
+  auto* panel=s->panel=new QFrame(viewer_);
+  panel->setObjectName("transient");
+  panel->setStyleSheet("#transient{background:#182532;border-radius:8px;border:1px solid #506477}"
+      "QLabel{color:#f4f8ff;font-size:12px} QPushButton{background:#2b4054;color:white;border-radius:4px;padding:5px}");
+  auto* layout=new QVBoxLayout(panel);
+  auto* header=new QHBoxLayout;
+  header->addWidget(new QLabel("<b>3D impact</b> · experimental"),1);
+  auto* close=new QPushButton("Exit");
+  header->addWidget(close);
+  layout->addLayout(header);
+  connect(close,&QPushButton::clicked,this,&MainWindow::endPhysics);
+  s->readout=new QLabel("Meshing flexible bodies…");
+  s->readout->setWordWrap(true);
+  s->readout->setFixedWidth(238);
+  s->readout->setTextFormat(Qt::PlainText);
+  layout->addWidget(s->readout);
+  panel->move(12,12);
+  panel->show();
+  panel->raise();
+  panel->adjustSize();
+  auto version=model_->version();
+  model_->onKernel<std::vector<Input3>>([doc](cad::Kernel& k,BuildPtr build){
+    return inputs(k,build->parts,doc);
+  }).then(this,[this,s,doc](std::vector<Input3> bodies){
+    if(dynamic_==s) s->readout->setText("Solving contact and deformation…");
+    auto cfg=doc.at("design").at("fea");
+    return QtConcurrent::run([s,cfg,bodies=std::move(bodies)](){
+      return std::make_shared<Replay>(simulate(bodies,cfg,s->cancel));
+    });
+  }).unwrap().then(this,[this,s,version](std::shared_ptr<Replay> replay){
+    if(dynamic_!=s || version!=model_->version()) return;
+    if(!replay->error.empty()) {
+      s->readout->setText(QString::fromStdString(replay->error));
+      s->panel->adjustSize();
+      return;
+    }
+    s->replay=replay;
+    for(auto& sample:replay->samples) s->scale=std::max(s->scale,sample.peakMPa);
+    auto* layout=s->panel->layout();
+    auto* ramp=new QFrame;
+    ramp->setFixedHeight(6);
+    ramp->setStyleSheet("background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #1a4df2,stop:0.25 #00d6ff,stop:0.5 #40d94d,stop:0.75 #ffb833,stop:1 #f21414)");
+    layout->addWidget(ramp);
+    layout->addWidget(new QLabel(QString("0 to %1 MPa · square-root scale").arg(s->scale,0,'g',4)));
+    if(s->replay->probeHz>0)
+      layout->addWidget(new QLabel(QString("Probe ≈ %1 Hz · %2 cycles").arg(replay->probeHz,0,'f',1).arg(replay->cycles)));
+    s->slider=new QSlider(Qt::Horizontal);
+    s->slider->setRange(0,int(replay->samples.size())-1);
+    layout->addWidget(s->slider);
+    s->play=new QPushButton("Pause");
+    layout->addWidget(s->play);
+    auto* drag=new QDoubleSpinBox;
+    drag->setRange(.001,100);
+    drag->setDecimals(3);
+    drag->setValue(.1);
+    drag->setPrefix("Pull   ");
+    drag->setSuffix(" N/mm");
+    drag->setToolTip("Drag a colored body to apply a temporary force pulse from rest. Release to calculate a new replay.");
+    layout->addWidget(drag);
+    connect(viewer_,&Viewer::partDragged,s->panel,[this,s,drag](const QString& id,const P3& grab,const P3& ray,const P3& direction,bool finished){
+      if(dynamic_!=s) return;
+      size_t part=0;
+      while(part<s->replay->bodies.size() && s->replay->bodies[part].id!=id.toStdString()) ++part;
+      if(part==s->replay->bodies.size()) return;
+      s->timer->stop();
+      s->play->setText("Play");
+      cad::Vec3 g{grab[0],grab[1],grab[2]},o{ray[0],ray[1],ray[2]},d{direction[0],direction[1],direction[2]};
+      auto force=(o+d*(cad::dot(g-o,d)/cad::dot(d,d))-g)*drag->value();
+      auto magnitude=std::sqrt(cad::dot(force,force));
+      noteStatus(QString("Pull %1 · %2 N · release for a new pulse from rest").arg(id,number(magnitude)));
+      if(!finished || magnitude<1e-7) return;
+      const auto& pts=s->replay->samples[s->slider->value()].points[part];
+      size_t nearest=0;
+      for(size_t i=1;i<pts.size();++i)
+        if(cad::dot(pts[i]-g,pts[i]-g)<cad::dot(pts[nearest]-g,pts[nearest]-g)) nearest=i;
+      auto p=s->replay->bodies[part].rest[nearest];
+      auto cfg=model_->doc().at("design").at("fea");
+      double h=cfg.at("pitch").get<double>()*.51;
+      for(auto& b:cfg["bodies"]) {
+        b.erase("velocity"); b.erase("forceN"); b.erase("loadBox"); b.erase("pulseMs");
+        if(b.at("part")!=id.toStdString()) continue;
+        b["forceN"]={force.x,force.y,force.z};
+        b["pulseMs"]=cfg.at("durationMs").get<double>()*.15;
+        b["loadBox"]={{p.x-h,p.y-h,p.z-h},{p.x+h,p.y+h,p.z+h}};
+      }
+      s->excitation=std::move(cfg);
+      QTimer::singleShot(0,this,[this,s]{if(dynamic_==s) beginDynamic();});
+    });
+    s->timer=new QTimer(s->panel);
+    connect(s->slider,&QSlider::valueChanged,s->panel,[this,s](int i){if(dynamic_==s) replayDynamic(i);});
+    connect(s->slider,&QSlider::sliderPressed,s->panel,[s]{s->timer->stop();s->play->setText("Play");});
+    connect(s->timer,&QTimer::timeout,s->panel,[s]{
+      if(s->slider->value()==s->slider->maximum()) {s->timer->stop();s->play->setText("Replay");}
+      else s->slider->setValue(s->slider->value()+1);
+    });
+    connect(s->play,&QPushButton::clicked,s->panel,[s]{
+      if(s->timer->isActive()) {s->timer->stop();s->play->setText("Play");return;}
+      if(s->slider->value()==s->slider->maximum()) s->slider->setValue(0);
+      s->timer->start(33); s->play->setText("Pause");
+    });
+    replayDynamic(0);
+    s->timer->start(33);
+  }).onFailed(this,[this,s](const std::exception& e){
+    if(dynamic_==s) {
+      s->readout->setText(QString::fromUtf8(e.what()));
+      s->panel->adjustSize();
+    }
+  });
+}
+
+void MainWindow::replayDynamic(int index) {
+  auto& s=*dynamic_;
+  auto& frame=s.replay->samples.at(index);
+  s.readout->setText(QString("%1 flexible bodies  ·  %2 ms\n%3 MPa peak  ·  %4 mm motion\n%5 contact samples · slow replay")
+      .arg(s.replay->bodies.size()).arg(frame.ms,0,'f',5).arg(frame.peakMPa,0,'g',4).arg(frame.maxMove,0,'g',4).arg(frame.contacts));
+  s.panel->adjustSize();
+  viewer_->showTransient(*s.replay,size_t(index),s.scale);
+}
+
+void MainWindow::closeDynamic() {
+  auto s=std::move(dynamic_);
+  s->cancel=true;
+  if(s->timer) s->timer->stop();
+  s->panel->hide();
+  s->panel->deleteLater();
+  viewer_->clearTransient();
+}
+
 void MainWindow::endPhysics() {
+  if(dynamic_) closeDynamic();
   if (!physics_) return;
   if (physics_->timer) physics_->timer->stop();
   if (physics_->work) dragBusy_ = false;
@@ -721,6 +879,12 @@ void MainWindow::solvePhysicsStep() {
 }
 
 json MainWindow::physicsState() const {
+  if(dynamic_) {
+    if(!dynamic_->replay) return {{"status",dynamic_->readout->text().toStdString()}};
+    const auto& r=*dynamic_->replay;
+    return {{"bodies",r.bodies.size()},{"samples",r.samples.size()},{"stepSeconds",r.dt},{"peakMPa",dynamic_->scale},
+            {"probeHz",r.probeHz},{"cycles",r.cycles},{"index",dynamic_->slider->value()}};
+  }
   if (!physics_ || !physics_->ready()) return nullptr;
   auto& s = *physics_;
   json stops = json::array();
@@ -744,6 +908,16 @@ json MainWindow::physicsState() const {
 void MainWindow::physicsDemo(const QString& command) {
   QElapsedTimer wait;
   wait.start();
+  if(dynamic_) {
+    if(command=="exit") {endPhysics(); return;}
+    while(dynamic_ && !dynamic_->replay && wait.elapsed()<20000) QApplication::processEvents(QEventLoop::AllEvents,20);
+    if(dynamic_ && dynamic_->slider && command.startsWith("frame:")) {
+      dynamic_->timer->stop();
+      dynamic_->play->setText("Play");
+      dynamic_->slider->setValue(command.mid(6).toInt());
+    }
+    return;
+  }
   while (physics_ && !physics_->ready() && wait.elapsed() < 30000) QApplication::processEvents(QEventLoop::AllEvents, 20);
   if (!physics_ || !physics_->ready()) return;
   auto& s = *physics_;

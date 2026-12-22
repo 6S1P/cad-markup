@@ -2,8 +2,8 @@
 
 The parametric CAD engine for CAD Markup's AI-first modeler. It turns a `.cad.json`
 feature tree into an exact solid (OpenCascade B-rep), reports per-feature status with
-fix suggestions, and exports STEP, STL and a viewer mesh. No UI yet: a Qt viewer and MCP
-tools come next.
+fix suggestions, and exports STEP, STL and a viewer mesh. The [Qt desktop app](../app/README.md) uses the engine for
+interactive edits and exposes CAD tools to Codex and Claude.
 
 - **C++17 + OpenCascade (OCCT).** OCCT stays behind `src/kernel.h` (the `Kernel`
   interface). Only `src/occt_kernel.cpp` includes OCCT headers, so the kernel can be
@@ -93,9 +93,11 @@ Prints a JSON report on stdout:
   "faces": 16, "solids": 1, "valid": true,
   "cache": {"rebuilt": 8, "reused": 0},
   "outputs": {"step": "out.step"},
-  "timings": {"parse_ms": 0.3, "rebuild_ms": 60.4, "export_ms": 24.9, "total_ms": 178.7}
+  "timings": {"parse_ms": 0.3, "rebuild_ms": 60.4, "mates_ms": 1.2, "export_ms": 24.9, "total_ms": 178.7}
 }
 ```
+
+`mates_ms` measures the mate solve within the rebuild. Do not add it to `rebuild_ms` again.
 
 A feature can also carry `"warning"` (it worked, but probably not as meant, e.g. a cut
 that removes nothing). Exit code: `0` all features ok, `1` some feature failed (the body
@@ -122,11 +124,19 @@ solves the mates at each, and adds `"motion": {"parameter", "values", "ok", "err
 moves as the mates make it). Parts whose features do not use the parameter come from the cache,
 so a step costs about one mate solve. A viewer plays the motion back by blending the frames: a
 part at a step is moved by `frame(step) * frame(placed)^-1`. The phone viewer (`cad-viewer`)
-uses it for its fold slider.
+uses it for its fold slider. Both endpoints are included, so 12 steps give 13 samples.
+Inspect every `motion.ok` entry. This exports poses only. The [desktop validation sweep](../app/README.md#desktop-assembly-workflow)
+takes a sample count and can also check specified clearances.
+
+`--step-cache dir` also caches resolved CAD references before placement,
+using the linked document contents, nested dependencies, chosen source part,
+rollback and OpenCascade version. STEP dependencies use file size and modification
+time. Keep the cache local. Delete it after changing modeling semantics or
+replacing a STEP with a file that preserves both size and timestamp.
 
 `--step-cache dir` keeps a binary copy of every STEP file it imports in `dir` (keyed by the
 file's path, size and date), so the next import of the same file loads 4-5x faster. The app
-uses `<cache folder>/step`; it keeps the 30 most recently used files and is safe to delete.
+uses `<cache folder>/step`; it keeps up to 128 recent entries and is safe to delete.
 
 ## The `.cad.json` format
 
@@ -469,6 +479,13 @@ the per-part modulus and Poisson ratio. It keeps the mesh, current deformation,
 contact choices and grip state outside the document. See
 [Live plate FEA](../app/README.md#live-plate-fea) for assumptions and limitations.
 
+### Coupled impact studies
+
+The desktop app reads `design.fea` and supplies the assembled mesh to the transient
+solver. See [the fixture](../app/tests/impact.cad.json) and
+[setup and limits](../app/README.md#coupled-3d-impact-preview). The parameter
+flex test below checks design variants. It does not calculate stress or impact.
+
 ## How rebuilds work
 
 1. Parameters are evaluated.
@@ -553,6 +570,10 @@ Dive computer case, warm STEP cache: 10.2 s → 7.3 s.
 | `src/features.*` | sketch planes, entities, the features |
 | `src/selectors.*` | selector rules |
 | `src/engine.*` | rebuild loop, cache, statuses |
+| `src/referencecache.h` | cache keys for linked geometry |
+| `src/mates.cpp`, `src/poses.*` | assembly solve and CLI motion sampling |
+| `src/platefea.*`, `src/plateassembly.*` | single-plate mechanics and assembly contact |
+| `src/transient.*` | experimental 3D transient solver |
 | `src/sketchrelations.*`, `src/sketchanalysis.*` | sketch relations, the solver (Eigen), definition status (DOF) |
 | `src/lint.*` | model lint (modeling-practice hints) |
 | `src/flex.*` | flex test (parameters to their ends, failures and overlaps) |
@@ -569,5 +590,5 @@ Dive computer case, warm STEP cache: 10.2 s → 7.3 s.
   edits" naming yet (a pick that no longer resolves is reported as a missing reference).
 - Not planned: sweep guide curves, trim by a curved surface, gravity / springs in Motion Study;
   a flat pattern ignores cuts made after the flanges.
-- The cache holds only the latest rebuild's steps (fine for edit, rebuild, edit).
+- The in-memory step cache is separate from the optional on-disk reference cache.
 - Not thread-safe: one `Engine` and one `Kernel` per thread.

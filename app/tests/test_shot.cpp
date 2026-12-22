@@ -174,6 +174,7 @@ int main(int argc, char** argv) {
       env.insert("CAD_MARKUP_CLAUDE",fixture("fake-claude.mjs"));
       env.insert("CAD_MARKUP_CODEX",fixture("fake-codex.mjs"));
       env.insert("FAKE_CODEX_LOG",tmp.filePath("events.log"));
+      if (name=="shared" || name=="started") env.insert("FAKE_CODEX_CONFLICT",name=="shared"?"before":"after");
       if (name=="browse") env.insert("FAKE_CODEX_REFRESH",tmp.filePath("refreshed"));
       env.insert("FAKE_CLAUDE_LOG",tmp.filePath("claude.log"));
       env.insert("CAD_MARKUP_DEMO_COMMANDS",commands);
@@ -205,7 +206,28 @@ int main(int argc, char** argv) {
     check(events.count("thread/start")==1 && events.count("thread/list")==2 && events.count("thread/read")>=2,
           "create once, read on restore, browse from an independent profile");
     check(events.count("\"resume\":\"01999999-1111-7000-8000-222222222222\"")==3 &&
-          events.count("model_reasoning_effort=\\\"high\\\"")==3,"all turns use the same Codex ID and high effort");
+          events.count("\"effort\":\"high\"")==3,"all turns use the same Codex ID and high effort");
+    auto shared=runChat("profile","shared","wait=800;chatsend=Shared question");
+    checkCodex(shared);
+    check(shared["chatReplies"].toInt()==3,"shared turn shows just the two new messages, once each");
+    runChat("profile","started","wait=800;chatsend=Shared question");
+    check(log.readAll().count("thread/queue/add")==1,"never queue twice after a turn has started");
+    const auto queue=runChat("profile","queue","wait=800;chatclick=QueueTest-one;chatqueue=QueueTest-cancel;"
+                             "chatcancel;chatenter=Correct direction;chatclick=QueueTest-two;chatqueue=QueueTest-three;"
+                             "chatenter=QueueTest-unconfirmed;chatsend=");
+    checkCodex(queue);
+    check(queue["chatReplies"].toInt()==4,"one original reply and three completed turns");
+    QStringList order;
+    const auto followUps=log.readAll();
+    check(followUps.count("turn/steer")==3 && followUps.count("\"steered\":true")==1 &&
+          followUps.count("turn/start")==3,
+          "steer the active turn, queue a rejected steer and never replay an unconfirmed one");
+    for (const auto& line : followUps.split('\n')) {
+      auto record=QJsonDocument::fromJson(line).object();
+      for (auto key : {"begin","end"}) if (record.contains(key)) order << key+record[key].toString();
+    }
+    check(order==QStringList{"beginone","endone","begintwo","endtwo","beginthree","endthree"},
+          "button and Enter queue once in order, skip canceled input and never overlap");
     QDir().mkpath(tmp.filePath("claude/projects/test"));
     const QString uuid="01999999-1111-7000-8000-333333333333";
     QFile session(tmp.filePath("claude/projects/test/"+uuid+".jsonl"));
@@ -894,7 +916,7 @@ int main(int argc, char** argv) {
             "view=top;click=extrude;viewclick=16,-16,0;click=sk-line;at=12,-20;at=20,-20;at=20,-12;at=12,-12;at=12,-20;"
             "click=exit-sketch;accept;checkpoint=profile",
             "click=extrude-cut;treeclick=XZ;checkpoint=cut"};
-        commandRun("plane-pick", disc, scenarios.join(";reload;"));
+        commandRun("plane-pick", disc, "fulltools;" + scenarios.join(";reload;") + ";reviewtools");
         auto at = [&](const QString& tag) {
           QFile f(tmp.filePath("command-plane-pick-" + tag + ".json"));
           return f.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(f.readAll()).object() : QJsonObject();
@@ -1041,6 +1063,26 @@ int main(int argc, char** argv) {
             "view cube shown; Previous View goes back from Front to Top");
       check(commandRun("select-other", bracket, "view=front")["underCenter"].toArray().size() >= 2, "Select Other lists the faces behind the front one");
       check(commandRun("isolate", pf, "partaction=isolate:lid")["hiddenParts"].toArray() == QJsonArray({"box"}), "Isolate hides every other part");
+      const auto vis = commandRun("visibility-history", pf,
+          "partaction=transparent:lid;partaction=hide:box;partaction=hide:lid;partaction=hide:lid;"
+          "undo;checkpoint=one;redo;checkpoint=both;partaction=showall:;undo;checkpoint=restored;"
+          "undo;partaction=isolate:box;undo;checkpoint=branch;reload");
+      auto visibilityState = [&](const QString& name) {
+        QFile f(tmp.filePath("command-visibility-history-" + name + ".json"));
+        return f.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(f.readAll()).object() : QJsonObject();
+      };
+      for (const QString& name : {QString("one"), QString("branch")}) {
+        const auto state = visibilityState(name);
+        check(state["hiddenParts"].toArray() == QJsonArray({"box"}) &&
+              state["transparentParts"].toArray() == QJsonArray({"lid"}) &&
+              !state["isolated"].toBool() && !state["modelDirty"].toBool(),
+              "Undo restores earlier hidden and transparent parts without editing the model");
+      }
+      check(visibilityState("both")["hiddenParts"].toArray().size() == 2 &&
+            visibilityState("restored")["hiddenParts"].toArray().size() == 2,
+            "Redo hide and undo Show all parts");
+      check(vis["undoEnabled"] == false && vis["redoEnabled"] == false &&
+            vis["hiddenParts"].toArray().isEmpty(), "Reload resets visibility history");
       QJsonObject ctx = commandRun("edit-in-context", pf, "partaction=editpart:lid;select=box_sketch;fillet");
       const QJsonArray df = ctx["docFeatures"].toArray();
       check(ctx["activePart"].toString() == "lid" && ctx["transparentParts"].toArray() == QJsonArray({"box"}) &&
@@ -1137,6 +1179,11 @@ int main(int argc, char** argv) {
       check(flat["docFeatures"].toArray().size() == 8, "Flat Pattern on a part that is not sheet metal adds nothing (it says why)");
       const QString lid = examples.filePath("box_and_lid.cad.json");
       const QString strip = QDir(examples.filePath("../../app/tests")).absoluteFilePath("plate.cad.json");
+      const auto impact=commandRun("impact",QDir(examples.filePath("../../app/tests")).absoluteFilePath("impact.cad.json"),
+                                   "click=live-fea;fea=frame:12");
+      auto dynamic=impact["fea"].toObject();
+      check(dynamic["bodies"].toInt()==2 && dynamic["samples"].toInt()==80 && dynamic["index"].toInt()==12 &&
+            dynamic["peakMPa"].toDouble()>0,"Evaluate starts the preset impact study without a selection");
       const auto plate = commandRun("plate", strip,
           "partaction=flexible:strip;fea=focus;fea=hold;fea=spring;fea=grip:44,0,0,-4;checkpoint=pull;"
           "fea=release;checkpoint=free;fea=exit");

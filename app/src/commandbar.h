@@ -26,6 +26,7 @@ public:
   QToolButton* addMenu(const QString& tab, const Command& head, const QList<Command>& items);
   void addSeparator(const QString& tab);
   void setCurrentTab(const QString& name);
+  void setFullTools(bool full, bool sketchEditing);
   QString currentTab() const;
   QList<Command> commands(const QString& tab) const;  // for the S shortcut box
   const Command* command(const QString& id) const;

@@ -1,5 +1,9 @@
 # Manual modeling (SolidWorks-style) — plan and status
 
+> Historical implementation notes. Manual tools are available through **View → Show all
+> modeling tools**. See the [app guide](../app/README.md#modeling-by-hand-solidworks-style)
+> and the [current workflow](HANDOFF.md).
+
 Charlie wants to model by hand as well as through Claude, with a UI "as close to SolidWorks as
 possible", smooth and fast. The model file stays the single source of truth: everything made by
 hand is ordinary features in the document, so Claude can edit it too and the other way round.
