@@ -113,6 +113,20 @@ void AppModel::load(cad::json doc, const QString& path) {
   emit dirtyChanged(false);
 }
 
+void AppModel::adopt(const AppModel& prepared) {
+  Q_ASSERT(!busy_ && !prepared.busy_ && prepared.last_ && prepared.last_->version == prepared.version_);
+  auto result=std::make_shared<BuildResult>(*prepared.last_);
+  history_.reset(prepared.doc());
+  path_=prepared.path_;
+  dirty_=false;
+  result->version=++version_;
+  last_=result;
+  emit docChanged("Open");
+  emit historyChanged();
+  emit dirtyChanged(false);
+  emit rebuilt(last_);
+}
+
 void AppModel::changed(const QString& label) {
   ++version_;
   if (!dirty_ && label != "Open") { dirty_ = true; emit dirtyChanged(true); }

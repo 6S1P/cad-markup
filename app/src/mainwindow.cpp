@@ -578,7 +578,6 @@ void MainWindow::buildUi() {
       m.addAction("Select this part", this, [this, id]() { partAction(id, "select"); });
       m.addAction("Isolate", this, [this, id]() { partAction(id, "isolate"); });
       m.addAction("Material…", this, [this, id]() { partAction(id, "material"); });
-      m.addAction("Make Flexible", this, [this, id]() { partAction(id, "flexible"); });
       m.addAction(activePart_ == id ? "Exit Edit Part" : "Edit Part (in context)", this, [this, id]() { partAction(id, "editpart"); });
       if (!boardSources(id).isEmpty()) {
         m.addSeparator();
@@ -639,7 +638,6 @@ QWidget* MainWindow::buildCommandBar() {
   // Assembly (SolidWorks' Assembly tab). Left-drag a part in the view to move it as its mates allow.
   commands_->addCommand(A, C{"insert-component", "import", "Insert\nComponent", "Add a part from a .cad.json or STEP file (as a new part, at its own origin)"});
   commands_->addCommand(A, C{"new-subassembly", "layers", "New\nSub-assembly", "Group the selected parts (Ctrl-click them in the tree) into a sub-assembly"});
-  commands_->addCommand(A, C{"live-fea", "draft", "Live\nFEA", "Make the selected plate flexible, or close the active preview"});
   commands_->addSeparator(A);
   commands_->addMenu(A, C{"mate-menu", "mate", "Mate", "Assembly mates: pick a face on the part to move, then a face on the part to mate it to"},
                      {C{"mate", "mate", "Mate (coincident / concentric)", "Flat faces: coincident; round faces: concentric"},
@@ -697,6 +695,7 @@ QWidget* MainWindow::buildCommandBar() {
   commands_->addCommand(E, C{"measure", "measure", "Measure", "Measure distances on the model (M)"});
   commands_->addCommand(E, C{"section", "section", "Section\nView", "Cut the view open"});
   commands_->addCommand(E, C{"xray", "xray", "X-ray", "See through the model"});
+  commands_->addCommand(E, C{"live-fea", "draft", "Live\nFEA", "Run the configured flexible bodies together, preview a selected plate, or exit the active study"});
   commands_->addSeparator(E);
   commands_->addCommand(E, C{"appearance", "appearance", "Appearance", "Color the selected features (or the faces' features, or the part)"});
   commands_->addMenu(E, C{"texture", "appearance", "Texture", "A texture on the selected part (or the whole model)"},
@@ -721,7 +720,8 @@ QWidget* MainWindow::buildCommandBar() {
   commands_->addCommand(M, C{"arrow", "arrow", "Arrow", "Point at something (A)"});
   commands_->addCommand(M, C{"erase", "erase", "Erase", "Erase a mark (E)"});
   commands_->addCommand(M, C{"clear-marks", "trash", "Clear\nMarks", "Remove all marks"});
-  commands_->setCurrentTab(F);
+  commands_->setFullTools(fullToolsAct_->isChecked(), false);
+  commands_->setCurrentTab(fullToolsAct_->isChecked() ? F : M);
   connect(commands_, &CommandBar::triggered, this, &MainWindow::runCommand);
   return commands_;
 }
@@ -798,13 +798,35 @@ void MainWindow::runCommand(const QString& id) {
   if (id == "mate") { addMate({}); return; }
   if (id.startsWith("mate-")) { addMate(id.mid(5)); return; }
   if (id == "move-part") { toggleTriad(selectedPart()); return; }
-  if (id == "live-fea") { if (physics_) endPhysics(); else beginPhysics(selectedPart()); return; }
+  if (id == "live-fea") {
+    if (dynamic_ || physics_) endPhysics();
+    else if (model_->doc().contains("design") && model_->doc().at("design").contains("fea")) beginDynamic();
+    else if (!selectedPart().isEmpty()) beginPhysics(selectedPart());
+    else noteStatus("Ask the agent to configure design.fea, or select a plate for a single-part preview.");
+    return;
+  }
   if (id == "insert-component") { insertComponent(); return; }
   if (id == "new-subassembly" || id == "isolate") {
     QStringList chosen = tree_->selectedParts();
     if (chosen.isEmpty() && !selectedPart().isEmpty()) chosen = {selectedPart()};
     if (chosen.isEmpty()) { noteStatus(id == "isolate" ? "Isolate: select parts first (in the tree or the view)" : "New Sub-assembly: Ctrl-click the parts in the tree first"); return; }
     partAction(chosen.join(','), id == "isolate" ? "isolate" : "subassembly");
+    return;
+  }
+  if (id == "motion" && !studyFrames_.empty()) {
+    if (motionTimer_ || physics_ || dynamic_ || dragBusy_) { noteStatus("Finish the active study first."); return; }
+    motionTimer_=new QTimer(this);
+    connect(motionTimer_,&QTimer::timeout,this,[this,index=size_t(0),v=model_->version()]() mutable {
+      if (v!=model_->version() || index>=studyFrames_.size()) {
+        motionTimer_->stop();
+        motionTimer_->deleteLater();
+        motionTimer_=nullptr;
+        viewer_->clearPartMotion();
+        return;
+      }
+      showDragFrames(studyFrames_[index++],false);
+    });
+    motionTimer_->start(33);
     return;
   }
   if (id == "motion") { runMotion(selectedPart(), true); return; }
@@ -1357,7 +1379,7 @@ QString MainWindow::featureTip(const QString& featureId) const {
 }
 
 void MainWindow::escapeStep() {
-  if (physics_) { endPhysics(); return; }
+  if (physics_ || dynamic_) { endPhysics(); return; }
   if (editId_.isEmpty() && !dimensions_->feature.isEmpty()) { dimensions_->clear(); return; }
   if (!planePick_.isEmpty()) {
     endPlanePick();
@@ -2132,6 +2154,7 @@ static gp_Ax3 dragAxes(const cad::Frame& fr) {
 }
 
 void MainWindow::partDragged(const QString& part, const P3& grab, const P3& rayPoint, const P3& rayDir, bool finished) {
+  if (dynamic_) return;  // the replay panel accepts temporary loads, never permanent assembly edits
   if (physics_ && dragPlate(part, grab, rayPoint, rayDir, finished)) return;
   const BuildPtr b = model_->last();
   if (!b || b->version != model_->version() || b->parts.size() < 2 || part.isEmpty()) return;
@@ -2946,6 +2969,10 @@ void MainWindow::buildMenu(QMenu* m) {
     }
   });
   edgesAct_ = toggle("Edges", QKeySequence(), true, [this](bool b) { viewer_->setEdges(b); });
+  fullToolsAct_ = toggle("Show all modeling tools", {}, QSettings().value("fullModelingTools", false).toBool(), [this](bool full) {
+    QSettings().setValue("fullModelingTools", full);
+    commands_->setFullTools(full, !commands_->button("sketch")->isEnabled());
+  });
   view->addSeparator();
   detailsAct_ = toggle("Feature details", QKeySequence(), false, [this](bool b) { details_->setVisible(b); QSettings().setValue("details", b); });
   detailsAct_->setToolTip("Feature details: properties and parameters (normally Claude does the building)");
@@ -3536,7 +3563,8 @@ void MainWindow::updateStage(bool toModel) {
 }
 
 void MainWindow::onRebuilt(BuildPtr r) {
-  if (physics_) endPhysics();
+  studyFrames_.clear();
+  if (physics_ || dynamic_) endPhysics();
   dragActive_ = false;
   dragPending_.reset();
   dragDoc_.reset();
@@ -3751,6 +3779,7 @@ void MainWindow::showEditTarget(const json& feature, bool sketch, int pick) {
   sketchCorner_->setVisible(sketch);
   commands_->button("sketch")->setEnabled(!sketch);
   commands_->button("sketch-extrude")->setVisible(sketch);
+  commands_->setFullTools(fullToolsAct_->isChecked(), sketch);
   placeCorner();
   if (commands_) commands_->setCurrentTab(sketch ? "Sketch" : "Features");
   detailsAct_->setChecked(true);
@@ -4111,6 +4140,7 @@ void MainWindow::finishEditUi() {
   placeCorner();
   commands_->button("sketch")->setEnabled(true);
   commands_->button("sketch-extrude")->hide();
+  commands_->setFullTools(fullToolsAct_->isChecked(), false);
   leftSplit_->restoreState(editLeftState_);
   detailsAct_->setChecked(editDetailsBefore_);
   setTool(editToolBefore_.isEmpty() ? "select" : editToolBefore_);
@@ -4856,6 +4886,7 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
           const QStringList c = item.mid(10).split(',');
           if (c.size() == 3) humanClick(viewer_, viewer_->toScreenPublic(P3{c[0].toDouble(), c[1].toDouble(), c[2].toDouble()}).toPoint());
         }
+        else if (item == "fulltools" || item == "reviewtools") fullToolsAct_->setChecked(item == "fulltools");
         else if (item.startsWith("click=")) {  // click=extrude: its tab (if not shown), then its button
           const QString id = item.mid(6);
           QToolButton* tab = commands_->tabButtonFor(id);
@@ -5572,6 +5603,7 @@ void MainWindow::runShot(const QString& path, bool demoMarks) {
 // ── Files ─────────────────────────────────────────────────────────────────────────
 
 void MainWindow::resetModelState() {
+  if (dynamic_ || physics_) endPhysics();
   flash_ = {};  // a change flash of the old model must not compare against the new one
   dimensions_->clear();
   viewer_->resetForNewModel();
@@ -5615,6 +5647,59 @@ void MainWindow::open() {
   if (path.isEmpty()) return;
   if (isModelFile(path)) importPath(path);
   else openFile(path);
+}
+
+QString MainWindow::switchBlocker() const {
+  if (model_->dirty()) return "unsaved changes";
+  if (model_->busy() || dragBusy_ || checkingSteps_) return "model busy";
+  if (!editId_.isEmpty() || !pendingFeature_.isEmpty() || dragActive_ || physics_ || dynamic_ || exploded_ || motionTimer_ ||
+      !activePart_.isEmpty() || !backStack_.isEmpty() || QApplication::activeModalWidget()) return "active edit or study";
+  if (!markup_->isEmpty()) return "unsent marks";
+  return {};
+}
+
+void MainWindow::adoptRevision(const AppModel& prepared) {
+  // Refresh like a normal parameter edit, without opening a blank model,
+  // fitting the camera or clearing the user's part display states.
+  auto selected=tree_->selectedIds();
+  const auto parts=tree_->selectedParts();
+  QStringList keep;
+  if (isolated_ && model_->last()) {
+    for (const auto& part:model_->last()->parts) {
+      auto id=QString::fromStdString(part.id);
+      if (!viewer_->hiddenParts().contains(id)) keep<<id;
+    }
+  }
+  flash_={};
+  aiChanged_.clear();
+  dimensions_->clear();
+  viewer_->clearPicks();
+  lastInterference_={};
+  lastMass_={};
+  importWarnings_.clear();
+  model_->adopt(prepared);
+  QSet<QString> remaining;
+  for (const auto& part:model_->last()->parts) remaining.insert(QString::fromStdString(part.id));
+  keep.removeIf([&](const QString& id){return !remaining.contains(id);});
+  if (isolated_) {
+    if (keep.isEmpty()) partAction("", "showall");
+    else partAction(keep.join(','),"isolate");
+  }
+  tree_->setPartStates(viewer_->hiddenParts(),viewer_->transparentParts());
+  selected.removeIf([this](const QString& id){return !model_->last()->status(id.toStdString());});
+  if (!selected.isEmpty()) {
+    tree_->selectIds(selected);
+    viewer_->highlightFeatures(selected);
+  } else {
+    bool more=false;
+    for(const auto& id:parts) if(remaining.contains(id)) {
+      tree_->clickPart(id,more ? Qt::ControlModifier : Qt::NoModifier);
+      more=true;
+    }
+  }
+  addRecent(model_->path());
+  updateTitle();
+  noteStatus("Ready · " + QFileInfo(model_->path()).fileName());
 }
 
 bool MainWindow::openFile(const QString& path) {
@@ -6061,6 +6146,15 @@ void MainWindow::updateTitle() {
                  : !windowFilePath().isEmpty() ? QFileInfo(windowFilePath()).completeBaseName() : "Untitled";
   QString shown = name;
   shown.remove(".cad.json");
+  // Show the assembly revision separately from its name and pose. Only use
+  // explicit filename tokens, never guess from part revision labels.
+  static const QRegularExpression rev(R"((?:^|\s)(R\d+)(?=\s|$))");
+  const auto match = rev.match(shown);
+  if (match.hasMatch()) {
+    const QString label = match.captured(1);
+    shown.remove(match.capturedStart(), match.capturedLength());
+    shown = "Rev " + label + (shown.trimmed().isEmpty() ? QString() : " · " + shown.trimmed());
+  }
   setWindowTitle(QString("%1%2 — CAD Markup").arg(shown, model_->dirty() ? " •" : ""));
   if (docTitle_) docTitle_->setText(shown);
   if (docSub_) docSub_->setText(model_->path().isEmpty() ? (model_->dirty() ? "Not saved yet" : "New part") : model_->dirty() ? "Edited" : "Saved");
@@ -6342,7 +6436,7 @@ bool MainWindow::selectFeatureNumber(int n) {
 void MainWindow::partAction(const QString& id, const QString& action) {
   if (action == "material") { partMaterial(id); return; }
   if (action == "flexible") { beginPhysics(id); return; }
-  if (physics_ && (action == "hide" || action == "show" || action == "showall" || action == "isolate" ||
+  if ((physics_ || dynamic_) && (action == "hide" || action == "show" || action == "showall" || action == "isolate" ||
                    action == "transparent" || action == "opaque" || action == "editpart")) endPhysics();
   const json& doc = model_->doc();
   json parts = doc.contains("parts") && doc["parts"].is_array() ? doc["parts"] : json::array();

@@ -916,7 +916,7 @@ int main(int argc, char** argv) {
             "view=top;click=extrude;viewclick=16,-16,0;click=sk-line;at=12,-20;at=20,-20;at=20,-12;at=12,-12;at=12,-20;"
             "click=exit-sketch;accept;checkpoint=profile",
             "click=extrude-cut;treeclick=XZ;checkpoint=cut"};
-        commandRun("plane-pick", disc, scenarios.join(";reload;"));
+        commandRun("plane-pick", disc, "fulltools;" + scenarios.join(";reload;") + ";reviewtools");
         auto at = [&](const QString& tag) {
           QFile f(tmp.filePath("command-plane-pick-" + tag + ".json"));
           return f.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(f.readAll()).object() : QJsonObject();
@@ -1159,6 +1159,11 @@ int main(int argc, char** argv) {
       check(flat["docFeatures"].toArray().size() == 8, "Flat Pattern on a part that is not sheet metal adds nothing (it says why)");
       const QString lid = examples.filePath("box_and_lid.cad.json");
       const QString strip = QDir(examples.filePath("../../app/tests")).absoluteFilePath("plate.cad.json");
+      const auto impact=commandRun("impact",QDir(examples.filePath("../../app/tests")).absoluteFilePath("impact.cad.json"),
+                                   "click=live-fea;fea=frame:12");
+      auto dynamic=impact["fea"].toObject();
+      check(dynamic["bodies"].toInt()==2 && dynamic["samples"].toInt()==80 && dynamic["index"].toInt()==12 &&
+            dynamic["peakMPa"].toDouble()>0,"Evaluate starts the preset impact study without a selection");
       const auto plate = commandRun("plate", strip,
           "partaction=flexible:strip;fea=focus;fea=hold;fea=spring;fea=grip:44,0,0,-4;checkpoint=pull;"
           "fea=release;checkpoint=free;fea=exit");

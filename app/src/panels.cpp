@@ -1515,7 +1515,6 @@ void FeatureTree::contextMenuEvent(QContextMenuEvent* e) {
     m.addAction(clear ? "Make opaque" : "Make transparent", [this, id, clear]() { emit partAction(id, clear ? "opaque" : "transparent"); });
     m.addAction("Isolate", [this, id]() { emit partAction(id, "isolate"); });
     m.addAction("Material…", [this, id]() { emit partAction(id, "material"); });
-    m.addAction("Make Flexible", [this, id]() { emit partAction(id, "flexible"); });
     const QString key = it->data(0, HeaderKeyRole).toString();
     m.addAction("Open in tree (only this)", [this, key]() { enterScope(key); });
     m.addAction("Edit Part (in context)", [this, id]() { emit partAction(id, "editpart"); });

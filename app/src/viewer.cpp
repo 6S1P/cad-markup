@@ -276,7 +276,7 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
     dragPart_.clear();
     partDragging_ = false;
     // On a part of an assembly: a drag moves it (as its mates allow); a click still selects.
-    if (plateView_ && pickMode_.isEmpty() && !pointMode_ && !sketchMode_ && grabPlate(e->position())) return;
+    if ((plateView_ || dynamicView_) && pickMode_.isEmpty() && !pointMode_ && !sketchMode_ && grabPlate(e->position())) return;
     Hit h;
     if (partShapes_.size() > 1 && pickMode_.isEmpty() && !pointMode_ && !sketchMode_ && surfaceAt(e->position(), h)) {
       dragPart_ = partOfFace(h.face);
@@ -1759,7 +1759,12 @@ bool Viewer::simulatePartDrag(const QString& part, double dx, double dy, int ste
     for (int r = 0; r < 200 && from.x() < 0; r += 3)
       for (int a = 0; a < 16 && from.x() < 0; ++a) {
         const QPointF q = c + QPointF(r * std::cos(a * M_PI / 8), r * std::sin(a * M_PI / 8));
-        if (partOfFace(faceAt(q)) == part) from = q;
+        if (dynamicView_) {
+          // Deformed bodies replace the normal selectable CAD shapes.
+          dragPart_.clear();
+          if (grabPlate(q) && dragPart_ == part) from = q;
+          dragPart_.clear();
+        } else if (partOfFace(faceAt(q)) == part) from = q;
       }
   }
   if (from.x() < 0) return false;

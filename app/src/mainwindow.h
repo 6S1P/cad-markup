@@ -46,6 +46,8 @@ public:
   void fitToScreen();  // the saved size if it fits this screen, else most of the screen
   MainWindow();
   bool openFile(const QString& path);
+  QString switchBlocker() const;
+  void adoptRevision(const AppModel& prepared);
   bool saveTo(const QString& path);
   // Why STEP imports were refused or suppressed by the last open / import (empty: none).
   QStringList importWarnings() const { return importWarnings_; }
@@ -104,6 +106,8 @@ protected:
   void dropEvent(QDropEvent* e) override;
 
 private:
+  friend class Relay;
+  std::vector<std::map<std::string,cad::Frame>> studyFrames_;
   void buildUi();
   QWidget* buildTopBar();
   QWidget* buildCommandBar();
@@ -282,6 +286,7 @@ private:
   void quitForUpdate();
 
   CommandBar* commands_ = nullptr;
+  QAction* fullToolsAct_ = nullptr;
   QWidget *sketchCorner_ = nullptr, *markupRail_ = nullptr, *treeBox_ = nullptr;
   QWidget* corner_ = nullptr;   // confirmation corner: OK / Cancel over the 3D view
   QString lastCommand_;         // Enter repeats it
@@ -380,6 +385,11 @@ private:
   void runPartDrag();
   struct PhysicsSession;
   std::shared_ptr<PhysicsSession> physics_;
+  struct DynamicSession;
+  std::shared_ptr<DynamicSession> dynamic_;
+  void beginDynamic();
+  void closeDynamic();
+  void replayDynamic(int index);
   void partMaterial(const QString& part);
   void beginPhysics(const QString& part);
   void endPhysics();
