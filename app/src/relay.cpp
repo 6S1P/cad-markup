@@ -111,7 +111,10 @@ int Relay::runClient(const QStringList& args) {
   if (!params.isObject()) return fail("Expected a JSON object on stdin.");
   const bool list = args[2]=="tools";
   QJsonObject rpc{{"jsonrpc","2.0"},{"id",1},{"method",list?"tools/list":"tools/call"}};
-  if (!list) rpc["params"] = QJsonObject{{"name",args[2]},{"arguments",params.object()}};
+  auto arguments=params.object();
+  auto native=qEnvironmentVariable("CODEX_THREAD_ID");
+  if ((args[2]=="cad_stage" || args[2]=="cad_edit") && !QUuid(native).isNull()) arguments["threadId"]=native;
+  if (!list) rpc["params"] = QJsonObject{{"name",args[2]},{"arguments",arguments}};
   QNetworkAccessManager client;
   client.setProxy(QNetworkProxy::NoProxy);
   QNetworkRequest request(QUrl(QString("http://127.0.0.1:%1/mcp?chat=%2").arg(port).arg(QUuid(args[1]).toString(QUuid::WithoutBraces))));
@@ -295,6 +298,18 @@ json Relay::toolList() {
   }
  },
  {
+  "name":"cad_status","description":"Compact open file, version, unsaved state, readiness and background progress.","inputSchema":{"type":"object","properties":{}}
+ },
+ {
+  "name":"cad_stage","description":"Prepare a related .cad.json in the background. Pass version and file from cad_status as version and base. Auto-publish after checks unless publish=false. Pass the actual Desktop threadId when editing from Desktop.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"base":{"type":"string"},"version":{"type":"integer"},"publish":{"type":"boolean"},"threadId":{"type":"string"}},"required":["path","base","version"]}
+ },
+ {
+  "name":"cad_validate","description":"Wait for a staged job and return its compact validation result.","inputSchema":{"type":"object","properties":{"job":{"type":"string"}},"required":["job"]}
+ },
+ {
+  "name":"cad_publish","description":"Switch to the checked model if still current and clean.","inputSchema":{"type":"object","properties":{"job":{"type":"string"}},"required":["job"]}
+ },
+ {
   "name": "cad_read",
   "description": "Read the model. what=summary (default: features in order with status and errors, parameters, volume, selection), document (the full .cad.json), feature (one feature's JSON + status; give id), playbook (modeling rules and the feature format), saved (the models the user saved, by name, with notes; open one with cad_open).",
   "inputSchema": {
@@ -322,6 +337,7 @@ json Relay::toolList() {
   "inputSchema": {
    "type": "object",
    "properties": {
+    "threadId": {"type":"string","description":"Editing Desktop thread ID, if available"},
     "ops": {
      "type": "array",
      "items": {
@@ -472,6 +488,16 @@ QString Relay::focusPart() const {
 
 QString Relay::messageContext() const {
   const QString focus = focusPart();
+  const auto& doc = win_->model()->doc();
+  if (doc.contains("parts") && doc["parts"].size()>40) {
+    QString out = QString("Large assembly %1 · %2 parts · version %3. Use cad_status for readiness, cad_read for details.")
+        .arg(QFileInfo(win_->model()->path()).fileName()).arg(doc["parts"].size()).arg(win_->model()->version());
+    if (!focus.isEmpty()) out += "\nFocus part: "+focus;
+    out += "\nSelection: "+win_->selectionContext()+"\nTree: "+win_->treeScopePath();
+    for (const auto& f : doc.at("features"))
+      if (!focus.isEmpty() && f.value("part","")==focus.toStdString() && out.size()<3000) out+="\n"+s(f.dump()).left(800);
+    return out;
+  }
   QString out = summaryFor(focus, true);
   if (!lastEditReport_.isEmpty()) out += "\nLast edit's result: " + lastEditReport_;
   return out;
@@ -730,6 +756,8 @@ QFuture<json> Relay::callTool(const QString& sid, const QString& name, const jso
   AppModel* model = win_->model();
   auto ready = [](json j) { return QtFuture::makeReadyValueFuture(std::move(j)); };
   try {
+    if (name=="cad_status" || name=="cad_stage" || name=="cad_validate" || name=="cad_publish")
+      return revisionTool(sid,name,args);
     if (name == "cad_listen") return listen(sess, std::clamp(args.value("timeout_seconds", 300), 5, 600));
     if (name == "cad_reply") {
       emit reply(sid, s(args.value("text", "")));
@@ -829,7 +857,7 @@ QFuture<json> Relay::callTool(const QString& sid, const QString& name, const jso
       const cad::Change* change = model->history().nextUndo();
       win_->showAiChange(*change, before);
       emit edited(sid, group);
-      return model->built().then(this, [this, lintBefore](BuildPtr r) {
+      return model->built().then(this, [this, lintBefore, sid, version=model->version(), desktop=s(args.value("threadId",""))](BuildPtr r) {
         QStringList out;
         int errors = 0;
         for (const auto& f : r->features) {
@@ -862,6 +890,8 @@ QFuture<json> Relay::callTool(const QString& sid, const QString& name, const jso
         if (!hints.isEmpty()) out << "New model lint (modeling-practice hints):" << hints;
         const QString report = head + (out.isEmpty() ? "" : "\n" + out.join("\n"));
         lastEditReport_ = report.left(2000);
+        if (!errors && r->error.isEmpty() && r->version==version && version==win_->model()->version())
+          emit editorChanged(sid,desktop);
         return done(report, errors > 0 || !r->error.isEmpty());
       });
     }

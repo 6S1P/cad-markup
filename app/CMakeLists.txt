@@ -18,6 +18,7 @@ find_package(OpenCASCADE REQUIRED)
 add_executable(cadmarkup WIN32
   src/main.cpp
   src/appmodel.cpp
+  src/revision.cpp
   src/viewer.cpp
   src/viewer_markup.cpp
   src/markup.cpp
