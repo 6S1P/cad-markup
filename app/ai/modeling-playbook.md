@@ -5,6 +5,11 @@ request plus a selection ("make this 10 mm") should give a clean, manufacturable
 
 ## Desktop assembly reviews
 
+- When asked to open a part in Bambu Studio, use `cad_open_bambu` with its
+  exact part ID. Omit the ID for a single selected part or standalone solid.
+  Resolve ambiguity with the user. Leave orientation, slicing and printing
+  to the user in Studio. A successful handoff only confirms launch.
+
 - Keep the current assembly revision until the user requests a new one. For
   external builds use a separate folder per iteration. Keep earlier links
   unchanged. Use `cad_status` once to identify the open file and version.

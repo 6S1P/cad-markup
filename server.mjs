@@ -154,6 +154,7 @@ cadTool('cad_flex', 'Flex test', 'Push parameters to their ends, rebuild each ca
 cadTool('cad_view', 'See the 3D view', 'An image of the 3D view (what the user sees, or a standard view).',
   { view: z.enum(['iso', 'front', 'back', 'left', 'right', 'top', 'bottom']).optional(), width: z.number().int().optional(), height: z.number().int().optional() });
 cadTool('cad_export_step', 'Export STEP', 'Export the current solid to a STEP file (mm).', { path: z.string() });
+cadTool('cad_open_bambu', 'Open in Bambu Studio', 'On request open a single part for manual slicing. Use its exact assembly part ID, or omit part for the selection or standalone model. Never slices or prints.', { part: z.string().trim().min(1).optional() });
 
 await mcp.connect(new StdioServerTransport());
 // The agent closed its end (session ended, or the client was killed): exit instead of lingering.

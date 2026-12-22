@@ -210,6 +210,20 @@ as a skill and in the MCP server later).
 - File: New / Open / Save / Save As / recent files, Export STEP. Autosave every 30 s;
   after a crash the app offers to recover.
 
+## Open in Bambu Studio
+
+Right-click a part in the assembly tree or the 3D view and choose **Open in
+Bambu Studio**. **File → Open in Bambu Studio** uses the selected part or the
+current standalone solid. You can also ask the agent to open a named part.
+The tool is `cad_open_bambu` with an optional exact `part` ID.
+
+Markup creates a separate temporary STL in millimetres from the current
+rebuilt geometry in part coordinates. Saved changes are not required. Each
+handoff creates a new snapshot. Bambu Studio receives only the file. Choose
+orientation, settings, slicing and printing there. Launch success does not
+confirm Studio has finished importing. Set `CAD_MARKUP_BAMBU_STUDIO` to the
+absolute executable path for a custom install.
+
 ## Desktop assembly workflow
 
 The default ribbon opens on Markup. Assembly has motion, exploded view,

@@ -1419,6 +1419,7 @@ QString ChatPanel::describeTool(const QString& name, const QJsonObject& in) cons
   if (name == "cad_flex") return QString("Flex-testing the parameters");
   if (name == "cad_view") return "Looking at the " + (in["view"].toString().isEmpty() ? QString("view") : in["view"].toString() + " view");
   if (name == "cad_export_step") return "Exporting a STEP file";
+  if (name == "cad_open_bambu") return "Opening the part in Bambu Studio";
   if (name == "cad_save") return "Saving the model as \"" + in["name"].toString() + "\"";
   if (name == "cad_open") return "Opening \"" + in["name"].toString(in["path"].toString()) + "\"";
   // Claude Code's own tools and other MCP servers.

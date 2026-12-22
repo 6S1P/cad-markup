@@ -58,7 +58,7 @@ try {
 
   await step('lists only the cad_* tools (the web app tools are gone)', async () => {
     const names = (await A.client.listTools()).tools.map(t => t.name).sort();
-    assert.deepEqual(names, ['cad_edit', 'cad_export_step', 'cad_flex', 'cad_listen', 'cad_open', 'cad_publish', 'cad_read', 'cad_reply', 'cad_save', 'cad_select', 'cad_stage', 'cad_status', 'cad_validate', 'cad_view']);
+    assert.deepEqual(names, ['cad_edit', 'cad_export_step', 'cad_flex', 'cad_listen', 'cad_open', 'cad_open_bambu', 'cad_publish', 'cad_read', 'cad_reply', 'cad_save', 'cad_select', 'cad_stage', 'cad_status', 'cad_validate', 'cad_view']);
     assert.match(A.client.getInstructions() || '', /listen to the CAD app/);
   });
 
@@ -77,6 +77,14 @@ try {
     assert.equal(c.name, 'Session A', 'the app sees which session is calling');
     assert.match(c.session, /^[0-9a-f]{16}$/);
     assert.deepEqual([c.provider, c.model, c.effort], ['Claude', 'opus', 'high']);
+  });
+
+  await step('Bambu handoff passes only a part ID or the current selection', async () => {
+    for (const args of [{part:'stop'},{}]) {
+      const result = await A.client.callTool({name:'cad_open_bambu',arguments:args});
+      assert.ok(!result.isError);
+      assert.deepEqual(calls.at(-1).args,args);
+    }
   });
 
   await step('cad_view returns the image, errors stay errors', async () => {

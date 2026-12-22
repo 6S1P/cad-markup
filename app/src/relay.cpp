@@ -403,6 +403,11 @@ json Relay::toolList() {
    "name": {"type": "string"}, "path": {"type": "string"}, "discard": {"type": "boolean"}}}
  },
  {
+  "name":"cad_open_bambu",
+  "description":"On request open one part in Bambu Studio for manual slicing. Use an exact assembly part ID or omit part for the current selection or standalone model. Never slices or prints.",
+  "inputSchema":{"type":"object","properties":{"part":{"type":"string","minLength":1}},"additionalProperties":false}
+ },
+ {
   "name": "cad_export_step",
   "description": "Export the current solid to a STEP file (mm).",
   "inputSchema": {
@@ -1056,6 +1061,15 @@ QFuture<json> Relay::callTool(const QString& sid, const QString& name, const jso
       QString head = "Opened " + QDir::toNativeSeparators(path) + ".\n";
       if (QStringList w = win_->importWarnings(); !w.isEmpty()) head += "Warning: " + w.join("\n") + "\n";
       return model->built().then(this, [this, head](BuildPtr) { return done(head + "\n" + summary()); });  // after the rebuild
+    }
+    if (name == "cad_open_bambu") {
+      const auto part=s(args.value("part",""));
+      if (args.size() > (args.contains("part") ? 1u : 0u) || (args.contains("part") && part.trimmed().isEmpty()))
+        return ready(done("Pass only an exact part ID, or omit part for the selection.",true));
+      return win_->openInBambu(part).then(this,[this,sid](const MainWindow::BambuResult& result){
+        emit step(sid,result.message,!result.ok);
+        return done(result.message,!result.ok);
+      });
     }
     if (name == "cad_export_step") {
       QString path = s(args.value("path", ""));
