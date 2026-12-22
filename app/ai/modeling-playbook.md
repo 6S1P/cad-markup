@@ -16,7 +16,10 @@ request plus a selection ("make this 10 mm") should give a clean, manufacturable
   Call `cad_stage` with path, base (status.file), version and the editing
   Desktop threadId when known. Wait once with `cad_validate` and its job ID
   instead of polling the face count. Switching is automatic by default.
-  Never discard unsaved changes. Report held jobs.
+  If project checks must finish outside Markup, stage with publish:false,
+  verify the candidate, then use cad_publish with the same job and session.
+  Confirm state published before reporting a switch. Never discard unsaved
+  changes. Report held jobs and restage when inputs change.
 - Preserve `design.requirements`, `design.checks`, `design.validation` and
   `design.fea` when changing metadata. Merge before a design meta operation.
   For validation, list positive minimum distances as `clearances:[{a,b,min}]`
@@ -30,6 +33,11 @@ request plus a selection ("make this 10 mm") should give a clean, manufacturable
   and pulseMs. Confirm materials, restraints, contact partners and loads
   with the user. Report assumptions and limitations. The 3D preview is
   experimental. For one flat plate omit design.fea to use the plate preview.
+- Keep the design editable for later CAD reconstruction. Name the driving
+  parameters, reference datums, sketches, features and mates. Preserve part
+  IDs across iterations. Test representative driver changes and report any
+  remaining underconstraint. STEP transfers geometry. Native NX reconstruction
+  is planned and cannot be claimed from an exported solid.
 
 ## Engineering intent
 Before the first edit, identify the part's function, fixed interfaces, datum scheme, driving dimensions
