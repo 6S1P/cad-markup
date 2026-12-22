@@ -6,6 +6,7 @@
 #include "kernel.h"
 
 #include <mutex>
+#include "referencecache.h"
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -1467,6 +1468,17 @@ public:
   }
 
   void setStepCache(const std::string& dir) override { stepCache_ = dir; }
+  std::string referenceBase(const std::string& key) const {
+    return stepCache_.empty() ? "" : stepCache_+"/ref-v1-" OCC_VERSION_COMPLETE "-"+key;
+  }
+  Shape cachedRef(const std::string& key, std::vector<FaceLookPtr>& looks) {
+    auto base=referenceBase(key);
+    return base.empty() ? Shape{} : readCachedStep(base,looks);
+  }
+  void saveRef(const std::string& key,const Shape& shape,const std::vector<FaceLookPtr>& looks) {
+    auto base=referenceBase(key);
+    if (!base.empty()) writeCachedStep(base,shape,looks);
+  }
 
   Shape readStep(const std::string& path, std::vector<FaceLookPtr>* looks) override {
     const std::string cached = stepCacheFile(path);
@@ -1592,16 +1604,16 @@ private:
     }
   }
 
-  // Keeps the 30 most recently used files (a few big boards are tens of MB each).
+  // Retain enough linked components for a large assembly and its next revision.
   void pruneStepCache() {
     namespace fs = std::filesystem;
     std::error_code ec;
     std::vector<std::pair<fs::file_time_type, fs::path>> files;
     for (const auto& e : fs::directory_iterator(fs::u8path(stepCache_), ec))
       if (e.path().extension() == ".brep") files.emplace_back(e.last_write_time(ec), e.path());
-    if (files.size() <= 30) return;
+    if (files.size() <= 128) return;
     std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-    for (size_t i = 30; i < files.size(); ++i) {
+    for (size_t i = 128; i < files.size(); ++i) {
       fs::remove(files[i].second, ec);
       fs::path looks = files[i].second;
       fs::remove(looks.replace_extension(".looks"), ec);
@@ -1787,6 +1799,13 @@ private:
 }  // namespace
 
 std::unique_ptr<Kernel> makeOcctKernel() { return std::make_unique<OcctKernel>(); }
+Shape readReferenceCache(Kernel& k,const std::string& key,std::vector<FaceLookPtr>& looks) {
+  if(auto* oc=dynamic_cast<OcctKernel*>(&k)) return oc->cachedRef(key,looks);
+  return {};
+}
+void writeReferenceCache(Kernel& k,const std::string& key,const Shape& shape,const std::vector<FaceLookPtr>& looks) {
+  if(auto* oc=dynamic_cast<OcctKernel*>(&k)) oc->saveRef(key,shape,looks);
+}
 
 }  // namespace cad
 

@@ -118,6 +118,7 @@ struct RebuildResult {
     return it == partParameters.end() ? parameters : it->second;
   }
   int rebuilt = 0, reused = 0;
+  double mateMs = 0;
   double ms = 0;
   bool ok() const;  // no feature failed
 };

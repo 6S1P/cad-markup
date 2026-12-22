@@ -1,5 +1,6 @@
 #include <functional>
 #include "engine.h"
+#include "referencecache.h"
 
 #include <algorithm>
 #include <atomic>
@@ -46,22 +47,41 @@ void collectParams(const json& v, const Params& params, std::set<std::string>& o
 // An imported file is part of the key, so changing it on disk rebuilds the import here: a
 // referenced model (.cad.json, small) by its content; a STEP or other file (often tens of MB)
 // by its size and modification time, which costs nothing to read.
-std::string sourceStamp(const json& data) {
+std::string stampTree(const json& data, int depth, std::map<std::string,std::string>& stamps) {
   const std::string file = data.value("file", std::string());
   if (file.empty()) return "";
+  if (stamps.count(file)) return stamps.at(file);
+  stamps[file]="cycle";
   if (file.size() >= 9 && file.compare(file.size() - 9, 9, ".cad.json") == 0) {
     std::ifstream in(file, std::ios::binary);
     if (!in) return "missing";
     std::stringstream ss;
     ss << in.rdbuf();
-    return hashKey(ss.str());
+    const auto contents = ss.str();
+    auto stamp = hashKey(contents);
+    if (depth >= 8) return stamp;
+    // A nested edit can change a referenced assembly without touching its root.
+    auto src = json::parse(contents, nullptr, false);
+    if (src.is_object() && src.contains("features") && src["features"].is_array()) {
+      for (const auto& f : src["features"]) {
+        if (!f.is_object() || !f.contains("file") || !f["file"].is_string()) continue;
+        const auto child = std::filesystem::path(file).parent_path() / f["file"].get<std::string>();
+        stamp += "\n" + stampTree({{"file", child.lexically_normal().generic_string()}}, depth + 1,stamps);
+      }
+    }
+    return stamps[file]=hashKey(stamp);
   }
   std::error_code ec;
   const auto size = std::filesystem::file_size(file, ec);
   if (ec) return "missing";
   const auto time = std::filesystem::last_write_time(file, ec);
   if (ec) return "missing";
-  return std::to_string(size) + " " + std::to_string(time.time_since_epoch().count());
+  return stamps[file]=std::to_string(size) + " " + std::to_string(time.time_since_epoch().count());
+}
+
+std::string sourceStamp(const json& data) {
+  std::map<std::string,std::string> stamps;
+  return stampTree(data,0,stamps);
 }
 
 std::string stepKey(const std::string& prev, const Feature& f, const Params& params) {
@@ -85,6 +105,11 @@ double msSince(std::chrono::steady_clock::time_point t0) {
 }
 
 }  // namespace
+
+std::string referenceKey(const Feature& f) {
+  return hashKey(json::array({f.data.at("file"),sourceStamp(f.data),f.data.value("source_part",""),
+                              f.data.value("source_rollback","")}).dump());
+}
 
 bool RebuildResult::ok() const {
   for (const auto& f : features) {
@@ -397,7 +422,9 @@ RebuildResult Engine::rebuild(const Document& in) {
       res.parts.push_back(pr);
     }
     placed_ = std::move(placedNow);
+    const auto mateStart = std::chrono::steady_clock::now();
     applyMates(doc, res, states, bodies);
+    res.mateMs = msSince(mateStart);
     if (bodies.size() == 1) res.body = bodies[0];
     else if (!bodies.empty()) res.body = kernel_.compound(bodies);
   }
