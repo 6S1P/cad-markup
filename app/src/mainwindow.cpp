@@ -5702,6 +5702,11 @@ void MainWindow::adoptRevision(const AppModel& prepared) {
     if (keep.isEmpty()) partAction("", "showall");
     else partAction(keep.join(','),"isolate");
   }
+  // The carried view is the starting state of the new document. Undo
+  // must never restore a visibility snapshot belonging to another revision.
+  visibilityUndo_.clear();
+  visibilityRedo_.clear();
+  updateUndo();
   tree_->setPartStates(viewer_->hiddenParts(),viewer_->transparentParts());
   selected.removeIf([this](const QString& id){return !model_->last()->status(id.toStdString());});
   if (!selected.isEmpty()) {
@@ -6477,7 +6482,7 @@ bool MainWindow::stepVisibility(bool redo) {
   const auto state = redo ? step->after : step->before;
   (redo ? visibilityUndo_ : visibilityRedo_).push_back(*step);
   (redo ? visibilityRedo_ : visibilityUndo_).pop_back();
-  if (physics_) endPhysics();
+  if (physics_ || dynamic_) endPhysics();
   viewer_->restorePartStates(state.hidden, state.transparent);
   tree_->setPartStates(state.hidden, state.transparent);
   isolated_ = !state.isolation.isEmpty();
