@@ -173,7 +173,7 @@ void ChatPanel::showMessages(const QString& sid, const ProviderChats::Chat& chat
   if (!chat.messages.isEmpty()) lastItem_[chat.id] = chat.messages.last().id;
   for (int i=first; i<chat.messages.size(); ++i) {
     const auto& msg = chat.messages[i];
-    bubble(sid,msg.text,msg.mine);
+    bubble(sid,msg.text,msg.mine,msg.preview);
     if (!msg.mine) lastReply_[chat.id] = msg.text;
   }
 }
@@ -181,7 +181,7 @@ void ChatPanel::showMessages(const QString& sid, const ProviderChats::Chat& chat
 void ChatPanel::loadMessages(ClaudeProcess* p, bool refresh) {
   if (!p || p->nativeId().isEmpty() || p->busy()) return;
   const auto sid = p->id(), id = p->nativeId();
-  if (loading_.contains(id) || (historyRequested_.contains(id) && (!refresh || p->model()!="gpt"))) return;
+  if (loading_.contains(id) || (historyRequested_.contains(id) && !refresh)) return;
   loading_.insert(id);
   historyRequested_.insert(id);
   const auto cursor = lastItem_.value(id), reply = lastReply_.value(id);
@@ -206,6 +206,7 @@ void ChatPanel::openProviderChat(const ProviderChats::Chat& chat) {
     if (chat.codex ? p->codexId()==chat.id : p->id()==chat.id) { target=p; break; }
   if (!target && !chat.codex && relay_->session(chat.id)) {
     sessions_->setCurrentIndex(sessions_->findData(chat.id));
+    showMessages(chat.id,chat);
     return;
   }
   if (!target) {

@@ -16,6 +16,7 @@ struct Message {
   bool mine;
   QString text;
   QString id;
+  QImage preview{};
 };
 struct Chat {
   QString id, title, cwd, model, effort;

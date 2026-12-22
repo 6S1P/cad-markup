@@ -31,6 +31,7 @@
 #include <QStandardPaths>
 #include <QStyle>
 #include <QTimer>
+#include <QtConcurrent/QtConcurrentRun>
 #include <QUuid>
 
 #include "featurelinks.h"
@@ -276,13 +277,17 @@ ChatPanel::ChatPanel(MainWindow* win, Relay* relay, Markup* markup)
   });
   connect(win_->model(), &AppModel::docChanged, this, [this](const QString& label) {
     if (label=="Open") {
+      editor_ = editorKey().isEmpty() ? QString() : QSettings().value(editorKey()).toString();
+      QTimer::singleShot(0,this,&ChatPanel::restoreEditor);
       for (const auto& id : followUps_.keys()) cancelFollowUps(id);
       sentSheets_.clear();
       updateComposer();
     }
   });
   connect(qApp,&QGuiApplication::applicationStateChanged,this,[this](Qt::ApplicationState state) {
-    if (state==Qt::ApplicationActive) loadMessages(app(current()),true);
+    if (state!=Qt::ApplicationActive) return;
+    if (auto* p=app(current())) loadMessages(p,true);
+    else if (editor_=="claude:"+current()) restoreEditor();
   });
   connect(sessions_, &QComboBox::currentIndexChanged, this, [this]() {
     QString id = current();
@@ -291,6 +296,10 @@ ChatPanel::ChatPanel(MainWindow* win, Relay* relay, Markup* markup)
     refreshSessions();
   });
   connect(relay_, &Relay::sessionsChanged, this, &ChatPanel::refreshSessions);
+  connect(relay_, &Relay::editorChanged, this, &ChatPanel::rememberEditor);
+  connect(win_->model(), &AppModel::dirtyChanged, this, [this](bool dirty) {
+    if (!dirty && !editor_.isEmpty() && !editorKey().isEmpty()) QSettings().setValue(editorKey(),editor_);
+  });
   // Follow the session that is talking, unless the user is in the middle of typing.
   auto follow = [this](const QString& sid) {
     int i = sessions_->findData(sid);
@@ -353,6 +362,53 @@ ChatPanel::ChatPanel(MainWindow* win, Relay* relay, Markup* markup)
 // ── sessions ──────────────────────────────────────────────────────────────────────
 
 QString ChatPanel::current() const { return sessions_->currentData().toString(); }
+
+QString ChatPanel::editorKey() const {
+  if (win_->model()->path().isEmpty()) return {};
+  auto path=QFileInfo(win_->model()->path()).absoluteFilePath();
+#ifdef Q_OS_WIN
+  path=path.toCaseFolded();
+#endif
+  return "modelEditors/" + QString::fromLatin1(path.toUtf8().toHex());
+}
+
+void ChatPanel::rememberEditor(const QString& sid, const QString& desktopId) {
+  auto* p=app(sid);
+  const auto native=p ? p->nativeId() : desktopId;
+  if (ProviderChats::validId(native))
+    editor_=(p && p->model()!="gpt" ? "claude:" : "codex:") + native;
+  else if (auto* session=relay_->session(sid); !p && session && ProviderChats::validId(sid) &&
+           session->provider.startsWith("Claude",Qt::CaseInsensitive))
+    editor_="claude:"+sid;
+  else editor_="session:" + sid;
+  if (!editorKey().isEmpty()) QSettings().setValue(editorKey(),editor_);
+  restoreEditor();
+}
+
+void ChatPanel::restoreEditor() {
+  if (editor_.isEmpty() || !input_->toPlainText().isEmpty() || anyBusy()) return;
+  const QString id=editor_.section(':',1);
+  if (editor_.startsWith("session:")) {
+    int i=sessions_->findData(id);
+    if (i>=0) sessions_->setCurrentIndex(i);
+    return;
+  }
+  const bool codex=editor_.startsWith("codex:");
+  for (auto* p : apps_) {
+    if (p->nativeId()!=id || (p->model()=="gpt")!=codex) continue;
+    const int i=sessions_->findData(p->id());
+    if (i>=0) sessions_->setCurrentIndex(i);
+    loadMessages(p,true);
+    return;
+  }
+  if (!ProviderChats::validId(id)) return;
+  QtConcurrent::run(ProviderChats::read,codex,id).then(this,
+      [this,expected=editor_,key=editorKey(),before=current()](const ProviderChats::Chat& c) {
+    if (!c.error.isEmpty() || key!=editorKey() || expected!=editor_ || current()!=before ||
+        !input_->toPlainText().isEmpty() || anyBusy()) return;
+    openProviderChat(c);
+  });
+}
 
 ClaudeProcess* ChatPanel::app(const QString& id) const {
   for (ClaudeProcess* p : apps_) if (p->id() == id) return p;
@@ -565,7 +621,7 @@ QLabel* ChatPanel::bubble(const QString& sid, const QString& text, bool mine, co
   if (!shot.isNull()) {
     auto* img = new QLabel(frame);
     img->setPixmap(rounded(shot, 280, devicePixelRatioF()));
-    img->setToolTip("The view you sent, with your marks");
+    img->setToolTip(mine ? "Attached image" : "Local render");
     if (!sentMarks.isEmpty()) {
       img->setToolTip("The view you sent · click to show these marks on the model again");
       img->setProperty("recallIndex", -1);
@@ -978,7 +1034,8 @@ void ChatPanel::wire(ClaudeProcess* p) {
     }
     p->remember(t);
     if (p->model()=="gpt") lastItem_[p->nativeId()] = p->codexItem();
-    if (!p->nativeId().isEmpty()) lastReply_[p->nativeId()] = t.left(16000);
+    else lastItem_.remove(p->nativeId());
+    if (!p->nativeId().isEmpty()) lastReply_[p->nativeId()] = t;
     if (pg.live) pg.live->setText(linkFeatureRefs(t));
     else bubble(p->id(), t, false);
     pg.live = nullptr;

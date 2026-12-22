@@ -74,8 +74,13 @@ signals:
   void reply(const QString& sessionId, const QString& text);
   void step(const QString& sessionId, const QString& text, bool error);
   void edited(const QString& sessionId, const QString& group);
+  void editorChanged(const QString& sessionId, const QString& desktopId);
 
 private:
+  struct Revision;
+  std::shared_ptr<Revision> revision_;
+  QFuture<cad::json> revisionTool(const QString& sid, const QString& name, const cad::json& args);
+  cad::json publishRevision();
   QString summaryFor(const QString& focusPart, bool full) const;
   QString focusPart() const;          // the part the user is working on ("" = unknown)
   QString lastEditPart_;              // part of the last cad_edit

@@ -1,4 +1,6 @@
 #include "providerchats.h"
+#include <QImageReader>
+#include <QUrl>
 #include "claudeprocess.h"
 
 #include <QDateTime>
@@ -100,9 +102,51 @@ QString visiblePrompt(QString text) {
 
 static void append(Chat& c, bool mine, QString text, const QJsonObject& item = {}) {
   if (mine) text = visiblePrompt(text);
-  if (text.isEmpty()) return;
-  c.messages.append(Message{mine, text.left(16000),item["id"].toString()});
-  if (c.messages.size() > 40) c.messages.removeFirst();
+  Message m{mine, text, item["id"].toString()};
+  // Decode embedded attachments locally without requesting new images.
+  for (const auto& part : item["content"].toArray()) {
+    const auto obj = part.toObject();
+    if (obj["type"] != "image") continue;
+    auto url = obj["url"].toString();
+    const auto source=obj["source"].toObject();
+    if (url.isEmpty() && source["type"]=="base64")
+      url="data:"+source["media_type"].toString()+";base64,"+source["data"].toString();
+    static const QRegularExpression prefix("^data:image/(png|jpeg|webp);base64,");
+    auto match = prefix.match(url);
+    if (!match.hasMatch() || url.size()>12000000) continue;
+    QBuffer bytes;
+    bytes.setData(QByteArray::fromBase64(url.mid(match.capturedEnd()).toLatin1()));
+    bytes.open(QIODevice::ReadOnly);
+    QImageReader reader(&bytes, match.captured(1).toLatin1());
+    const auto size=reader.size();
+    if (size.isEmpty() || qint64(size.width())*size.height()>20000000) continue;
+    reader.setScaledSize(size.scaled(480,360,Qt::KeepAspectRatio));
+    m.preview=reader.read();
+    break;
+  }
+  if (!mine && !c.cwd.isEmpty()) {
+    // Show an existing local render, never fetch a URL or look outside
+    // the conversation's workspace. Keep the original markdown as text.
+    static const QRegularExpression image(R"(!\[[^\]]*\]\(([^)\n]+)\))");
+    const auto match=image.match(text);
+    auto path=QDir::fromNativeSeparators(QUrl::fromPercentEncoding(match.captured(1).toUtf8()));
+    if (match.hasMatch() && !path.startsWith("//") && !path.contains("://") && !c.cwd.startsWith("//") &&
+        !c.cwd.startsWith("\\\\")) {
+      const auto root=QDir(c.cwd).canonicalPath();
+      const auto file=QFileInfo(QDir(root),path).canonicalFilePath();
+      auto ext=QFileInfo(file).suffix().toLower();
+      if (!root.isEmpty() && file.startsWith(root+"/") && (ext=="jpg" || ext=="jpeg" || ext=="png" || ext=="webp") &&
+          QFileInfo(file).size()<=16000000) {
+        QImageReader reader(file,ext.toLatin1());
+        const auto size=reader.size();
+        if (!size.isEmpty() && qint64(size.width())*size.height()<=24000000) {
+          reader.setScaledSize(size.scaled(560,400,Qt::KeepAspectRatio));
+          m.preview=reader.read();
+        }
+      }
+    }
+  }
+  if (!text.isEmpty() || !m.preview.isNull()) c.messages.append(m);
 }
 
 // A reader in a separate process sees an unfinished turn as interrupted
@@ -303,14 +347,14 @@ Chat claudeLog(const QString& file, bool includeMessages) {
   c.updated = info.lastModified().toSecsSinceEpoch();
   QFile f(file);
   if (!validId(c.id) || !f.open(QIODevice::ReadOnly)) { c.error = "Cannot open this Claude Code chat."; return c; }
-  const qint64 tail = includeMessages ? 2*1024*1024 : 65536;
+  const qint64 tail = includeMessages ? f.size() : 65536;
   QString first;
   while (!f.atEnd()) {
     if (f.pos() > 32768 && f.size() - f.pos() > tail) {
       f.seek(f.size() - tail);
       f.readLine();
     }
-    const auto row = QJsonDocument::fromJson(f.readLine(4*1024*1024)).object();
+    const auto row = QJsonDocument::fromJson(f.readLine()).object();
     if (row["isSidechain"].toBool() || row["isMeta"].toBool()) continue;
     if (row.contains("sessionId") && row["sessionId"].toString() != c.id) continue;
     if (c.cwd.isEmpty()) c.cwd = row["cwd"].toString();
@@ -326,7 +370,7 @@ Chat claudeLog(const QString& file, bool includeMessages) {
     for (const auto& part : msg["content"].toArray())
       if (part.toObject()["type"] == "text") text += part.toObject()["text"].toString();
     if (mine && first.isEmpty()) first = visiblePrompt(text).simplified().left(90);
-    if (includeMessages) append(c, mine, text);
+    if (includeMessages) append(c, mine, text, {{"id",row["uuid"]},{"content",msg["content"]}});
   }
   if (c.title.isEmpty()) c.title = first.isEmpty() ? "Claude " + c.id.left(8) : first;
   if (c.cwd.isEmpty()) c.error = "Claude Code did not record this chat's working folder.";

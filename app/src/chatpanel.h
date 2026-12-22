@@ -50,6 +50,7 @@ signals:
 
 public:
   QString statusText() const;          // the line under the header (checks)
+  void rememberEditor(const QString& sid, const QString& desktopId = {});
 
 protected:
   bool eventFilter(QObject* o, QEvent* e) override;
@@ -99,6 +100,9 @@ private:
   void chooseChat();
   void openProviderChat(const ProviderChats::Chat& chat);
   void loadMessages(ClaudeProcess* p, bool refresh = false);
+  void restoreEditor();
+  QString editor_;
+  QString editorKey() const;
   void showMessages(const QString& sid, const ProviderChats::Chat& chat);
   QString defaultEffort(const QString& model) const;
   QString defaultCodex() const;
