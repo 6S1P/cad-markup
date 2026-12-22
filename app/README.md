@@ -1,16 +1,18 @@
 # CAD Markup desktop app
 
-A standalone Windows CAD app where you mark up a part and Claude builds it, or you model it
+A standalone Windows CAD app where you mark up a part and Codex or Claude builds it, or you model it
 by hand with SolidWorks-style tools. The screen is the model with a command bar, markup
-tools, a numbered feature tree, and a chat with Claude. Both ways write the same parametric
-feature tree, so Claude can edit what you modeled and the other way round. The parametric
+tools, a numbered feature tree, and a provider chat. Both ways write the same parametric
+feature tree, so the assistant can edit what you modeled and the other way round. The parametric
 engine (`engine/`, OpenCascade) does the building in the background.
 
 ![CAD Markup: a bracket with numbered marks, the feature tree and the chat](screenshot.png)
 
-Two ways in:
+See the [agent handoff](../docs/HANDOFF.md) for a complete Desktop iteration.
+
+Ways to start
 - **Import** a model (Import button, Ctrl+I, or drop a file on the window). A STEP file
-  becomes an `import` feature: the start of the solid, which Claude can build on. An STL
+  becomes an `import` feature: the start of the solid, which the agent can build on. An STL
   is a reference mesh: you can mark it up, but it isn't edited. A STEP file is first loaded
   by `cadengine.exe` in a separate process: one that crashes OpenCascade (or takes over 5
   minutes) is refused with a message instead of closing the app, and an import in a saved
@@ -18,14 +20,14 @@ Two ways in:
   along: faces show in the file's colors, and hovering a component shows its name
   ("U3 · ESP32-S3-MINI-1") as a tooltip and in the line under the view.
 - **KiCad boards** (`.kicad_pcb`): drop one on the window or import it (see below).
-- **Describe** a new part to Claude in the chat, or start from a simple plate.
+- **Describe** a new part to the assistant in the chat, or start from a simple plate.
 
 ## KiCad boards
 
 Drop a `.kicad_pcb` on the window, use Import / Open, start the app with one
-(`cadmarkup board.kicad_pcb`), or ask Claude ("bring in the main board", `cad_open` with the
+(`cadmarkup board.kicad_pcb`), or ask the assistant ("bring in the main board", `cad_open` with the
 path). Each board becomes its **own part**, named after the file and placed at KiCad's own
-coordinates (boards laid out to line up in KiCad line up here too), in KiCad's colors with tracks, pads and silkscreen, so you (and Claude) can design an
+coordinates (boards laid out to line up in KiCad line up here too), in KiCad's colors with tracks, pads and silkscreen, so you and the assistant can design an
 enclosure, bracket or panel around it. Several boards make an assembly; move them with
 right-click → *Move or turn…*.
 
@@ -34,7 +36,7 @@ right-click → *Move or turn…*.
   then the STEP is checked in the helper process and imported. The import feature keeps the
   board as `"source"`.
 - **KiCad 8 or newer** is needed. kicad-cli is found via the `KICAD_CLI` environment variable,
-  `PATH`, then `Program Files\KiCad\<version>in` and `%LOCALAPPDATA%\Programs\KiCad\<version>in`
+  `PATH`, then `Program Files\KiCad\<version>\bin` and `%LOCALAPPDATA%\Programs\KiCad\<version>\bin`
   (newest first). Without it the app says what to install and where it looked.
 - **Cache:** exports are kept per board and modification date in the app's cache folder
   (`<CAD_MARKUP_PROFILE>/cache/kicad` for test instances), so an unchanged board opens
@@ -44,7 +46,7 @@ right-click → *Move or turn…*.
   few seconds later (same placement, one undoable edit, "Updated MainBoard from KiCad" in the
   status line). Opening a model re-exports boards that changed since. Right-click a part →
   **Refresh from KiCad** does it by hand.
-- **For Claude:** `cad_select {"component": "J1"}` lists a footprint's faces with their bounding
+- **For agents:** `cad_select {"component": "J1"}` lists a footprint's faces with their bounding
   box, so openings, standoffs and clearances come from real positions; the playbook
   (`ai/modeling-playbook.md`, "KiCad boards") has the rules.
 - Big boards take a while the first time (a 1,200-part board: ~30 s in KiCad, ~45 s to check
@@ -52,7 +54,8 @@ right-click → *Move or turn…*.
 
 ## The AI: the app is a relay (no API key)
 The app doesn't call a model API. It serves its engine as MCP tools on
-`http://127.0.0.1:4330/mcp` (token required; details in `~/.cad-markup/desktop.json`).
+`http://127.0.0.1:<port>/mcp`. It selects an available port from 4330–4339 and writes the
+port, PID and private token to `~/.cad-markup/desktop.json` in the default profile.
 Choose **Provider**, **Model** and **Effort** above the conversation. For example,
 pick **Codex → GPT-6.3-Astra → High** if your installation offers it. Settings
 apply to the next turn. You can change them when the chat is idle.
@@ -125,13 +128,15 @@ Tools: `cad_listen`, `cad_reply` (chat), `cad_read` (summary / document / featur
 playbook), `cad_edit` (document operations; rebuilds and returns errors), `cad_select`
 (test a selector), `cad_view` (image of the 3D view), `cad_flex` (flex test: parameters to
 their ends, what breaks or collides), `cad_export_step`, `cad_save` / `cad_open` and
-`cad_read what=saved` (saved models).
+`cad_read what=saved` (saved models). Use `cad_status`, `cad_stage`, `cad_validate` and
+`cad_publish` for [checked switches](#desktop-assembly-workflow). `cad_open_bambu` hands
+off one part for [manual slicing](#open-in-bambu-studio).
 
-**Saved models:** say "save this as dive computer case" and Claude saves it by name (with a
+**Saved models:** say "save this as dive computer case" and the assistant saves it by name (with a
 note on where it came from) to `Documents\CAD Markup\`. Any later chat can list them and open
 one: "pull up the dive computer case". Nothing is saved unless you ask.
 
-Every AI edit goes through the same undo stack as yours, grouped per message. The chat
+A `cad_edit` operation goes through the same undo stack as yours, grouped per message. The chat
 shows a change card (click a line to select it, ↶ to undo just that line), changed
 features get a badge in the tree, and the view flashes added (green) / changed (blue)
 faces, plus a red ghost where material was removed.
@@ -159,14 +164,15 @@ as a skill and in the MCP server later).
   middle-drag pans, F fits. Double-click a dimension to type the value you mean ("45"), Delete
   removes the selected entity, Ctrl+Z undoes. Sheets are in the tree as S1, S2 ... and saved in
   the file. A sheet that changed goes with your next message: its entities in mm and an image,
-  as design intent for Claude to build properly (not trace). The cube button goes back to the model.
+  as design intent for the assistant. The cube button goes back to the model.
 - **Assemblies:** a file can hold several parts (box and lid). Each part is a row (P1, P2)
   in the tree with its own features under it; click a part row to highlight it. Right-click:
   *New part*, *Move or turn…* (X/Y/Z and a rotation), rename, delete (when empty); on a
   feature, *Move to part…* moves it with the features tied to it. Hovering a part in the 3D
   view lights up its row; right-click a part (in the view or the tree) to *Hide* it, *Make
-  transparent* or *Show all parts* (view only, not saved in the file). Claude can build and place
-  parts too (see engine/README.md, "Assemblies").
+  transparent* or *Show all parts*. Undo and Redo restore visibility without rebuilding
+  the model or marking it dirty. Switching documents resets this history. The agent can
+  build and place parts too (see [the engine guide](../engine/README.md)).
 - **Big assemblies:** the tree follows the assembly structure. Sub-assemblies (`in`) nest, copies
   of a part fold under one row ("Bushing Hinge ×16", click it to select them all), and each
   level has a *Mates* folder. An imported part (another .cad.json) opens to show its own
@@ -175,7 +181,7 @@ as a skill and in the MCP server later).
   copies row (or right-click → *Open in tree*) to show only what is in it, under a breadcrumb;
   the 3D view does not change (use *Isolate* for that, which also works on a sub-assembly or a
   copies group). Right-click parts → *New sub-assembly from these parts…* groups them in place.
-  Selecting a part in the view opens its row. Claude is told what is open in the tree.
+  Selecting a part in the view opens its row. The model summary includes the tree scope.
   Clicking a sub-assembly, copies group or folder lights up everything in it on the model.
   *Isolate* also trims the tree to the isolated parts, with *Exit isolation* on top.
 - **Assembly tab:** *Insert Component* (a .cad.json or STEP file as a new part), *New
@@ -184,7 +190,7 @@ as a skill and in the MCP server later).
   its mates allow (a part on a hinge swivels about it; a part without mates that nothing is
   mated to moves freely; a fixed or fully defined part stays). Parts mated to it follow. A drag
   is shown only, not saved: the next rebuild puts everything back where the file says.
-- **Feature links:** "#3" or "feature #3" in Claude's replies is a link: click it to select
+- **Feature links:** "#3" or "feature #3" in an assistant reply is a link: click it to select
   that feature in the tree and on the model ("pin #1", "mark #2" stay plain: those are marks).
 - **Signing in:** if Claude Code isn't signed in (or the sign-in expired), the chat shows a
   *Sign in* card. It runs `claude auth login`, which opens the browser; paste the code into
@@ -202,7 +208,7 @@ as a skill and in the MCP server later).
   fold it. Click a folder label to highlight all its features, including nested folders. Right-click
   features → *Move to folder…* ("Bezel/Boss ears" nests); right-click a folder to rename, remove,
   suppress or unsuppress everything in it and its nested folders (one undo step). A folder is a
-  feature's `"folder"` field: it never changes the build order. Claude uses folders too.
+  feature's `"folder"` field: it never changes the build order. The assistant can use folders too.
 - In the tree, F2 renames a feature and dragging reorders it when dependencies allow.
   Right-click for editing, dependencies, suppression, rollback and deletion.
   Errors show the engine's suggestion with an *Apply* button;
@@ -219,7 +225,9 @@ The tool is `cad_open_bambu` with an optional exact `part` ID.
 
 Markup creates a separate temporary STL in millimetres from the current
 rebuilt geometry in part coordinates. Saved changes are not required. Each
-handoff creates a new snapshot. Bambu Studio receives only the file. Choose
+handoff requires one valid solid and creates a new snapshot. Successful exports
+remain under the OS temporary directory in `CADMarkup-Bambu-*` so Studio can
+read them asynchronously. Bambu Studio receives only the file. Choose
 orientation, settings, slicing and printing there. Launch success does not
 confirm Studio has finished importing. Set `CAD_MARKUP_BAMBU_STUDIO` to the
 absolute executable path for a custom install.
@@ -280,7 +288,7 @@ staging. The app never executes scripts embedded in a CAD file.
 ## Modeling by hand (SolidWorks-style)
 
 The layout and workflow follow SolidWorks conventions (the icons are our own). Everything made
-by hand is ordinary features in the `.cad.json`, so it saves, undoes and goes to Claude like
+by hand is ordinary features in the `.cad.json`, so it saves, undoes and goes to the assistant like
 any other edit. The plan and the full item list are in `docs/MANUAL_MODELING_PLAN.md` and
 `docs/SOLIDWORKS_GAPS.md`.
 
@@ -307,7 +315,7 @@ any other edit. The plan and the full item list are in `docs/MANUAL_MODELING_PLA
     X-ray, Appearance (colors and textures), Mass Properties, Section Properties, Draft /
     Thickness / Undercut Analysis, Interference Detection, Make Drawing, Configurations,
     Equations, Pack and Go, Customize Keys, What's Wrong, Check Model (lint), Flex Test.
-  - **Markup:** the pins, strokes, arrows and erase for talking to Claude.
+  - **Markup:** the pins, strokes, arrows and erase for talking to the assistant.
 - **PropertyManager:** while a command or an edit runs, the left panel shows its options full
   height (collapsible groups), with ✓ / ✗ in its header and in the corner of the view
   (the confirmation corner). Enter repeats the last command; Esc backs out one step at a time.
@@ -601,7 +609,7 @@ release `v<version>` (bump `project(... VERSION ...)` in `app/CMakeLists.txt` fi
   Not signed yet, so Windows SmartScreen asks once (More info → Run anyway); updates don't.
 - **In the app:** it checks at start and every hour, downloads in the background (a delta of a
   few KB to MB when it can) and shows **Update ready · Restart** in the top bar. It never
-  restarts by itself; clicked while Claude is working, it restarts when the turn ends. The
+  restarts by itself; clicked while an agent is working, it restarts when the turn ends. The
   same file, unsaved changes (via the autosave) and the open chat come back. A downloaded
   update is also applied the next time the app starts. After an update, **What's new** lists
   the pull requests in it.
@@ -637,20 +645,30 @@ taking over all JSON files; the app also opens a file passed on the command line
 | `src/sketchtools.*` | sketch drawing and editing tools (lines, arcs, slots, trim, offset, convert...) |
 | `src/drawing.*` | 2D drawings: views, hidden lines, sections, details, dimensions, PDF / DXF |
 | `src/mainwindow.*` | window, menus, files, autosave/recovery, theme |
-| `src/relay.*` | the MCP endpoint and the CAD tools |
+| `src/relay.*` | authenticated MCP endpoint, CAD tools and Desktop client |
+| `src/revision.cpp` | staged builds, input checks, validation and publishing |
+| `src/bambu.cpp` | selection, local STL snapshot and Studio launch |
+| `src/physics.cpp`, `src/viewer_plate.cpp` | study controls, deformation display and interaction |
 | `src/claudeprocess.*` | send and resume with the Codex and Claude Code CLIs |
 | `src/providerchats.*`, `src/chatsettings.cpp` | provider history and model, effort and chat pickers |
 | `src/chatpanel.*` | the chat sidebar: marks with notes, change cards, sign-in |
 | `src/viewer_markup.cpp` | markup tools on the view, numbered badges, reference meshes |
-| `src/sheet.*` | Sketchbook sheets: entities in mm, their text for Claude |
-| `src/sketchbook.*` | the Sketchbook editor (2D canvas, tools, snapping) and the image sent to Claude |
-| `src/markup.*` | the marks (pin / stroke / arrow / measure) and their text for Claude |
+| `src/sheet.*` | Sketchbook sheets: entities in mm, their text for the assistant |
+| `src/sketchbook.*` | the Sketchbook editor (2D canvas, tools, snapping) and the image sent to the assistant |
+| `src/markup.*` | the marks (pin / stroke / arrow / measure) and their text for the assistant |
 | `src/theme.*` | colors (light / dark), the style sheet, line icons |
 | `src/kicad.*` | KiCad boards: finding kicad-cli, the STEP export in the background, its cache |
 | `src/stepcheck.*` | loads a STEP file in a helper process first (a crash there doesn't close the app) |
 | `ai/modeling-playbook.md` | rules for the AI |
 
 ## Checking the UI without clicking
+
+Use `fulltools` before clicking commands on the hidden manual tabs and `reviewtools`
+to return to review mode. In an impact study, `fea=frame:12;checkpoint=hit` records
+frame index 12 for inspection. For visibility history try
+`partaction=hide:box;undo;checkpoint=shown;redo;checkpoint=hidden` on
+[the folder fixture](tests/part_folders.cad.json). Compare `hiddenParts`,
+`transparentParts`, `modelDirty` and `isolated` across the checkpoint JSON files.
 
 For assembly motion, `CAD_MARKUP_DEMO_COMMANDS="partdrag=lid:40,0;checkpoint=out;partdrag=lid:-40,0,4"`
 on `engine/examples/box_and_lid.cad.json` sends a burst of moves, then drags back in four steps,
